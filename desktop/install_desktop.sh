@@ -28,7 +28,8 @@ STEPS=( "repo           2  program from GitHub"
         "extensions     8  ITS / COX1 / 18S / Tax4Fun2 / PacBio extras"
         "amplicon_tools 6  BLAST, FastQC, fastp, NanoPlot, report packages"
         "lulu           2  LULU (COI)"
-        "amplicon_dbs   15 reference databases (SILVA 144 + 138.2, UNITE, PR2, NemaBase, MIDORI2, GTDB, fish mito, Tax4Fun2)"
+        "amplicon_dbs   13 reference databases (SILVA 144 + 138.2, UNITE, PR2, NemaBase, MIDORI2, GTDB, fish mito, Tax4Fun2)"
+        "emu_db         2  Emu database rrnDB v5.10 + NCBI March 2026 (OSF 32sh5), as emu_db_mar2026"
         "wgs            15 ONT WGS tools and databases (Flye, Medaka, Bakta, CheckM2, GTDB, MOB-suite ...)"
         "wgs_readtax    13 ONT WGS read-based taxonomy (Centrifuge sized to the RAM, GOTTCHA2)"
         "check          2  final check" )
@@ -53,6 +54,20 @@ run_step() {
     amplicon_tools) bash "$APP/setup_amplicon_report.sh" ;;
     lulu)           bash "$APP/install_lulu.sh" ;;
     amplicon_dbs)   bash "$APP/download_databases.sh" --silva138 --gtdb --unite-euk --fishmito ;;
+    emu_db)
+      local d="$APP/backend/databases/emu_db_mar2026"
+      mkdir -p "$d"
+      fetch_md5 https://osf.io/download/thxve/ "$d/taxonomy.tsv" 6f38e42f7012571a13a5f9ecaca10966 \
+        && fetch_md5 https://osf.io/download/ahksz/ "$d/species_taxid.fasta" e06ceeff3126304a4e43e71167bd9282 \
+        && python3 - "$APP/backend/databases/db_paths.json" "$d" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text()) if p.exists() else {}
+d["emu_db_mar2026"] = sys.argv[2]
+p.write_text(json.dumps(d, indent=2))
+print("db_paths.json: emu_db_mar2026 =", sys.argv[2])
+PY
+      ;;
     wgs)            bash "$APP/setup_wgs.sh" ;;
     wgs_readtax)    bash "$APP/setup_wgs.sh" --readtax ;;
     check)
@@ -67,6 +82,13 @@ conda_path() {
   for b in miniconda3 miniforge3 mambaforge anaconda3; do
     [[ -x "$HOME/$b/bin/conda" ]] && { export PATH="$HOME/$b/bin:$PATH"; return; }
   done
+}
+# fetch_md5 <url> <file> <md5>: download unless already there with that checksum; refuse a wrong one
+fetch_md5() {
+  if [[ -s "$2" && "$(md5sum "$2" | cut -d' ' -f1)" == "$3" ]]; then echo "$(basename "$2") already there"; return 0; fi
+  curl -fsSL --retry 3 -o "$2.part" "$1" || return 1
+  if [[ "$(md5sum "$2.part" | cut -d' ' -f1)" != "$3" ]]; then echo "checksum mismatch: $1"; rm -f "$2.part"; return 1; fi
+  mv "$2.part" "$2"
 }
 touch "$STATE" 2>/dev/null
 done_before() { grep -qx "$1" "$STATE" 2>/dev/null; }

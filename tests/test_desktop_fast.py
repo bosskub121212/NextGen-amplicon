@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILS = []
-STEPS = ["repo", "conda", "base", "java", "extensions", "amplicon_tools", "lulu", "amplicon_dbs", "wgs", "wgs_readtax",
+STEPS = ["repo", "conda", "base", "java", "extensions", "amplicon_tools", "lulu", "amplicon_dbs", "emu_db", "wgs", "wgs_readtax",
          "check"]
 
 
@@ -59,7 +59,7 @@ def main():
             home = Path(t)
             rc, out = sh("install_desktop.sh", ["--dry-run"], home)
             st = [l.split()[2] for l in out.splitlines() if l.startswith("@@STEP ")]
-            check("install: --dry-run lists the 11 steps in order", st == STEPS, st)
+            check("install: --dry-run lists the 12 steps in order", st == STEPS, st)
             check("install: --dry-run ends with @@PCT 100 and @@DONE", "@@PCT 100" in out and "@@DONE" in out, out)
             env = {"NGAMP_DESKTOP_STUB": "1", "NGAMP_FAIL_STEP": "amplicon_dbs"}
             rc, out = sh("install_desktop.sh", [], home, env)
@@ -76,6 +76,9 @@ def main():
         check("desktop scripts: nothing for shotgun", "shotgun" not in txt.lower() and "kraken" not in txt.lower())
         check("install: conda is Miniforge (conda-forge only: no Anaconda terms to accept in a non-interactive run)",
               "Miniforge3-Linux-x86_64.sh" in ins.read_text() and "Miniconda3" not in ins.read_text())
+        check("install: Emu database rrnDB v5.10 + NCBI March 2026 from OSF (project 32sh5), md5-checked, registered as emu_db_mar2026",
+              all(k in ins.read_text() for k in ("https://osf.io/download/thxve/", "https://osf.io/download/ahksz/",
+                  "6f38e42f7012571a13a5f9ecaca10966", "e06ceeff3126304a4e43e71167bd9282", "emu_db_mar2026")))
         check("install: every database set requested (gtdb, fishmito, unite-euk, silva138) and WGS read taxonomy",
               all(k in ins.read_text() for k in ("--gtdb", "--fishmito", "--unite-euk", "--silva138", "--readtax")))
     except Exception:
