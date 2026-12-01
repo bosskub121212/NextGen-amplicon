@@ -99,6 +99,12 @@ if command -v rsync >/dev/null 2>&1; then
     mkdir -p "$APP_DIR/tests"
     rsync -rlt --itemize-changes "${EXCL[@]}" "$WIN_SRC/tests/" "$APP_DIR/tests/" >>"$SYNC_LOG"
   fi
+  # desktop/ (Windows installer + launcher sources and the WSL scripts they call; built .exe files
+  # are not kept here)
+  if [[ -d "$WIN_SRC/desktop" ]]; then
+    mkdir -p "$APP_DIR/desktop"
+    rsync -rlt --itemize-changes "${EXCL[@]}" --exclude '*.exe' "$WIN_SRC/desktop/" "$APP_DIR/desktop/" >>"$SYNC_LOG"
+  fi
   rsync -rlt --itemize-changes "$WIN_SRC/version.json" "$APP_DIR/" >>"$SYNC_LOG"
   for f in "$WIN_SRC"/*.sh; do
     [[ -f "$f" ]] && rsync -rlt --itemize-changes "$f" "$APP_DIR/" >>"$SYNC_LOG"

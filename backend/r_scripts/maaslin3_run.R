@@ -15,7 +15,7 @@
 #  Writes RESULT/maaslin3/ (MaAsLin's own output and figures) and
 #  RESULT/r_tables/maaslin3_results.csv (all tests, read by the report).
 #
-#  Function tables (shotgun + HUMAnN): --feature_table func/pathways_unstratified.tsv
+#  Any other feature table (was: shotgun + HUMAnN function tables, removed in v2.46.0): --feature_table <tsv>
 #  --tag pathways tests that table (features x samples, CPM; HUMAnN's UNMAPPED /
 #  UNINTEGRATED / UNGROUPED rows left out) instead of the taxonomy, into
 #  RESULT/maaslin3/func_<tag>/ and RESULT/r_tables/maaslin3_func_<tag>.csv

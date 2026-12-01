@@ -750,10 +750,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       {key:"ONT-16S",  label:"ONT 16S",        marker:"ONT-16S",
        desc:"Full-length 16S from Oxford Nanopore reads, quantified with Emu against its own database."}
     ]},
-    {grp:"Metagenome", items:[
-      {key:"Shotgun",  label:"Shotgun metagenome", marker:"Shotgun", beta:true,
-       desc:"Beta. Whole-community DNA from Illumina pairs or Oxford Nanopore reads — read QC, optional host removal (human, mouse or your own genome), Kraken 2 classification and Bracken species abundance, then the same composition, diversity, Controls and MaAsLin 3 report as the amplicon pipelines."}
-    ]},
     {grp:"Whole genome", items:[
       {key:"ONT-WGS",  label:"ONT WGS isolate", marker:"ONT-WGS",
        desc:"Complete genomes of bacterial isolates from Oxford Nanopore Native Barcoding / Ligation runs — chunk merging, Flye + Medaka, species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
@@ -1290,7 +1286,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
               var b = function(to, lab, off){ return '<button class="btn" data-qmove="' + esc(j.job_id) + ":" + to + '"'
                 + (off ? " disabled" : "") + '>' + lab + '</button> '; };
               return row(["<b>" + j.pos + "</b>", '<a href="#" data-qopen="' + esc(j.job_id) + '">' + esc(j.job_name) + '</a>'
-                          + (j.exclusive ? ' <span class="chip">runs alone (HUMAnN)</span>' : ""),
+                          + (j.exclusive ? ' <span class="chip">runs alone</span>' : ""),
                           esc(j.marker), j.run_at ? esc(ago(j.run_at)) : "—",
                           b(j.pos - 1, "↑", j.pos === 1) + b(j.pos + 1, "↓", j.pos === n) + b(1, "To front", j.pos === 1)
                           + '<button class="btn" data-qcancel="' + esc(j.job_id) + '">Cancel</button>']);
@@ -1790,10 +1786,9 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     function logHtml(M){
       /* submitted but not picked up: every worker slot is busy */
       if(M.live && !M.startedAt && isGateWait(M))
-        return '<span class="w">' + esc(M.D.step_label) + '.</span>\n\nA shotgun job with function profiles '
-          + '(HUMAnN) needs about 25 GB of RAM, so it runs alone: it waits for running jobs to finish, and '
-          + 'jobs submitted after it wait until it is done. This job starts by itself — Project history '
-          + 'shows what is running. Its log begins then.';
+        return '<span class="w">' + esc(M.D.step_label) + '.</span>\n\nA job that runs alone waits for running '
+          + 'jobs to finish, and jobs submitted after it wait until it is done. This job starts by itself — '
+          + 'Project history shows what is running. Its log begins then.';
       if(M.live && !M.startedAt)
         return '<span class="w">' + esc((M.D && M.D.step_label) || "Waiting to start") + '.</span>\n\nThis job waits '
           + 'its turn in the queue and starts by itself — the Queue page shows the order and can move it up. '
@@ -2160,22 +2155,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       if(p.wgs_sample_names && Object.keys(p.wgs_sample_names).length)
         row("Samples", Object.keys(p.wgs_sample_names).map(function(k){ return p.wgs_sample_names[k]; }).join(", "));
       row("CPU threads",         p.nThreads);
-    } else if(String(p.marker || "").toUpperCase() === "SHOTGUN"){
-      row("Platform",            p.sequencerType === "ont" ? "Oxford Nanopore" : "Illumina paired-end");
-      row("Kraken 2 index",      p.sg_kraken_db || "db_paths.json kraken2_db");
-      row("Confidence",          p.sg_confidence);
-      row("Bracken",             (p.sg_bracken_level === "G" ? "genus" : "species") + " · ≥ "
-                                 + p.sg_bracken_threshold + " reads");
-      row("Host removal",        p.sg_host || "none");
-      if(p.sg_min_abundance !== undefined) row("Minimum abundance", p.sg_min_abundance + " %");
-      if(p.sg_func !== undefined)
-        row("Function", p.sg_func ? "HUMAnN on · " + (p.sg_func_panels || "no gene sets") : "off");
-      if(p.sg_amr !== undefined || p.sg_mags !== undefined)
-        row("Resistome · MAGs", (p.sg_amr === false ? "off" : "on") + " · " + (p.sg_mags ? "on" : "off")
-            + (p.sg_mags && p.sequencerType === "ont" ? (p.sg_mag_polish ? " (Medaka polish)" : " (unpolished)") : ""));
-      if(p.sequencerType === "ont") row("Read filter", "≥ " + p.sg_min_len + " bp, mean Q ≥ " + p.sg_min_q);
-      row("CPU threads",         p.nThreads);
-      row("Metadata supplied",   (p.metadata || (p.metadataRows && p.metadataRows.length)) ? "yes" : "no");
     } else if(p.marker === "ONT-16S" || p.marker === "ONT16S" || p.marker === "ONT"){
     /* Emu runs: only what emu_pipeline.py actually takes — the DADA2 fields
        (truncLen, maxEE, pooling, bootstrap…) carry defaults but are never used */
@@ -2502,15 +2481,9 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     {id:"specacc",  g:"Other", label:"Spec. Accum.", f:"specaccum.csv",      kind:"lines"},
     {id:"rankab",   g:"Other", label:"Rank Abund.",  f:"rank_abundance.csv", kind:"lines"},
     {id:"asvlen",   g:"Other", label:"ASV Lengths",  f:"asv_lengths.csv",    kind:"hist"},
-    {id:"otu",      g:"Other", label:"OTU Dist",     f:"otu_distribution.csv", kind:"box"},
-    /* shotgun + HUMAnN (shotgun_func.func_stats) */
-    {id:"f_path",   g:"Function", label:"Pathways",     f:"func_pathways.csv",  kind:"taxheat"},
-    {id:"f_ko",     g:"Function", label:"KO",           f:"func_ko.csv",        kind:"taxheat"},
-    {id:"f_pan",    g:"Function", label:"Genes of interest", f:"func_panels.csv", kind:"taxheat"},
-    {id:"f_alpha",  g:"Function", label:"Shannon (pathways)", f:"func_alpha.csv", kind:"alpha", metric:"Shannon_pathways"},
-    {id:"f_pcoa",   g:"Function", label:"PCoA (KO)",    f:"func_pcoa_ko.csv",   kind:"scatter"}
+    {id:"otu",      g:"Other", label:"OTU Dist",     f:"otu_distribution.csv", kind:"box"}
   ];
-  var TAB_GROUPS = ["Taxonomy", "Alpha", "Beta", "Function", "Other"];
+  var TAB_GROUPS = ["Taxonomy", "Alpha", "Beta", "Other"];
 
   /* Sequential ramps for the heatmaps — the production console's list, kept so
      a job styled there looks the same here. Viridis is the default because it
@@ -6585,7 +6558,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
      take a paired-end truncLen — showing one anyway would be inviting a setting
      that the run cannot use. */
   function stepSpec(key){
-    if(key === "Shotgun") return shotgunSpec();
     var dada2   = ["16S", "12S", "18S-nema"].indexOf(key) !== -1;
     var isONT   = key === "ONT-16S";
     var isPB    = key === "PacBio";
@@ -6797,69 +6769,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     return steps;
   }
 
-  /* Shotgun metagenome (beta): its own steps — no primers, no amplicon
-     reference. Field keys are RunParams sg_* names; the Kraken2 index defaults
-     to the one setup_shotgun.sh registered in db_paths.json. */
-  function shotgunSpec(){
-    var k2 = ((STATE.databases || {}).databases || {}).kraken2_db || "";
-    return [
-      {n:1, title:"Read QC",
-       why:"Illumina pairs go through fastp (adapters, quality, length ≥ 50 bp); Nanopore reads are filtered by length and mean quality.",
-       fields:[
-        ["sg_min_len", "Nanopore: minimum read length", "int", "500", "bp — ignored for Illumina"],
-        ["sg_min_q",   "Nanopore: minimum mean quality", "num", "10", "Q — ignored for Illumina"]]},
-      {n:2, title:"Host removal",
-       why:"Host DNA can be most of a clinical or tissue sample; removing it first saves time and keeps it out of every table.",
-       fields:[
-        ["sg_host", "Remove reads of", "select", "none", [
-          ["none",   "nothing (environmental, food, culture samples)"],
-          ["human",  "human — T2T-CHM13 + HLA (Hostile)"],
-          ["mouse",  "mouse — GRCm39 (Hostile)"],
-          ["custom", "another host — genome FASTA below"]]],
-        ["_sg_host_path", "Host genome FASTA", "path", "", "only for 'another host': full path to the genome (.fa / .fa.gz)"]]},
-      {n:3, title:"Kraken 2 + Bracken",
-       why:"Kraken 2 names every read from its k-mers; Bracken then re-estimates reads per species, which is what the tables and figures use.",
-       fields:[
-        ["sg_kraken_db", "Kraken 2 index", "k2", k2, k2 ? "folder with hash.k2d — set by setup_shotgun.sh"
-                                                        : "not installed yet: bash ~/r16s-app/setup_shotgun.sh"],
-        ["sg_confidence", "Confidence threshold", "num", "0", "keep 0 (Kraken 2 default): 0.05–0.1 dropped whole species in the mock test with the 16 GB index and with Nanopore reads"],
-        ["sg_bracken_level", "Abundance level", "select", "S", [["S", "species"], ["G", "genus"]]],
-        ["sg_bracken_threshold", "Minimum reads per taxon", "int", "10", "Bracken -t"],
-        ["sg_min_abundance", "Minimum abundance", "num", "0.01",
-         "% of a sample's reads — lower species are left out (spill-over onto close relatives); 0 = keep all"],
-        ["nThreads", "CPU threads", "int", "8", ""],
-        ["sg_memory_mapping", "Index from disk", "bool", "false",
-         "on when the machine has less RAM than the index (slower)"]]},
-      {n:4, title:"Resistome, function and genomes",
-       why:"AMR genes are found directly in the reads (fast). Function profiles (HUMAnN) and genome bins (MAGs) take hours and much of the RAM, so they are off unless asked for.",
-       fields:[
-        ["sg_amr", "AMR genes in reads", "bool", "true",
-         "reads vs the AMRFinderPlus gene catalogue (installed with the WGS tools), with the organism carrying each gene"],
-        ["sg_func", "Function (HUMAnN)", "func", "false",
-         "pathways, KEGG KO, EC and genes of interest with the genera carrying them. Hours per sample; needs ~25 GB RAM, so the job runs alone and other jobs wait"],
-        ["sg_func_panels", "Genes of interest", "panels", "gut,food,environment",
-         "gene sets in the report (backend/data/function_panels.tsv)"],
-        ["sg_mag_polish", "Nanopore: polish contigs (Medaka)", "bool", "true",
-         "fixes small indels in the contigs before binning: better gene calls and CheckM2 scores (Zymo R9: B. subtilis 55 → 68 % complete); a few minutes, about 4 GB of RAM. Ignored for Illumina"],
-        ["sg_mags", "Genome bins (MAGs)", "bool", "false",
-         "MEGAHIT (Illumina) or metaFlye (Nanopore) + MetaBAT 2 + CheckM2; needs setup_shotgun.sh --mags. Slow"]]},
-      {n:5, title:"Controls and differential abundance",
-       why:"Controls can also be marked in the metadata: a column control / sample_type / type with negative, blank, NTC or mock.",
-       fields:[
-        ["_controls", "Negative controls", "controls", "", "sample IDs, comma separated"],
-        ["_mocks", "Mock community", "mocks", "", "sample IDs of mock / positive controls, comma separated"],
-        ["mockStandard", "Mock standard", "select", "zymo_d6300", [
-          ["zymo_d6300", "ZymoBIOMICS D6300 / D6305 / D6306 (8 bacteria)"],
-          ["zymo_d6331", "ZymoBIOMICS Gut D6331 (listed, no expected %)"]]],
-        ["run_maaslin3", "MaAsLin 3", "bool", "true", "multivariable abundance + prevalence model"],
-        ["maaslin_fixed", "MaAsLin fixed effects", "text", "", "metadata columns, comma separated — blank = every usable column"],
-        ["maaslin_random", "MaAsLin random effects", "text", "", "e.g. subject"],
-        ["maaslin_reference", "MaAsLin reference levels", "text", "", "column,level; column,level"],
-        ["maaslin_rank", "MaAsLin rank", "select", "Species", [
-          ["Phylum","Phylum"],["Family","Family"],["Genus","Genus"],["Species","Species"]]]]}
-    ];
-  }
-
   function field(f, dbOpts, marker){
     var key = f[0], label = f[1], kind = f[2], def = f[3], extra = f[4];
     if(key === "nThreads" && MACHINE.cpus > 0) def = String(MACHINE.cpus);
@@ -6904,26 +6813,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         + '<option value="true"'  + (def === "true"  ? " selected" : "") + '>on</option>'
         + '<option value="false"' + (def === "false" ? " selected" : "") + '>off</option></select>';
       hint = "";
-    } else if(kind === "func"){
-      /* HUMAnN: offered only when GET /databases found its databases (they can sit
-         on another drive, e.g. /mnt/e, that is not always mounted) */
-      var hm = (STATE.databases || {}).humann || {};
-      var okF = !!hm.installed;
-      ctl = '<select id="' + id + '" data-k="' + esc(key) + '" data-bool="1"' + (okF ? "" : " disabled") + '>'
-        + '<option value="true"'  + (okF && def === "true" ? " selected" : "") + '>on</option>'
-        + '<option value="false"' + (!okF || def !== "true" ? " selected" : "") + '>off</option></select>';
-      if(!okF) hint = hm.reason || "HUMAnN is not installed — bash ~/r16s-app/setup_shotgun.sh --func";
-    } else if(kind === "panels"){
-      wide = true;
-      var onP = String(def || "").split(",");
-      ctl = '<input type="hidden" id="' + id + '" data-k="' + esc(key) + '" value="' + esc(def) + '">'
-        + '<div class="fpanels">' + [["gut", "Gut (SCFA, bile acids, TMA, vitamins)"],
-             ["food", "Food (lactic acid, bacteriocins, biogenic amines)"],
-             ["environment", "Environment (N, S, methane, degradation)"]].map(function(o){
-            return '<label style="display:inline-flex;gap:5px;margin-right:14px;font-weight:400">'
-              + '<input type="checkbox" class="fpanel" value="' + o[0] + '"'
-              + (onP.indexOf(o[0]) !== -1 ? " checked" : "") + '>' + esc(o[1]) + '</label>'; }).join("")
-        + '</div>';
     } else if(kind === "db"){
       /* Options come from the real file listing, plus a custom path. See
          databaseOptions(). */
@@ -6934,35 +6823,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         + 'placeholder="full path, e.g. /home/you/r16s-app/backend/databases/SILVA/silva_nr99_v144_toGenus_trainset.fa.gz"></div>'
         + '<div class="dbnote" id="dbNote"></div>';
       hint = "";
-    } else if(kind === "k2"){
-      /* Kraken 2 index picker: the indexes GET /databases found under
-         databases/kraken2/ (setup_shotgun.sh puts them there), then a custom
-         path. The text box below is what gets posted; the dropdown fills it. */
-      wide = true;
-      var ix = (STATE.databases || {}).kraken2_indexes || [];
-      var known = ix.some(function(o){ return o.path === def; });
-      var lab = function(o){
-        var what = { Standard: "bacteria, archaea, viruses, human",
-                     PlusPF: "Standard + fungi and protozoa", PlusPFP: "Standard + fungi, protozoa and plants",
-                     Viral: "viruses only" }[o.kind] || "";
-        return o.kind + (o.cap_gb ? "-" + o.cap_gb : "") + (what ? " — " + what : "")
-          + (o.date ? " · built " + o.date : "") + (o.default ? " · default" : "")
-          + (o.bracken ? "" : " · no Bracken files");
-      };
-      /* default first, then Standard before the bigger variants */
-      ix = ix.slice().sort(function(a, b){
-        return (b.default - a.default) || ((a.kind !== "Standard") - (b.kind !== "Standard"))
-          || a.name.localeCompare(b.name); });
-      ctl = '<select id="f_sg_k2sel">'
-        + (ix.length ? ix.map(function(o){
-            return '<option value="' + esc(o.path) + '"' + (o.path === def ? " selected" : "") + '>'
-              + esc(lab(o)) + '</option>'; }).join("")
-          : '<option value="">— no Kraken 2 index found: bash ~/r16s-app/setup_shotgun.sh —</option>')
-        + '<option value="__custom__"' + (def && !known ? " selected" : "") + '>Custom path…</option></select>'
-        + '<div class="pathrow" id="k2CustomRow"' + (def && !known ? "" : " hidden") + ' style="margin-top:6px">'
-        + '<input type="text" class="mono" id="' + id + '" data-k="' + esc(key) + '" value="' + esc(def) + '" '
-        + 'placeholder="folder with hash.k2d, e.g. /home/you/r16s-app/backend/databases/kraken2/k2_pluspf_16_GB_20260626"></div>';
-      hint = "Standard-16 is the 16 GB Standard index; PlusPF adds fungi and protozoa (yeasts, moulds). Both need about 16 GB of RAM.";
     } else if(kind === "path"){
       wide = true;
       ctl = '<input type="text" class="mono" id="' + id + '" data-k="' + esc(key) + '" '
@@ -6981,7 +6841,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         + (kind === "mono" ? ' class="mono"' : "")
         + ' value="' + esc(def) + '">';
     }
-    return '<div class="f' + (wide ? " wide" : "") + '"' + (key === "sg_func_panels" ? ' id="funcPanelsRow"' : "") + '>'
+    return '<div class="f' + (wide ? " wide" : "") + '">'
       + '<label for="' + id + '">' + esc(label) + '</label>' + ctl
       + (hint ? '<span class="note">' + esc(hint) + '</span>' : "") + '</div>';
   }
@@ -7045,7 +6905,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       + esc(state ? good : bad) + '</span>';
   }
 
-  /* Pipeline settings as a step bar (amplicon, shotgun and WGS forms). Every step card stays in the
+  /* Pipeline settings as a step bar (amplicon and WGS forms). Every step card stays in the
      page — only hidden — so what the run posts is read from the same fields as before. A field counts
      as changed once the user has edited it away from the value it had when they first touched it
      (values filled in later by the page, such as a database found, are not changes). */
@@ -7167,8 +7027,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       lastError: "",
       merge: false        /* ONT: several chunk files per sample, merged at run time */
     };
-    var canMerge = it.key === "ONT-16S" || it.key === "Shotgun" || it.key === "ITS1" || it.key === "ITS2";
-    var isSG = it.key === "Shotgun";
+    var canMerge = it.key === "ONT-16S" || it.key === "ITS1" || it.key === "ITS2";
 
     work.innerHTML =
         '<div class="crumb">New job · ' + esc(it.label) + '</div>'
@@ -7235,12 +7094,10 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
               + '<select id="seq">'
                 + '<option value="illumina">Illumina (paired-end)</option>'
                 + '<option value="ont">ONT R10.4+ (single-end)</option>'
-                + (isSG ? "" : '<option value="qiime2_vsearch">VSEARCH OTUs (paired- or single-end)</option>')
+                + '<option value="qiime2_vsearch">VSEARCH OTUs (paired- or single-end)</option>'
               + '</select>'
-              + '<span class="note">' + (isSG
-                  ? "Illumina: R1/R2 pairs per sample. Nanopore: one file per sample, or MinKNOW folders merged per barcode above."
-                  : "Single-end changes how the files are paired and how samples are named. VSEARCH merges Illumina pairs itself when every file has a mate.")
-              + '</span></div>'
+              + '<span class="note">Single-end changes how the files are paired and how samples are named. '
+              + 'VSEARCH merges Illumina pairs itself when every file has a mate.</span></div>'
             + '<div class="f" id="otuBox" hidden><label for="f_otuSimilarity">OTU identity</label>'
               + '<input type="text" id="f_otuSimilarity" data-k="otuSimilarity" data-kind="num" value="0.97">'
               + '<span class="note">VSEARCH clustering identity — 0.97 is the usual 97% OTU</span></div>'
@@ -7483,34 +7340,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       }
     }
     if(dbSel){ dbSel.addEventListener("change", dbSync); dbSync(); }
-    var k2in = document.getElementById("f_sg_kraken_db");
-    if(k2in) k2in.addEventListener("input", function(){ preflight(dbOpts, dbCount); });
-    var k2sel = document.getElementById("f_sg_k2sel");
-    var fsel = document.getElementById("f_sg_func"), frow = document.getElementById("funcPanelsRow");
-    if(fsel && frow){
-      var fsync = function(){ frow.hidden = fsel.value !== "true"; };
-      fsel.addEventListener("change", fsync);
-      fsync();
-      var fin = document.getElementById("f_sg_func_panels");
-      Array.prototype.forEach.call(frow.querySelectorAll(".fpanel"), function(cb){
-        cb.addEventListener("change", function(){
-          fin.value = Array.prototype.filter.call(frow.querySelectorAll(".fpanel"), function(x){ return x.checked; })
-            .map(function(x){ return x.value; }).join(",");
-        });
-      });
-    }
-    if(k2sel && k2in){
-      var k2sync = function(){
-        var custom = k2sel.value === "__custom__";
-        document.getElementById("k2CustomRow").hidden = !custom;
-        if(!custom) k2in.value = k2sel.value;
-        else if(!k2in.value){ revealField(k2in); k2in.focus(); }
-        preflight(dbOpts, dbCount);
-      };
-      k2sel.addEventListener("change", k2sync);
-      if(k2sel.value !== "__custom__") k2in.value = k2sel.value;
-    }
-
     var ab = document.getElementById("advBtn"), abody = document.getElementById("advBody");
     ab.addEventListener("click", function(){
       var open = ab.getAttribute("aria-expanded") === "true";
@@ -7897,7 +7726,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   function runQC(){
     var box = document.getElementById("qcBox");
     if(!box || !FORM.jobId) return;
-    if(FORM.marker === "Shotgun") return;      /* amplicon truncLen advice does not apply */
     var pf = (document.getElementById("f_primer_f") || {}).value || "";
     var pr = (document.getElementById("f_primer_r") || {}).value || "";
     var jid = FORM.jobId;
@@ -8053,12 +7881,10 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     }));
     var dbSel = document.getElementById("f_dbPath");
     var dbTxt = document.getElementById("f_dbPathCustom");
-    var isSG  = FORM.marker === "Shotgun";
-    var k2el  = document.getElementById("f_sg_kraken_db");
     var itsN  = document.getElementById("f_its_tax");
     var ncbiNames = !!(itsN && itsN.value === "ncbi_lca" && (document.getElementById("seq") || {}).value !== "ont"
                        && (document.getElementById("seq") || {}).value !== "qiime2_vsearch");
-    var dbOk  = ncbiNames ? true : isSG ? !!(k2el && k2el.value.trim())
+    var dbOk  = ncbiNames ? true
               : !!(dbSel && (dbSel.value === "__custom__"
                      ? (dbTxt && dbTxt.value.trim())
                      : dbSel.value));
@@ -8076,8 +7902,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
            "Metadata: " + FORM.meta.length + " rows matched",
            "Metadata does not match the samples",
            "No metadata (optional)")
-      + (isSG ? pf(dbOk, "Kraken 2 index set", "No Kraken 2 index — run setup_shotgun.sh or give its folder")
-      : ncbiNames ? pf(true, "Names from NCBI nt (internet) — no database file needed", "", "")
+      + (ncbiNames ? pf(true, "Names from NCBI nt (internet) — no database file needed", "", "")
       : pf(dbOk, "Database selected",
            dbOpts.length ? "No database selected"
                          : "No reference file found in the databases folder"));
@@ -8089,7 +7914,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     var why = !FORM.jobId          ? "Upload the reads first."
             : n === 0              ? "No sample could be resolved from the uploaded filenames."
             : hardProblems.length  ? "Fix the pairing problems above — a run started like this produces a table that looks fine and is not."
-            : !dbOk                ? (isSG ? "Give the Kraken 2 index folder (step 3)." : "Choose a taxonomy database.")
+            : !dbOk                ? "Choose a taxonomy database."
             : !metaOk              ? "The metadata does not cover every sample. Remove it or fix the names."
             : "";
     run.disabled = !!why || FORM.busy;
@@ -8144,11 +7969,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     p.controlSamples = ctl
       ? ctl.value.split(",").map(function(x){ return x.trim(); }).filter(Boolean)
       : [];
-    if(p.sg_host === "custom"){
-      var hp = document.getElementById("f__sg_host_path");
-      p.sg_host = hp ? hp.value.trim() : "";
-      if(!p.sg_host) p.sg_host = "none";
-    }
     var mk = document.getElementById("f_mocks");
     p.mockSamples = mk
       ? mk.value.split(",").map(function(x){ return x.trim(); }).filter(Boolean)

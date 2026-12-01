@@ -51,7 +51,6 @@ R_PKGS = {
     "pacbio": ["dada2", "phyloseq", "vegan", "Biostrings", "ShortRead"],
     "emu":    ["phyloseq", "vegan"],
     "qiime2_vsearch": ["phyloseq", "vegan"],
-    "shotgun": [],
     "ont_wgs": [],
 }
 CLI_TOOLS = {
@@ -61,7 +60,6 @@ CLI_TOOLS = {
     "pacbio": ["cutadapt"],
     "emu":    ["emu", "minimap2", "chopper", "cutadapt", "vsearch"],
     "qiime2_vsearch": ["vsearch", "cutadapt", "chopper"],
-    "shotgun": ["kraken2", "bracken", "fastp", "hostile", "chopper", "seqkit", "minimap2"],
 }
 
 

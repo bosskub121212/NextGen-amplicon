@@ -12,7 +12,8 @@
 #  Read-based taxonomy (separate, run once; databases are large → put them on a big drive):
 #    bash ~/r16s-app/setup_wgs.sh --readtax --db-dir /mnt/e/ngamp-db/readtax
 #      env ngamp-readtax: kraken2 bracken centrifuger gottcha2 sylph minimap2 samtools
-#      Kraken2   reuses db_paths.json kraken2_db (setup_shotgun.sh), nothing downloaded
+#      Kraken2   only when db_paths.json already has a kraken2_db (nothing downloaded; the shotgun
+#                pipeline that installed one was removed in v2.46.0)
 #      Centrifuger  cfr_hpv+gbsarscov2 (RefSeq prokaryotes + human + viruses, 2023-10)  42 GB,
 #                   needs ≥ 60 GB RAM in WSL; with less RAM: Centrifuge p+h+v (2016)    8 GB
 #                   (force with --centrifuge-old / --centrifuger)
@@ -252,7 +253,7 @@ if [[ $READTAX == 1 ]]; then
   K2=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('kraken2_db',''))" "$DBP" 2>/dev/null)
   if [[ -n "$K2" && -s "$K2/hash.k2d" ]]; then
     ok "kraken2_db $K2 ($(ls "$K2"/database*mers.kmer_distrib 2>/dev/null | wc -l) Bracken read lengths)"
-  else warn "kraken2_db not set — run setup_shotgun.sh first (the Kraken2 column is then skipped)"; fi
+  else info "Kraken 2: not used (no index registered; the Kraken2 column is skipped)"; fi
 
   if [[ $NO_CF == 0 ]]; then
     step "Centrifuger / Centrifuge index"

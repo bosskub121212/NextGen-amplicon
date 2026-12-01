@@ -75,9 +75,9 @@ def main():
             one("many samples (60)", make_run(t / "many", 60))
         mm = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
         a, b = mm.find('@app.get("/jobs/{job_id}/preview")'), mm.find('@app.get("/packages/{job_id}")')
-        check("main.py: /jobs/{id}/preview, id checked, 409 while running, WGS/shotgun empty",
+        check("main.py: /jobs/{id}/preview, id checked, 409 while running, WGS empty",
               0 < a < b and "_JOB_ID_RE.fullmatch(job_id)" in mm[a:b] and "status_code=409" in mm[a:b]
-              and 'pipe == "shotgun"' in mm[a:b] and "rp.build(out)" in mm[a:b])
+              and "rp.build(out)" in mm[a:b])
         fe = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
         check("frontend: pipeline card, settings beside the log, previews",
               'id="pipeBox"' in fe and "function paintPipe(" in fe and '<div class="two2' in fe

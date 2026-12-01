@@ -3,7 +3,7 @@
 - slots: how many jobs run at once (None = unlimited). The console's "Jobs at once".
 - pause: seconds to wait after a job ends (finished, failed or cancelled) before the
   next one starts, so the machine has given its memory back.
-- An exclusive job (shotgun + HUMAnN, ~25 GB RAM) starts only when nothing runs, and
+- An exclusive job (none since v2.46.0; was shotgun + HUMAnN, ~25 GB RAM) starts only when nothing runs, and
   while it runs or waits its turn no later job starts.
 - Waiting jobs keep their place, first come first served, unless move() changes the
   order. A job enters with a seq (its saved place); a job requeued after a backend

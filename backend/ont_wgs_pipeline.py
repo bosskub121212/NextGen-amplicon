@@ -270,7 +270,8 @@ TOOL_ENVS = {
     **{t: ["ngamp-phylo", "phylo"] for t in (
         "blastn", "makeblastdb", "nucmer", "delta-filter", "mafft", "iqtree", "iqtree2",
         "iqtree3", "fastme")},
-    # read-based taxonomy (setup_wgs.sh --readtax: ngamp-readtax; Kraken2 also from the shotgun env)
+    # read-based taxonomy (setup_wgs.sh --readtax: ngamp-readtax; ngamp-meta = the env of the shotgun
+    # pipeline removed in v2.46.0, still looked in on machines that have it)
     "kraken2": ["ngamp-readtax", "ngamp-meta"],
     "bracken": ["ngamp-readtax", "ngamp-meta"],
     **{t: ["ngamp-readtax"] for t in ("centrifuger", "centrifuger-quant", "centrifuge", "gottcha2")},

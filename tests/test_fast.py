@@ -100,18 +100,6 @@ def make_result(d: Path, kind: str):
             {"pipeline": "qiime2_vsearch" if kind == "vsearch" else "emu",
              **({"emu_counts": "estimated_reads"} if kind == "emu" else {})}))
         (d / "run_params.json").write_text(json.dumps({"marker": "16S" if kind == "vsearch" else "ONT-16S"}))
-    elif kind == "shotgun":
-        ids = [str(2000 + i) for i in range(6)]
-        write_csv(d / "asv_table.csv", ["tax_id"] + S, [[a] + c for a, c in zip(ids, counts)])
-        write_csv(d / "taxonomy.csv", ["tax_id", "Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species"],
-                  [[a, "Bacteria", "Bacillota", "Bacilli", "Bacillales", "Bacillaceae", f"Genus{i}",
-                    f"Genus{i} alpha"] for i, a in enumerate(ids)])
-        write_csv(d / "read_tracking.csv", ["sample", "input", "after_qc", "host_removed", "classified",
-                                            "unclassified", "host_classified", "final"],
-                  [[s, 200, 190, 0, 180, 10, 0, sum(c[j] for c in counts)] for j, s in enumerate(S)])
-        (d / "summary.json").write_text(json.dumps({"pipeline": "shotgun", "platform": "illumina",
-                                                    "tools": {"kraken2": "2.17.2"}}))
-        (d / "run_params.json").write_text(json.dumps({"marker": "SHOTGUN", "sequencerType": "illumina"}))
 
 
 def main():
@@ -216,110 +204,6 @@ def main():
           [r["accession"] for r in picked] == ["GCF_2.1"], picked)
     import wgs_typestrain_db  # noqa: F401  (imports cleanly)
 
-    print("Shotgun metagenome (beta)")
-    import shotgun_pipeline as SG
-    with tempfile.TemporaryDirectory() as td:
-        rp = Path(td) / "k.report"
-        rp.write_text("10.00\t10\t10\tU\t0\tunclassified\n"
-                      "90.00\t90\t0\tR\t1\troot\n"
-                      "90.00\t90\t0\tD\t2\t  Bacteria\n"
-                      "90.00\t90\t0\tP\t1239\t    Bacillota\n"
-                      "90.00\t90\t0\tG\t1386\t      Bacillus\n"
-                      "60.00\t60\t60\tS\t1423\t        Bacillus subtilis\n"
-                      "30.00\t30\t30\tS\t1396\t        Bacillus cereus\n")
-        lin, sp, un, cl = SG.parse_report(rp)
-        check("shotgun: Kraken 2 report lineage", lin[1423]["Genus"] == "Bacillus"
-              and lin[1423]["Kingdom"] == "Bacteria" and sp[1396] == 30 and un == 10 and cl == 90, (lin, sp))
-        check("shotgun: Bracken read length", SG.pick_read_len([100, 150, 250], 148) == 100
-              and SG.pick_read_len([150, 1000], 5000) == 1000)
-        d = Path(td) / "sg"
-        make_result(d, "shotgun")
-        run = rb.Run(d, set())
-        html = rb.build_profile_html(run)
-        check("shotgun: read as shotgun, own report", run.kind == "shotgun"
-              and "Shotgun Metagenome Sequencing Report" in html and "Bracken" in html)
-        # resistome: catalogue headers, family pooling, breadth, host from the read's taxid
-        import shotgun_amr as SA
-        adb = Path(td) / "amrdb"
-        adb.mkdir()
-        (adb / "fam.tab").write_text(
-            "#node_id\tparent_node_id\tgene_symbol\thmm_id\ta\tb\tc\td\te\tf\tg\th\treportable\ttype"
-            "\tsubtype\tclass\tsubclass\tfamily_name\n"
-            "blaTEM\tbla-A\tblaTEM\t-\t0\t0\t0\t0\t0\t0\t0\t0\t2\tAMR\tAMR\tBETA-LACTAM\tBETA-LACTAM"
-            "\tTEM family class A beta-lactamase\n")
-        (adb / "AMR_CDS").write_text(">1|WP_1|NG_1|1|1|blaTEM-1|blaTEM|TEM-1 NG_1:1-1000\n" + "A" * 1000 + "\n"
-                                     ">2|WP_2|NG_2|1|1|blaTEM-116|blaTEM|TEM-116 NG_2:1-1000\n" + "A" * 1000 + "\n")
-        cat = SA.load_catalog(adb)
-        paf = Path(td) / "a.paf"
-        t1, t2 = "1|WP_1|NG_1|1|1|blaTEM-1|blaTEM|TEM-1", "2|WP_2|NG_2|1|1|blaTEM-116|blaTEM|TEM-116"
-        paf.write_text("".join(f"r{i}/1\t150\t0\t150\t+\t{t1 if i % 3 else t2}\t1000\t{i * 100}\t{i * 100 + 150}"
-                               f"\t149\t150\t60\tde:f:0.005\n" for i in range(8))
-                       + "x/1\t150\t0\t150\t+\t" + t1 + "\t1000\t0\t150\t120\t150\t60\tde:f:0.2\n")
-        rows, reads = SA.summarise(paf, cat, "illumina", 1_000_000, 0.9, 60)
-        tree = SA.report_tree(rp)
-        SA.assign_hosts(rows, reads, {f"r{i}": 1423 for i in range(8)}, tree)
-        check("shotgun resistome: alleles pooled per family, low identity dropped, host named",
-              cat[t1]["class"] == "BETA-LACTAM" and len(rows) == 1 and rows[0]["gene"] == "blaTEM"
-              and rows[0]["reads"] == 8 and rows[0]["breadth"] == 85.0
-              and rows[0]["host_taxon"] == "Bacillus subtilis", rows)
-        # AMRFinderPlus 4.x database: fam.tsv, AMR_CDS.fa, headers without the leading gi
-        base = Path(td) / "conda"
-        for env, new in (("ngamp-wgs", False), ("ngamp-amr", True)):
-            dd = base / "envs" / env / "share" / "amrfinderplus" / "data" / "latest"
-            dd.mkdir(parents=True)
-            (dd / ("fam.tsv" if new else "fam.tab")).write_text((adb / "fam.tab").read_text())
-            cds = (adb / "AMR_CDS").read_text()
-            if new:
-                cds = cds.replace(">1|WP_1|", ">WP_1|").replace(">2|WP_2|", ">WP_2|")
-            (dd / ("AMR_CDS.fa" if new else "AMR_CDS")).write_text(cds)
-            bb = base / "envs" / env / "bin"
-            bb.mkdir(parents=True)
-            (bb / "amrfinder").write_text("#!/bin/sh\n")
-            (bb / "amrfinder").chmod(0o755)
-        idb, ibin = SA.find_install({}, [base])
-        cat4 = SA.load_catalog(idb)
-        r4 = cat4.get("WP_1|NG_1|1|1|blaTEM-1|blaTEM|TEM-1", {})
-        check("shotgun resistome: AMRFinderPlus 4.x env preferred, its database format read",
-              "ngamp-amr" in str(idb) and ibin.endswith("ngamp-amr/bin/amrfinder")
-              and r4.get("allele") == "blaTEM-1" and r4.get("family") == "blaTEM"
-              and r4.get("class") == "BETA-LACTAM" and r4.get("length") == 1000, (idb, ibin, r4))
-        mixed = [dict(rows[0])]
-        SA.assign_hosts(mixed, reads, {**{f"r{i}": 1423 for i in range(4)}, **{f"r{i}": 2 for i in range(4, 8)}}, tree)
-        check("shotgun resistome: host share counts reads placed above genus; < 60 % = mixed",
-              mixed[0]["host_share"] == 50.0 and mixed[0]["host_status"] == "mixed"
-              and rows[0]["host_status"] == "clear", (mixed, rows))
-        rdb = Path(td) / "amrdb_rep"
-        rdb.mkdir()
-        (rdb / "fam.tsv").write_text((adb / "fam.tab").read_text().replace("\t2\tAMR\tAMR", "\t0\tAMR\tAMR"))
-        (rdb / "AMR_CDS.fa").write_text((adb / "AMR_CDS").read_text())
-        check("shotgun resistome: genes NCBI marks not reportable are left out",
-              SA.load_catalog(rdb) == {} and len(SA.load_catalog(adb)) == 2)
-        SA.write_tables(d, {"s1": rows, "s2": [], "s3": rows})
-        sj = json.loads((d / "summary.json").read_text())
-        sj["amr"] = {"db_version": "test", "min_identity": 90, "min_breadth": 60, "gene_families": 1,
-                     "amr_families": 1}
-        (d / "summary.json").write_text(json.dumps(sj))
-        html = rb.build_profile_html(rb.Run(d, set()))
-        check("shotgun report: resistome section", "resistome" in html and "blaTEM" in html
-              and "AMRFinderPlus" in html, "")
-    import shotgun_mags as SM
-    lens = {f"c{i}": 200_000 for i in range(8)}
-    ctax = {**{f"c{i}": ("Salmonella", "") for i in range(3)}, **{f"c{i}": ("Escherichia", "") for i in (3, 4, 5)},
-            "c6": ("Shigella", "")}
-    parts = SM.split_by_genus(list(lens), lens, ctax)
-    check("shotgun MAGs: mixed bin split by contig genus, small / unnamed contigs join the largest part",
-          [(g, sorted(c)) for g, c in parts] == [("Salmonella", ["c0", "c1", "c2", "c6", "c7"]),
-                                                 ("Escherichia", ["c3", "c4", "c5"])]
-          and SM.split_by_genus(["c0", "c1"], lens, ctax) == [], parts)
-    check("shotgun MAGs: split variant that leaves unnamed contigs out",
-          [(g, sorted(c)) for g, c in SM.split_by_genus(list(lens), lens, ctax, orphans="drop")]
-          == [("Salmonella", ["c0", "c1", "c2"]), ("Escherichia", ["c3", "c4", "c5"])])
-    check("shotgun MAGs: species of a bin for joining fragments",
-          SM.bin_species(["c0", "c1"], lens, {"c0": ("Escherichia", "Escherichia coli"),
-                                              "c1": ("Escherichia", "Escherichia coli")}) == "Escherichia coli"
-          and SM.bin_species(["c0", "c1", "c2"], lens, {"c0": ("Escherichia", "Escherichia coli"),
-                                                        "c1": ("Salmonella", "Salmonella enterica"),
-                                                        "c2": ("Klebsiella", "")}) == "")
     import build_16s_typestrain_db as B16
     check("16S multicopy: alignment-defined gene ends", B16.merge([(1, 5), (100, 200), (150, 300)], 10)
           == [(1, 5), (100, 300)])
@@ -328,20 +212,20 @@ def main():
     page = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
     for k in ("mockSamples", "maaslin_fixed", "ont_parallel", "run_fastqc", "/qc/", "renderSettings",
               "/license/activate", "/update/check", "/results/cleanup", "orientation-check", "mpAdd",
-              "/wgs/typestrains", "tsBanner", "wgDirIn", "shotgunSpec", "sg_kraken_db", "sg_amr", "sg_mags", "f_sg_k2sel"):
+              "/wgs/typestrains", "tsBanner", "wgDirIn"):
         check(f"console offers {k}", k in page)
     main_src = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
-    check("viz_pipeline.R runs after shotgun runs (chart editor tables)",
-          '"pacbio", "shotgun")) \\' in main_src, "")
-    check("GET /databases lists the Kraken 2 indexes for the shotgun picker",
-          "def _kraken2_indexes" in main_src and '"kraken2_indexes"' in main_src)
     check("console served at /, old UI at /classic", '@app.get("/classic"' in main_src
           and "frontend-beta" in main_src)
 
     print()
-    import test_func_fast                    # shotgun function (HUMAnN) checks
-    test_func_fast.main()
-    FAILS.extend(test_func_fast.FAILS)
+    import test_no_shotgun_fast              # the shotgun pipeline was removed in v2.46.0
+    test_no_shotgun_fast.main()
+    FAILS.extend(test_no_shotgun_fast.FAILS)
+    print()
+    import test_desktop_fast                 # Windows installer / launcher: the WSL-side scripts
+    test_desktop_fast.main()
+    FAILS.extend(test_desktop_fast.FAILS)
     print()
     import test_amp_fast                     # fish eDNA: references, BLAST, Excel, customer report
     test_amp_fast.main()
