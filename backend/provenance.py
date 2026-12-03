@@ -52,6 +52,7 @@ R_PKGS = {
     "emu":    ["phyloseq", "vegan"],
     "qiime2_vsearch": ["phyloseq", "vegan"],
     "ont_wgs": [],
+    "popgen": [],
 }
 CLI_TOOLS = {
     "dada2":  ["cutadapt"],
@@ -60,6 +61,7 @@ CLI_TOOLS = {
     "pacbio": ["cutadapt"],
     "emu":    ["emu", "minimap2", "chopper", "cutadapt", "vsearch"],
     "qiime2_vsearch": ["vsearch", "cutadapt", "chopper"],
+    "popgen": [],
 }
 
 

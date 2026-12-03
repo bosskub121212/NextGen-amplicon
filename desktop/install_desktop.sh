@@ -28,10 +28,11 @@ STEPS=( "repo           2  program from GitHub"
         "extensions     8  ITS / COX1 / 18S / Tax4Fun2 / PacBio extras"
         "amplicon_tools 6  BLAST, FastQC, fastp, NanoPlot, report packages"
         "lulu           2  LULU (COI)"
-        "amplicon_dbs   13 reference databases (SILVA 144 + 138.2, UNITE, PR2, NemaBase, MIDORI2, GTDB, fish mito, Tax4Fun2)"
+        "amplicon_dbs   11 reference databases (SILVA 144 + 138.2, UNITE, PR2, NemaBase, MIDORI2, GTDB, fish mito, Tax4Fun2)"
         "emu_db         2  Emu database rrnDB v5.10 + NCBI March 2026 (OSF 32sh5), as emu_db_mar2026"
         "wgs            15 ONT WGS tools and databases (Flye, Medaka, Bakta, CheckM2, GTDB, MOB-suite ...)"
-        "wgs_readtax    13 ONT WGS read-based taxonomy (Centrifuge sized to the RAM, GOTTCHA2)"
+        "wgs_readtax    12 ONT WGS read-based taxonomy (Centrifuge sized to the RAM, GOTTCHA2)"
+        "popgen         3  Population genomics (SNP): bwa-mem2, bcftools, GATK, PLINK2, ADMIXTURE, STRUCTURE, IQ-TREE"
         "check          2  final check" )
 N=${#STEPS[@]}
 
@@ -70,6 +71,7 @@ PY
       ;;
     wgs)            bash "$APP/setup_wgs.sh" ;;
     wgs_readtax)    bash "$APP/setup_wgs.sh" --readtax ;;
+    popgen)         bash "$APP/setup_popgen.sh" ;;
     check)
       out=$(bash "$APP/desktop/desktop_check.sh"); echo "$out"
       ! grep -q "^@@CHECK [a-z_]* fail" <<<"$out" ;;

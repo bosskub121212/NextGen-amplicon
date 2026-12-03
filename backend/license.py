@@ -18,7 +18,7 @@ Payload bytes:
 Pipeline bit positions:
   bit 0 = 16S      bit 1 = 12S      bit 2 = ITS1     bit 3 = ITS2
   bit 4 = COX1     bit 5 = 18S-nema bit 6 = PacBio   bit 7 = ONT-16S
-  bit 8 = ONT-WGS  bit 9 = Shotgun
+  bit 8 = ONT-WGS  bit 9 = Shotgun  bit 10 = PopGen
 
 DEV BYPASS:  Place ".dev_bypass" in the app root — always fully licensed.
 """
@@ -66,6 +66,7 @@ PIPELINES: list = [
     ("ONT-16S",   7),
     ("ONT-WGS",   8),
     ("Shotgun",   9),     # shotgun metagenome (beta)
+    ("PopGen",    10),    # population genomics (SNP) — v2.48.0
 ]
 ALL_MASK = (1 << len(PIPELINES)) - 1
 

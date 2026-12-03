@@ -309,6 +309,30 @@ class RunParams(BaseModel):
     controlSamples:     list[str] = []    # sample IDs that are blanks/negative controls
     mockSamples:        list[str] = []    # sample IDs that are mock communities (positive controls)
     mockStandard:       str   = "zymo_d6300"   # controls.STANDARDS key for the mock samples
+    # --- Population genomics (SNP), marker "POPGEN" → popgen_pipeline.py ---
+    pg_reference:       str   = ""        # FASTA path, a name in databases/popgen_refs/, or NCBI accession GCA_/GCF_
+    pg_aligner:         str   = "auto"    # auto | bwa-mem2 | bwa
+    pg_ploidy:          int   = 2
+    pg_caller:          str   = "bcftools"  # bcftools | gatk
+    pg_qual:            float = 30
+    pg_min_dp:          float = 5         # mean genotype depth per site
+    pg_max_dp:          float = 0         # 0 = no upper limit
+    pg_max_missing:     float = 0.2
+    pg_maf:             float = 0.05
+    pg_ld_window:       int   = 50
+    pg_ld_step:         int   = 5
+    pg_ld_r2:           float = 0.2
+    pg_pop_col:         str   = "group"   # metadata column holding each sample's population
+    pg_tree:            bool  = True
+    pg_bootstrap:       int   = 1000
+    pg_k_min:           int   = 2
+    pg_k_max:           int   = 10
+    pg_structure:       bool  = True
+    pg_structure_snps:  int   = 5000
+    pg_structure_reps:  int   = 3
+    pg_structure_burnin: int  = 10000
+    pg_structure_mcmc:  int   = 20000
+    pg_parallel:        int   = 0         # samples mapped at once (0 = threads / 4)
 
 class WorkerConfig(BaseModel):
     max_workers: int = 1
@@ -770,7 +794,7 @@ def prep_reorient(job_id: str, body: PrepBody):
 # ═══════════════════════════════════════════════════════════════════════════
 
 DADA2_TAXONOMY_MARKERS_EXCLUDED = ("ONT-16S", "ONT16S", "ONT", "PACBIO",
-                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS")
+                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN")
 
 
 _BLAST_LIMITS = ("fish", "vertebrates", "all")
@@ -869,6 +893,10 @@ async def run_analysis(job_id: str, params: RunParams):
     if (params.marker or "").upper() == "SHOTGUN":
         return JSONResponse(status_code=400, content={
             "error": "The shotgun metagenome pipeline was removed in v2.46.0."})
+    if (params.marker or "").upper() == "POPGEN":
+        _pe = _popgen_check(params)
+        if _pe:
+            return JSONResponse(status_code=400, content={"error": _pe})
 
     # BLAST naming options reach a command line: only known values pass.
     if (params.blast_limit or "fish") not in _BLAST_LIMITS:
@@ -959,7 +987,8 @@ async def run_analysis(job_id: str, params: RunParams):
     else:
         params.taxDatabase = {"ITS": "UNITE", "ITS1": "UNITE", "ITS2": "UNITE", "COX1": "MIDORI2",
                               "ONT-16S": "Emu database", "ONT16S": "Emu database",
-                              "ONT": "Emu database", "ONT-WGS": "WGS databases"}.get(
+                              "ONT": "Emu database", "ONT-WGS": "WGS databases",
+                              "POPGEN": "Reference genome"}.get(
                                   (params.marker or "").upper(), params.taxDatabase)
 
     # Snapshot the exact settings this run was submitted with, so it can be
@@ -1353,6 +1382,44 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         if params.wgs_sample_names:
             cmd += ["--sample_names", json.dumps(params.wgs_sample_names, ensure_ascii=False)]
 
+    elif marker == "POPGEN":
+        # ── Population genomics (SNP), reference-based — popgen_pipeline.py ─────
+        # BAMs, per-sample reads and the calling parts stay on the upload side (_popgen_work), so the
+        # results folder and its zip hold the deliverable; the work folder is also what lets a stopped
+        # run carry on (popgen_state.json).
+        _pipe_kind = "popgen"
+        try:
+            _appv = json.loads((BASE_DIR.parent / "version.json").read_text())["version"]
+        except Exception:
+            _appv = ""
+        cmd = [
+            sys.executable, str(R_SCRIPTS_DIR.parent / "popgen_pipeline.py"),
+            "--input", input_dir, "--output", output_dir,
+            "--work_dir", str(Path(input_dir) / "_popgen_work"),
+            "--reference", _popgen_ref(params.pg_reference),
+            "--refs_dir", str(BASE_DIR / "databases" / "popgen_refs"),
+            "--job_name", params.job_name or job_id, "--threads", str(params.nThreads),
+            "--parallel", str(max(0, int(params.pg_parallel or 0))),
+            "--aligner", params.pg_aligner or "auto", "--caller", params.pg_caller or "bcftools",
+            "--ploidy", str(params.pg_ploidy),
+            "--qual", str(params.pg_qual), "--min_dp", str(params.pg_min_dp), "--max_dp", str(params.pg_max_dp),
+            "--max_missing", str(params.pg_max_missing), "--maf", str(params.pg_maf),
+            "--ld_window", str(params.pg_ld_window), "--ld_step", str(params.pg_ld_step), "--ld_r2", str(params.pg_ld_r2),
+            "--pop_col", params.pg_pop_col or "group",
+            "--k_min", str(params.pg_k_min), "--k_max", str(params.pg_k_max), "--bootstrap", str(params.pg_bootstrap),
+            "--structure_snps", str(params.pg_structure_snps), "--structure_reps", str(params.pg_structure_reps),
+            "--structure_burnin", str(params.pg_structure_burnin), "--structure_mcmc", str(params.pg_structure_mcmc),
+            "--app_version", _appv,
+        ]
+        if metadata_path:
+            cmd += ["--metadata", metadata_path]
+        if not params.pg_tree:
+            cmd += ["--no_tree"]
+        if not params.pg_structure:
+            cmd += ["--no_structure"]
+        _rp = _popgen_ref(params.pg_reference)
+        _pipe_dbs = [("reference", _rp)] if Path(_rp).is_file() else []
+
     elif marker in ("ONT-16S", "ONT16S", "ONT"):
         # ── ONT 16S pipeline via Emu ────────────────────────────────────────
         emu_script = R_SCRIPTS_DIR.parent / "emu_pipeline.py"
@@ -1580,7 +1647,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
     # ── Read quality before the run (read_qc.py, a few seconds) ──────────────
     # Kept with the result so the report can show what the raw reads looked like
     # and whether truncLen matched them. Never stops a run.
-    if marker != "ONT-WGS":
+    if marker not in ("ONT-WGS", "POPGEN"):
         try:
             import read_qc
             with jobs_lock:
@@ -2641,6 +2708,102 @@ def _wgs_check(job_id: str):
 
 class ReadtaxRequest(BaseModel):
     samples: Optional[List[str]] = None
+
+
+# ── Population genomics (SNP) ─────────────────────────────────────────────────
+_POPGEN_REFS = BASE_DIR / "databases" / "popgen_refs"
+_ACC_RE = re.compile(r"GC[AF]_\d{9}\.\d+")
+
+
+def _popgen_ref(ref: str) -> str:
+    """A reference as the pipeline takes it: an accession as it is, a name of databases/popgen_refs/<name>/genome.fa,
+    or a FASTA path."""
+    ref = (ref or "").strip()
+    if _ACC_RE.fullmatch(ref):
+        return ref
+    cached = _POPGEN_REFS / ref / "genome.fa"
+    if ref and "/" not in ref and "\\" not in ref and cached.exists():
+        return str(cached)
+    if re.match(r"^[A-Za-z]:[\\/]", ref) or ref.startswith("\\\\"):     # a Windows path typed in the console
+        return str(_to_wsl_path(ref))
+    return ref
+
+
+def _popgen_check(params) -> str:
+    """'' when the population-genomics settings can run, else why not."""
+    ref = (params.pg_reference or "").strip()
+    if not ref:
+        return "Give the reference genome: a FASTA path on this machine or an NCBI assembly accession (GCF_/GCA_)."
+    r = _popgen_ref(ref)
+    if not _ACC_RE.fullmatch(r) and not Path(r).is_file():
+        return f"Reference not found: {ref} (a FASTA path on this machine, a reference listed in databases/popgen_refs, or GCF_/GCA_ accession)"
+    if (params.sequencerType or "illumina") != "illumina":
+        return "Population genomics takes Illumina paired-end reads."
+    if params.pg_caller not in ("bcftools", "gatk"):
+        return "pg_caller must be bcftools or gatk"
+    if params.pg_aligner not in ("auto", "bwa-mem2", "bwa"):
+        return "pg_aligner must be auto, bwa-mem2 or bwa"
+    if int(params.pg_ploidy) not in (1, 2):
+        return "ploidy must be 1 (haploid, e.g. most fungi) or 2 (diploid)"
+    if not (0 <= params.pg_max_missing <= 1 and 0 <= params.pg_maf < 0.5 and 0 < params.pg_ld_r2 <= 1):
+        return "missing share 0-1, MAF 0-0.5 and LD r² 0-1"
+    if not (1 <= params.pg_k_min <= params.pg_k_max <= 30):
+        return "K range must be 1 <= K min <= K max <= 30"
+    if not re.fullmatch(r"[A-Za-z0-9_. -]{1,60}", params.pg_pop_col or "group"):
+        return "population column: letters, digits, space, _ . - only"
+    return ""
+
+
+@app.get("/popgen/references")
+def popgen_references():
+    """References already downloaded / indexed for population genomics (databases/popgen_refs/<name>/genome.fa)."""
+    out = []
+    if _POPGEN_REFS.is_dir():
+        for d in sorted(_POPGEN_REFS.iterdir()):
+            fa = d / "genome.fa"
+            if fa.exists():
+                try:
+                    size = sum(int(l.split("\t")[1]) for l in open(str(fa) + ".fai")) if Path(str(fa) + ".fai").exists() else 0
+                except Exception:
+                    size = 0
+                out.append({"name": d.name, "path": str(fa), "size_mb": round(size / 1e6, 1),
+                            "indexed": any(Path(str(fa) + x).exists() for x in (".bwt", ".bwt.2bit.64")),
+                            "gff": (d / "genes.gff3").exists()})
+    return {"references": out, "folder": str(_POPGEN_REFS)}
+
+
+def _popgen_out(job_id: str):
+    if not _JOB_ID_RE.fullmatch(job_id) or job_id not in jobs:
+        return None
+    return Path(jobs[job_id].get("output_dir", str(RESULTS_DIR / job_id)))
+
+
+@app.get("/popgen/{job_id}/report.{ext}")
+def popgen_report_file(job_id: str, ext: str):
+    """The population-genomics report of a finished job, as HTML or PDF."""
+    out = _popgen_out(job_id)
+    if out is None or ext not in ("html", "pdf"):
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    f = next(iter(sorted(out.glob(f"Report_*_PopGen_report.{ext}"))), None)
+    if not f:
+        return JSONResponse(status_code=404, content={"error": f"No {ext.upper()} report (yet) in this job"})
+    return FileResponse(f, filename=f.name, media_type="text/html" if ext == "html" else "application/pdf")
+
+
+@app.post("/popgen/{job_id}/rerun")
+async def popgen_rerun(job_id: str):
+    """Run a population-genomics job again with its own settings; finished steps are kept (resume)."""
+    if not _JOB_ID_RE.fullmatch(job_id) or job_id not in jobs:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    if jobs[job_id].get("status") in ("running", "queued"):
+        return JSONResponse(status_code=409, content={"error": "the job is still running"})
+    try:
+        params = RunParams(**(jobs[job_id].get("params") or {}))
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"error": f"saved settings unreadable: {e}"})
+    if (params.marker or "").upper() != "POPGEN":
+        return JSONResponse(status_code=400, content={"error": "not a population-genomics job"})
+    return await run_analysis(job_id, params)
 
 
 @app.get("/wgs/{job_id}/readtax")

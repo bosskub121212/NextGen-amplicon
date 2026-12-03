@@ -753,6 +753,10 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     {grp:"Whole genome", items:[
       {key:"ONT-WGS",  label:"ONT WGS isolate", marker:"ONT-WGS",
        desc:"Complete genomes of bacterial isolates from Oxford Nanopore Native Barcoding / Ligation runs — chunk merging, Flye + Medaka, species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
+    ]},
+    {grp:"Population genomics", items:[
+      {key:"PopGen",   label:"Population genomics (SNP)", marker:"POPGEN",
+       desc:"Whole-genome or reduced-representation Illumina reads of many individuals against a reference genome: SNP calling (bcftools or GATK), maximum-likelihood tree, PCA, ADMIXTURE and STRUCTURE, Ho / He / FIS and pairwise FST, clonality (MLG, index of association). Haploid (most fungi) or diploid."}
     ]}
   ];
 
@@ -1875,7 +1879,19 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
          when the page opens instead of below the settings table. */
       var acts = document.getElementById("dActs");
       var isWgs = M.marker === "ONT-WGS";
-      if(acts) acts.innerHTML = M.st === "completed"
+      var isPg  = String(M.marker || "").toUpperCase() === "POPGEN";
+      var ej    = encodeURIComponent(jid);
+      if(acts && isPg) acts.innerHTML = M.st === "completed"
+          ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
+            + '<a class="btn" href="/popgen/' + ej + '/report.html" target="_blank" title="Opens in a new tab">HTML report</a>'
+            + '<a class="btn" href="/popgen/' + ej + '/report.pdf" target="_blank">PDF report</a>'
+            + '<a class="btn pri" href="/download/' + ej + '" title="Every result folder (1.QC … 7.Population_stats) and the report">Everything (.zip)</a>'
+          : M.live
+          ? '<button class="btn" id="cancelBtn" title="Closing this page does not affect the run.">Cancel job</button>'
+          : '<button class="btn danger" id="delBtn">Delete job</button>'
+            + '<button class="btn pri" id="pgResume" title="Carry on from where it stopped: samples already mapped and steps already finished are kept">Resume run</button>'
+            + '<a class="btn" href="/download/' + ej + '">Everything so far (.zip)</a>';
+      else if(acts) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + (isWgs ? '<button class="btn" id="wgReJob" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
                      + '<button class="btn" id="wgPdfJob">PDF report</button>'
@@ -1927,7 +1943,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
               + '</div>'
             + '</div>';
           })()
-        + (M.st === "completed" && !isWgs ? '<div id="prevBox"></div>' : "");
+        + (M.st === "completed" && !isWgs && !isPg ? '<div id="prevBox"></div>' : "");
 
       lastPipe = "";
       paintPipe(M);
@@ -1937,7 +1953,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         doneOpen = !doneOpen;
         if(lastM) paintPipe(lastM);
       });
-      if(M.st === "completed" && !isWgs) loadPreview(jid);
+      if(M.st === "completed" && !isWgs && !isPg) loadPreview(jid);
 
       var box = document.getElementById("logBox");
       if(box){
@@ -1968,6 +1984,15 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       if(wdc) wdc.addEventListener("click", function(){ wgsPdf(jid, wdc, "docx"); });
       var apd = document.getElementById("ampPdf");
       if(apd) apd.addEventListener("click", function(){ openReport(jid, "repBox"); });
+      var pgr = document.getElementById("pgResume");
+      if(pgr) pgr.addEventListener("click", function(){
+        pgr.disabled = true; pgr.textContent = "Starting…";
+        fetch("/popgen/" + encodeURIComponent(jid) + "/rerun", {method:"POST"})
+          .then(function(r){ return r.json().then(function(j){
+            if(!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+          .then(function(){ built = null; tick(); })
+          .catch(function(e){ pgr.disabled = false; pgr.textContent = "Resume failed — " + (e.message || e); });
+      });
       var emr = document.getElementById("emuResume");
       if(emr) emr.addEventListener("click", function(){ emuResume(jid, emr); });
       var are = document.getElementById("ampRe");
@@ -6558,6 +6583,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
      take a paired-end truncLen — showing one anyway would be inviting a setting
      that the run cannot use. */
   function stepSpec(key){
+    if(key === "PopGen") return popgenSpec();
     var dada2   = ["16S", "12S", "18S-nema"].indexOf(key) !== -1;
     var isONT   = key === "ONT-16S";
     var isPB    = key === "PacBio";
@@ -6769,6 +6795,93 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     return steps;
   }
 
+  /* Population genomics (SNP): every setting of popgen_pipeline.py, as pg_* RunParams fields. */
+  function popgenSpec(){
+    return [
+      {n:1, title:"Reference genome",
+       why:"Reads are mapped to one reference. An NCBI assembly accession is downloaded and indexed once, then listed here.",
+       fields:[
+        ["pg_reference", "Reference genome", "pgref", "",
+         "NCBI accession (GCF_… / GCA_…), a FASTA path on this computer, or a reference already prepared"],
+        ["pg_aligner", "Aligner", "select", "auto", [
+          ["auto", "auto — bwa-mem2 when the RAM allows, else bwa"],
+          ["bwa-mem2", "bwa-mem2 (faster, more RAM for the index)"],
+          ["bwa", "bwa mem"]]]
+       ]},
+      {n:2, title:"Variant calling",
+       why:"Ploidy must match the organism: most filamentous fungi are haploid in the stage sequenced.",
+       fields:[
+        ["pg_ploidy", "Ploidy", "select", "2", [
+          ["2", "2 — diploid (plants, animals, oomycetes, diploid yeasts)"],
+          ["1", "1 — haploid (most fungi, e.g. Fusarium, Magnaporthe, Aspergillus)"]]],
+        ["pg_caller", "Caller", "select", "bcftools", [
+          ["bcftools", "bcftools mpileup / call — fast, joint over all samples"],
+          ["gatk", "GATK HaplotypeCaller → gVCF → joint genotyping (slower)"]]],
+        ["nThreads", "CPU threads", "int", "8", "per sample and for the analyses"],
+        ["pg_parallel", "Samples at once", "int", "0", "0 = automatic, from the CPUs and RAM"]
+       ]},
+      {n:3, title:"SNP filtering",
+       why:"Biallelic SNPs only; every threshold is written into the report.",
+       fields:[
+        ["pg_qual", "Minimum QUAL", "num", "30", ""],
+        ["pg_min_dp", "Minimum mean depth", "num", "5", "mean genotype depth over samples"],
+        ["pg_max_dp", "Maximum mean depth", "num", "0", "0 = no upper limit; e.g. 2× the mean coverage to drop repeats"],
+        ["pg_max_missing", "Maximum missing share", "num", "0.2", "0.2 = a SNP may lack a genotype in 20 % of samples"],
+        ["pg_maf", "Minimum MAF", "num", "0.05", "minor allele frequency"]
+       ]},
+      {n:4, title:"LD pruning",
+       why:"PCA, the tree, ADMIXTURE and STRUCTURE use SNPs pruned for linkage (PLINK2 --indep-pairwise).",
+       fields:[
+        ["pg_ld_window", "Window", "int", "50", "SNPs"],
+        ["pg_ld_step", "Step", "int", "5", "SNPs"],
+        ["pg_ld_r2", "r² threshold", "num", "0.2", ""]
+       ]},
+      {n:5, title:"Populations",
+       why:"FST and the per-population statistics come from this metadata column.",
+       fields:[
+        ["pg_pop_col", "Population column", "text", "group", "metadata column holding each sample's population"]
+       ]},
+      {n:6, title:"Phylogenetic tree",
+       why:"IQ-TREE, best model by BIC with ascertainment-bias correction (+ASC).",
+       fields:[
+        ["pg_tree", "Make the tree", "bool", "true", ""],
+        ["pg_bootstrap", "Ultrafast bootstraps", "int", "1000", "at least 1000"]
+       ]},
+      {n:7, title:"Population structure",
+       why:"ADMIXTURE over the whole K range (CV error); STRUCTURE with Evanno ΔK. STRUCTURE is slow: it uses a random subset of SNPs.",
+       fields:[
+        ["pg_k_min", "K from", "int", "2", ""],
+        ["pg_k_max", "K to", "int", "10", ""],
+        ["pg_structure", "Run STRUCTURE", "bool", "true", "off = ADMIXTURE only"],
+        ["pg_structure_snps", "STRUCTURE SNPs", "int", "5000", "random subset of the pruned SNPs"],
+        ["pg_structure_reps", "Replicates per K", "int", "3", "Evanno ΔK needs at least 2"],
+        ["pg_structure_burnin", "Burn-in", "int", "10000", ""],
+        ["pg_structure_mcmc", "MCMC after burn-in", "int", "20000", ""]
+       ]}
+    ];
+  }
+
+  /* references already prepared on this machine (databases/popgen_refs), offered in the reference box */
+  function loadPgRefs(){
+    var dl = document.getElementById("pgRefList");
+    var inp = document.getElementById("f_pg_reference");
+    if(inp && !inp.dataset.wired){
+      inp.dataset.wired = "1";
+      inp.addEventListener("input", function(){ if(FORM && FORM.pf) FORM.pf(); });
+    }
+    if(!dl) return;
+    api("/popgen/references").then(function(d){
+      var refs = (d && d.references) || [];
+      dl.innerHTML = refs.map(function(r){
+        return '<option value="' + esc(r.name) + '">' + esc(r.name + " · " + r.size_mb + " Mb"
+          + (r.indexed ? " · indexed" : "")) + '</option>'; }).join("");
+      var nt = document.getElementById("pgRefNote");
+      if(nt) nt.textContent = refs.length
+        ? "Prepared on this machine: " + refs.map(function(r){ return r.name; }).join(", ")
+        : "No reference prepared yet — an accession is downloaded from NCBI at the start of the run.";
+    }).catch(function(){});
+  }
+
   function field(f, dbOpts, marker){
     var key = f[0], label = f[1], kind = f[2], def = f[3], extra = f[4];
     if(key === "nThreads" && MACHINE.cpus > 0) def = String(MACHINE.cpus);
@@ -6823,6 +6936,12 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         + 'placeholder="full path, e.g. /home/you/r16s-app/backend/databases/SILVA/silva_nr99_v144_toGenus_trainset.fa.gz"></div>'
         + '<div class="dbnote" id="dbNote"></div>';
       hint = "";
+    } else if(kind === "pgref"){
+      wide = true;
+      ctl = '<input type="text" class="mono" id="' + id + '" data-k="' + esc(key) + '" list="pgRefList" '
+        + 'value="' + esc(def) + '" placeholder="e.g. GCF_000240135.3  or  D:\\refs\\genome.fasta">'
+        + '<datalist id="pgRefList"></datalist><div class="dbnote" id="pgRefNote"></div>';
+      setTimeout(loadPgRefs, 0);
     } else if(kind === "path"){
       wide = true;
       ctl = '<input type="text" class="mono" id="' + id + '" data-k="' + esc(key) + '" '
@@ -7028,6 +7147,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       merge: false        /* ONT: several chunk files per sample, merged at run time */
     };
     var canMerge = it.key === "ONT-16S" || it.key === "ITS1" || it.key === "ITS2";
+    var isPg = it.key === "PopGen";
 
     work.innerHTML =
         '<div class="crumb">New job · ' + esc(it.label) + '</div>'
@@ -7061,6 +7181,16 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
               + 'Sample_… / barcode… sub-folders) to take every sample at once — or pick sample folders one '
               + 'by one; each pick is added to the list.</div>'
             + '</div>'
+          + '</div>' : "")
+        + (isPg ? '<div class="lay">'
+            + '<div class="lab">Reads already on this computer (recommended — whole-genome runs are far too big to upload)</div>'
+            + '<div class="pathrow"><input type="text" class="mono" id="pgPath" placeholder="D:\\Project\\raw_data"></div>'
+            + '<div class="pathrow" style="margin-top:8px">'
+              + '<button class="btn pri" id="pgUse">Use this folder</button>'
+              + '<span class="s" id="pgState"></span></div>'
+            + '<div class="s" style="margin-top:6px">Paired FASTQ files (…_R1 / …_R2 or …_1 / …_2), also inside one '
+            + 'sub-folder per sample. They are linked, not copied. Put each sample\'s population in the metadata '
+            + '(group column).</div>'
           + '</div>' : "")
         + '<div class="up">'
           + '<div class="drop" id="dropFq">'
@@ -7214,6 +7344,22 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         paintSamples();
         preflight(dbOpts, dbCount);
       });
+    }
+
+    var pgUse = document.getElementById("pgUse");
+    if(pgUse){
+      pgUse.addEventListener("click", function(){ usePgFolder(dbOpts, dbCount); });
+      document.getElementById("pgPath").addEventListener("keydown", function(ev){
+        if(ev.key === "Enter") usePgFolder(dbOpts, dbCount); });
+    }
+    if(FORM && FORM.marker === "PopGen"){
+      var sqp = document.getElementById("seq");
+      if(sqp){
+        sqp.value = "illumina";
+        Array.prototype.forEach.call(sqp.options, function(o){ if(o.value !== "illumina") o.disabled = true; });
+      }
+      var mds = document.getElementById("mdState");
+      if(mds) mds.textContent = "Population of each sample in the group column — needed for FST, FIS and the colours.";
     }
 
     document.getElementById("tplBtn").addEventListener("click", function(){
@@ -7442,6 +7588,35 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     return {map:map, problems:map.length ? dupCheck(map)
               : [{kind:"nogroup", detail:"no FASTQ file could be grouped into a sample"}],
             strict:true, merged:true};
+  }
+
+  /* Population genomics: link the FASTQ pairs of a folder on this computer (sub-folders too) */
+  function usePgFolder(dbOpts, dbCount){
+    var path = (document.getElementById("pgPath").value || "").trim();
+    var st = document.getElementById("pgState");
+    if(!path || FORM.busy) return;
+    FORM.busy = true; FORM.lastError = "";
+    st.textContent = "Reading the folder…";
+    fetch("/upload/from_path", {method:"POST", headers:{"Content-Type":"application/json"},
+                                body: JSON.stringify({path: path, recursive: true})})
+      .then(function(r){ return r.json().then(function(j){
+        if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status));
+        return j; }); })
+      .then(function(j){
+        FORM.files = [];
+        FORM.jobId = j.job_id;
+        FORM.uploaded = Array.isArray(j.files) ? j.files : [];
+        FORM.detect = detectSamples(FORM.uploaded, false);
+        st.textContent = FORM.uploaded.length + " FASTQ files · " + Math.round((j.total_mb || 0) / 1024) + " GB · linked, not copied";
+        document.getElementById("fqState").textContent = "Using the folder on this computer";
+        document.getElementById("fqList").innerHTML = "";
+        document.getElementById("fqUp").disabled = true;
+        var jn = document.getElementById("jn");
+        if(jn && !jn.value.trim() && j.source)
+          jn.value = String(j.source).split(/[\\\/]/).filter(Boolean).pop() || "";
+      })
+      .catch(function(e){ FORM.lastError = "Folder not usable — " + (e.message || e); st.textContent = ""; })
+      .then(function(){ FORM.busy = false; paintSamples(); preflight(dbOpts, dbCount); });
   }
 
   function useFolder(dbOpts, dbCount){
@@ -7726,6 +7901,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   function runQC(){
     var box = document.getElementById("qcBox");
     if(!box || !FORM.jobId) return;
+    if(FORM.marker === "PopGen") return;     /* amplicon read-QC advice (truncLen, primers) does not apply; fastp runs per sample */
     var pf = (document.getElementById("f_primer_f") || {}).value || "";
     var pr = (document.getElementById("f_primer_r") || {}).value || "";
     var jid = FORM.jobId;
@@ -7888,6 +8064,9 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
               : !!(dbSel && (dbSel.value === "__custom__"
                      ? (dbTxt && dbTxt.value.trim())
                      : dbSel.value));
+    var pgRef = document.getElementById("f_pg_reference");
+    var isPg  = FORM.marker === "PopGen";
+    if(isPg) dbOk = !!(pgRef && pgRef.value.trim());
 
     el.innerHTML =
         pf((FORM.files.length || FORM.jobId) ? (!!FORM.jobId && n > 0) : null,
@@ -7903,6 +8082,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
            "Metadata does not match the samples",
            "No metadata (optional)")
       + (ncbiNames ? pf(true, "Names from NCBI nt (internet) — no database file needed", "", "")
+      : isPg ? pf(dbOk, "Reference genome given", "No reference genome yet", "")
       : pf(dbOk, "Database selected",
            dbOpts.length ? "No database selected"
                          : "No reference file found in the databases folder"));
@@ -7914,6 +8094,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     var why = !FORM.jobId          ? "Upload the reads first."
             : n === 0              ? "No sample could be resolved from the uploaded filenames."
             : hardProblems.length  ? "Fix the pairing problems above — a run started like this produces a table that looks fine and is not."
+            : !dbOk && isPg        ? "Give the reference genome: an NCBI accession (GCF_/GCA_) or a FASTA path."
             : !dbOk                ? "Choose a taxonomy database."
             : !metaOk              ? "The metadata does not cover every sample. Remove it or fix the names."
             : "";

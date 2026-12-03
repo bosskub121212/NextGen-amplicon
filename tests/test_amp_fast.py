@@ -203,7 +203,7 @@ def t_cytb_wiring(tmp: Path):
               '/12s|mifish|srrna|cytb/i', 'setVal("f_mito_gene"'):
         check(f"console: {k}", k in ui)
     lic = hashlib.md5((ROOT / "backend" / "license.py").read_bytes()).hexdigest()[:8]
-    check("license.py untouched (integrity check)", lic == "c444c850", lic)
+    check("license.py pinned (v2.48.0: PopGen bit 10)", lic == "e1e9ca89", lic)
 
 
 TESTS += [t_cytb_wiring]

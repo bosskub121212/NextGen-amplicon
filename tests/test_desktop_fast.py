@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FAILS = []
 STEPS = ["repo", "conda", "base", "java", "extensions", "amplicon_tools", "lulu", "amplicon_dbs", "emu_db", "wgs", "wgs_readtax",
-         "check"]
+         "popgen", "check"]
 
 
 def check(name, cond, detail=""):
@@ -59,7 +59,7 @@ def main():
             home = Path(t)
             rc, out = sh("install_desktop.sh", ["--dry-run"], home)
             st = [l.split()[2] for l in out.splitlines() if l.startswith("@@STEP ")]
-            check("install: --dry-run lists the 12 steps in order", st == STEPS, st)
+            check("install: --dry-run lists the 13 steps in order", st == STEPS, st)
             check("install: --dry-run ends with @@PCT 100 and @@DONE", "@@PCT 100" in out and "@@DONE" in out, out)
             env = {"NGAMP_DESKTOP_STUB": "1", "NGAMP_FAIL_STEP": "amplicon_dbs"}
             rc, out = sh("install_desktop.sh", [], home, env)

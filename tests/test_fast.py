@@ -302,6 +302,10 @@ def main():
     import test_ncbi_lca_fast                # ITS named by BLASTn vs NCBI nt + LCA (coral ITS2 eDNA)
     test_ncbi_lca_fast.main()
     FAILS.extend(test_ncbi_lca_fast.FAILS)
+
+    import test_popgen_fast                  # population genomics (SNP): statistics, pipeline, wiring (v2.48.0)
+    test_popgen_fast.main()
+    FAILS.extend(test_popgen_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")
