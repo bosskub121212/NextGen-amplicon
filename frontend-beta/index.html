@@ -627,6 +627,68 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   .two{grid-template-columns:1fr}
   .kpis{grid-template-columns:repeat(2,1fr)}
 }
+
+/* ══ Desktop program skins ═══════════════════════════════════════════════════
+   NextGen-Amplicon.exe opens this page with ?app=desktop; only there can a skin other than Original
+   be picked (Settings → Appearance). A skin is these variables and a few component rules, plus two
+   drawings in the script (the pipeline hub on Project history, the step ring on a job). */
+:root[data-skin="orbit"]{
+  --bg:#0c0807; --surface:#130d0b; --surface-2:#1c1411; --surface-3:#100a09;
+  --line:#2a201c; --line-strong:#3e2e28;
+  --fg:#efe7e2; --fg-2:#b3a49c; --fg-3:#7f716a;
+  --accent:#ff5a26; --accent-ink:#1a0a05; --accent-soft:#2c150d; --accent-line:#7a3a22;
+  --ok:#5fd39a; --ok-soft:#0f2619; --warn:#e6a04a; --warn-soft:#2d2112; --err:#ff6b5e; --err-soft:#331815;
+  --lock:#6d5f59; --acc2:#d4917a;
+  --sans:"Segoe UI",Inter,"IBM Plex Sans",system-ui,sans-serif;
+  --mono:Consolas,"Cascadia Mono","IBM Plex Mono",monospace;
+  --r:4px; color-scheme:dark;
+}
+:root[data-skin="orbit"] body{background:
+  radial-gradient(1100px 620px at 78% 118%,rgba(255,80,30,.17),transparent 62%),
+  radial-gradient(700px 420px at 100% 0%,rgba(212,145,122,.05),transparent 60%),
+  radial-gradient(rgba(255,236,226,.055) 1px,transparent 1px) 0 0/22px 22px,var(--bg);
+  background-attachment:fixed}
+:root[data-skin="orbit"] .hdr,:root[data-skin="orbit"] .nav{background:rgba(12,8,7,.78)}
+:root[data-skin="orbit"] .panel,:root[data-skin="orbit"] .stepgrp{background:rgba(19,13,11,.84)}
+:root[data-skin="orbit"] .sechdr h3{font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2)}
+:root[data-skin="orbit"] .crumb{font:10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+:root[data-skin="orbit"] .grp{font-family:var(--mono);letter-spacing:.14em}
+:root[data-skin="orbit"] .ttl{font-size:24px;font-weight:500;letter-spacing:-.01em}
+:root[data-skin="orbit"] .newjob{background:linear-gradient(90deg,rgba(255,90,38,.26),rgba(255,90,38,.05));
+  color:#fff;border:1px solid var(--accent)}
+:root[data-skin="orbit"] .pipe[aria-current="true"]{background:rgba(255,90,38,.12);color:#fff}
+:root[data-skin="orbit"] .pipe .dot{box-shadow:0 0 6px var(--accent)}
+:root[data-skin="orbit"] .pipe.locked .dot{box-shadow:none}
+:root[data-skin="orbit"] .btn.pri{background:rgba(255,90,38,.18);border-color:var(--accent);color:#fff}
+:root[data-skin="orbit"] .navbtn,:root[data-skin="orbit"] .lic,:root[data-skin="orbit"] .iconbtn{background:transparent}
+:root[data-skin="orbit"] .pp-bar i{background-color:var(--accent);box-shadow:0 0 10px rgba(255,90,38,.6)}
+:root[data-skin="orbit"] .bar i{background:var(--accent)}
+:root.calm *{animation:none !important;transition:none !important}
+/* Project history: the pipelines around a core */
+.hub{position:relative;overflow:hidden;margin-bottom:14px;padding:20px 24px 0}
+.hub::before,.hub::after{content:"";position:absolute;top:10px;width:12px;height:12px;border:solid var(--fg-3);opacity:.7}
+.hub::before{left:10px;border-width:1px 0 0 1px}.hub::after{right:10px;border-width:1px 1px 0 0}
+.hubtag{display:inline-block;border:1px solid var(--line-strong);padding:1px 6px;font:10px var(--mono);color:var(--fg-2)}
+.hubh{font-size:30px;font-weight:500;line-height:1.15;margin:8px 0 4px;letter-spacing:-.01em;max-width:640px}
+.hubh em{font-style:normal;color:var(--acc2)}
+.hubsvg{display:block;width:100%;height:330px;margin-top:-26px}
+.hubsvg [data-hub-key]{cursor:pointer}
+.hubsvg [data-hub-key]:hover rect{stroke:var(--accent)}
+/* job page: the steps as a ring of hexagons */
+.ppring{display:block;width:100%;height:auto;max-height:130px;margin:2px 0 -2px}
+/* Settings → Appearance (desktop program only) */
+.skins{display:flex;gap:12px;flex-wrap:wrap;padding:12px 14px}
+.skincard{display:flex;flex-direction:column;gap:3px;width:230px;padding:10px;text-align:left;
+  border:1px solid var(--line);border-radius:var(--r);background:var(--surface-3)}
+.skincard:hover{border-color:var(--line-strong)}
+.skincard.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.skinpv{display:block;height:84px;border-radius:4px;margin-bottom:6px;border:1px solid var(--line)}
+.skinpv-original{background:linear-gradient(#0f6b74,#0f6b74) 38% 18%/52% 8px no-repeat,
+  linear-gradient(90deg,#fff 30%,#eff2f4 30%)}
+.skinpv-orbit{background:radial-gradient(circle at 62% 128%,transparent 46%,rgba(255,90,38,.7) 47%,transparent 48%),
+  radial-gradient(120px 70px at 62% 120%,rgba(255,90,38,.55),transparent),
+  radial-gradient(rgba(255,236,226,.12) 1px,transparent 1px) 0 0/10px 10px,#0c0807}
+.calmrow{display:flex;gap:8px;align-items:center;padding:0 14px 12px;font-size:12.5px;color:var(--fg-2)}
 </style>
 
 <div class="shell">
@@ -1089,6 +1151,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     work.innerHTML =
         '<div class="crumb">Settings</div><h2 class="ttl">Settings</h2>'
       + '<p class="sub">Licence, updates, how many jobs run at once, and disk housekeeping.</p>'
+      + appearanceHtml()
       + '<div class="panel"><div class="sechdr"><h3>Licence</h3><span class="hint" id="stLicHint"></span></div>'
         + '<div style="padding:12px 14px" id="stLic">Reading…</div>'
         + '<div class="grid2"><div class="f span2"><label for="stKey">Licence key</label>'
@@ -1362,6 +1425,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       + '<h2 class="ttl">Jobs on this machine</h2>'
       + '<p class="sub">Open any job for its step timeline, the log exactly as the pipeline wrote it, '
       + 'and the settings it actually ran with.</p>'
+      + (skinName() === "orbit" ? hubHtml() : "")
       + '<div class="panel"><div class="sechdr"><h3>Recent</h3><span class="hint" id="hSum">loading…</span></div>'
       + '<div id="jobsBox"><div class="skel">Reading the job list…</div></div></div>'
       + '<div id="histNote"></div>';
@@ -1394,6 +1458,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 
     var jobs = STATE.jobs.slice().sort(jobSort);
     jobCount.textContent = jobs.length;
+    paintHub();
 
     if(!jobs.length){
       box.innerHTML = '<div class="skel">No jobs yet. The backend answered, and its job store is empty.</div>';
@@ -1689,7 +1754,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
               + '<span class="t">' + esc(name || "—") + '</span>'
               + '<span class="d">' + (r.secs !== null ? dur(r.secs) : "") + '</span></div>'; }).join("") + '</div>'
         : "";
-      return h + cur + ((tg || nx) ? '<div class="pp-row">' + tg + nx + '</div>' : "") + list;
+      return h + pipeRing(M) + cur + ((tg || nx) ? '<div class="pp-row">' + tg + nx + '</div>' : "") + list;
     }
 
     function paintPipe(M){
@@ -9358,6 +9423,210 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     var saved = localStorage.getItem("nga-beta-theme");
     if(saved) document.documentElement.setAttribute("data-theme", saved);
   }catch(e){}
+
+  /* ══ the desktop program (NextGen-Amplicon.exe) and its skins ═════════════════
+     The program opens this page with ?app=desktop. Only then is Settings → Appearance offered and can
+     a skin other than Original apply; the console in a browser keeps its look. A skin changes how
+     things look, never what a page does. */
+  var DESKTOP = /[?&]app=desktop(?:&|$)/.test(location.search);
+  var SKINS = [
+    {key:"original", name:"Original", desc:"The console as it has always been: light or dark, teal."},
+    {key:"orbit",    name:"Orbit",    desc:"Dark, thin lines, orange glow — pipelines around a core, steps as a ring."}
+  ];
+  var hubKey = "";
+
+  function skinName(){ return document.documentElement.getAttribute("data-skin") || "original"; }
+  function calm(){
+    return document.documentElement.classList.contains("calm")
+      || !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+  function applySkin(name, rerender){
+    var r = document.documentElement, tb = document.getElementById("theme");
+    if(!DESKTOP || !SKINS.some(function(k){ return k.key === name; })) name = "original";
+    if(name === "original"){
+      r.removeAttribute("data-skin");
+      var saved = null;
+      try{ saved = localStorage.getItem("nga-beta-theme"); }catch(e){}
+      if(saved) r.setAttribute("data-theme", saved); else r.removeAttribute("data-theme");
+      if(tb) tb.hidden = false;
+    } else {
+      r.setAttribute("data-skin", name);
+      r.setAttribute("data-theme", "dark");          /* charts take their dark palette */
+      if(tb) tb.hidden = true;                        /* Orbit is dark only */
+    }
+    try{ localStorage.setItem("nga-skin", name); }catch(e){}
+    hubKey = "";
+    if(rerender && STATE.view) go(STATE.view);
+  }
+  function appearanceHtml(){
+    if(!DESKTOP) return "";
+    var cur = skinName();
+    return '<div class="panel" style="margin-bottom:12px"><div class="sechdr"><h3>Appearance</h3>'
+      + '<span class="hint">this program only — the console in a browser keeps its own look</span></div>'
+      + '<div class="skins">' + SKINS.map(function(k){
+          return '<button type="button" class="skincard' + (k.key === cur ? " on" : "") + '" data-skin-pick="' + k.key + '">'
+            + '<span class="skinpv skinpv-' + k.key + '" aria-hidden="true"></span>'
+            + '<b>' + esc(k.name) + (k.key === cur ? ' <span class="chip mk">in use</span>' : "") + '</b>'
+            + '<span class="s">' + esc(k.desc) + '</span></button>'; }).join("") + '</div>'
+      + '<label class="calmrow"><input type="checkbox" id="calmBox"'
+      + (document.documentElement.classList.contains("calm") ? " checked" : "") + '>'
+      + 'Less motion — no moving dots or glow (smoother over Remote Desktop)</label></div>';
+  }
+
+  /* Orbit, Project history: every pipeline around a core; a running job sends dots along its spoke */
+  function hubHtml(){
+    return '<div class="hub panel" id="hubBox"><span class="hubtag">Pipelines</span>'
+      + '<div class="hubh">One program. <em>Every pipeline, from reads to report.</em></div>'
+      + '<div class="s" id="hubSub">Pick a pipeline on the ring or in the menu.</div>'
+      + '<svg class="hubsvg" id="hubSvg" viewBox="0 0 900 430" preserveAspectRatio="xMidYMax meet" '
+      + 'role="img" aria-label="Pipelines"></svg></div>';
+  }
+  function hubItems(){
+    var items = [];
+    CATALOG.forEach(function(g){ g.items.forEach(function(it){ items.push(it); }); });
+    return items;
+  }
+  function hubRunning(items){
+    var run = {};
+    STATE.jobs.forEach(function(j){
+      if(statusKind(j.status) !== "run") return;
+      var m = String(j.marker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      var it = items.filter(function(x){
+        return x.marker.toUpperCase().replace(/[^A-Z0-9]/g, "") === m || x.key.toUpperCase().replace(/[^A-Z0-9]/g, "") === m; })[0];
+      if(!it && m === "ITS") it = items.filter(function(x){ return x.key === "ITS2"; })[0];
+      if(!it && /^18S/.test(m)) it = items.filter(function(x){ return x.key === "18S-nema"; })[0];
+      if(it) (run[it.key] = run[it.key] || []).push(j);
+    });
+    return run;
+  }
+  function paintHub(){
+    var svg = document.getElementById("hubSvg");
+    if(!svg) return;
+    var items = hubItems(), run = hubRunning(items), still = calm();
+    var key = items.map(function(it){
+      return it.key + (STATE.unlocked[it.key] ? "+" : "-") + (run[it.key] || []).map(function(j){ return j.job_id; }).join(",");
+    }).join("|") + (still ? "~" : "");
+    var nRun = Object.keys(run).reduce(function(a, k){ return a + run[k].length; }, 0);
+    var sub = document.getElementById("hubSub");
+    if(sub) sub.textContent = nRun
+      ? nRun + " run" + (nRun === 1 ? "" : "s") + " going now — the dots travel to " + (nRun === 1 ? "its" : "their") + " pipeline."
+      : "Pick a pipeline on the ring or in the menu.";
+    if(key !== hubKey){
+      hubKey = key;
+      var cx = 450, cy = 420, n = items.length, out = [];
+      out.push('<defs><radialGradient id="hubGlow"><stop offset="0" stop-color="#ff5a26" stop-opacity=".5"/>'
+        + '<stop offset="1" stop-color="#ff5a26" stop-opacity="0"/></radialGradient></defs>');
+      out.push('<circle cx="' + cx + '" cy="' + cy + '" r="250" fill="url(#hubGlow)"/>');
+      [120, 215, 310].forEach(function(r, i){
+        out.push('<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#ff5a26" stroke-opacity="' + [.42, .26, .14][i] + '"/>'); });
+      out.push('<line x1="0" y1="' + cy + '" x2="900" y2="' + cy + '" stroke="rgba(255,236,226,.07)"/>');
+      var lab = [], dots = [];
+      items.forEach(function(it, i){
+        var a = (-170 + i * (160 / Math.max(1, n - 1))) * Math.PI / 180, rad = i % 2 ? 330 : 250;
+        var x = cx + Math.cos(a) * rad, y = cy + Math.sin(a) * rad, on = !!run[it.key], open = !!STATE.unlocked[it.key];
+        out.push('<line x1="' + cx + '" y1="' + cy + '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="#ff5a26" stroke-opacity="'
+          + (on ? .95 : open ? .4 : .15) + '" stroke-width="' + (on ? 1.5 : 1) + '"/>');
+        var w = it.label.length * 6.7 + 16;
+        lab.push('<g data-hub-key="' + esc(it.key) + '" opacity="' + (open ? 1 : .45) + '"><title>' + esc(it.label + (open ? "" : " — not in this licence")) + '</title>'
+          + '<rect x="' + (x - w / 2).toFixed(1) + '" y="' + (y - 11).toFixed(1) + '" width="' + w.toFixed(1) + '" height="21" fill="#0c0807" stroke="'
+          + (on ? "#ff5a26" : "rgba(255,236,226,.42)") + '"/>'
+          + '<text x="' + x.toFixed(1) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="middle" fill="' + (on ? "#fff" : "#d9cfca")
+          + '" font-size="11" font-family="Consolas,monospace">' + esc(it.label) + '</text>'
+          + (on ? '<text class="hubpct" data-hub-pct="' + esc(it.key) + '" x="' + x.toFixed(1) + '" y="' + (y - 19).toFixed(1)
+                  + '" text-anchor="middle" fill="#ff8a5c" font-size="10.5" font-family="Consolas,monospace"></text>' : "")
+          + '</g>');
+        if(still || !open) return;
+        var path = "M" + cx + "," + cy + " L" + x.toFixed(1) + "," + y.toFixed(1);
+        var k = on ? 3 : 1;
+        for(var d = 0; d < k; d++){
+          var dur = on ? 2.1 : 5 + (i % 4), beg = on ? d * 0.7 : (i % 5) * 0.9;
+          dots.push('<circle r="' + (on ? 2.6 : 1.5) + '" fill="' + (on ? "#ffb38f" : "#efe7e2") + '" opacity="0">'
+            + '<set attributeName="opacity" to="' + (on ? 1 : .7) + '" begin="' + beg + 's"/>'
+            + '<animateMotion dur="' + dur + 's" begin="' + beg + 's" repeatCount="indefinite" path="' + path + '"/></circle>');
+        }
+      });
+      var hex = [0, -30, 26, -15, 26, 15, 0, 30, -26, 15, -26, -15].map(function(v, i){ return i % 2 ? cy + v : cx + v; });
+      var pts = ""; for(var q = 0; q < hex.length; q += 2) pts += hex[q] + "," + hex[q + 1] + " ";
+      out.push(dots.join(""));
+      out.push(lab.join(""));
+      out.push('<polygon points="' + pts + '" fill="#ff5a26" stroke="#ffb38f">'
+        + (still ? "" : '<animate attributeName="fill-opacity" values=".75;1;.75" dur="2.4s" repeatCount="indefinite"/>') + '</polygon>');
+      out.push('<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" fill="#1a0a05" font-size="11" font-weight="700">NGA</text>');
+      svg.innerHTML = out.join("");
+      svg.onclick = function(ev){
+        var g = ev.target.closest && ev.target.closest("[data-hub-key]");
+        if(g) go({name:"pipeline", key:g.getAttribute("data-hub-key")});
+      };
+    }
+    /* only the text moves as the runs go on: the dots keep flowing */
+    Array.prototype.forEach.call(svg.querySelectorAll("[data-hub-pct]"), function(t){
+      var js = run[t.getAttribute("data-hub-pct")] || [];
+      var j = js[0];
+      t.textContent = j ? "● " + String(j.job_name || j.job_id).slice(0, 22) + " · " + (Number(j.progress) || 0) + "%"
+                        + (js.length > 1 ? "  +" + (js.length - 1) : "") : "";
+    });
+  }
+
+  /* Orbit, job page: the run's steps as hexagons on a line — done, running (glowing), still to come */
+  function pipeRing(M){
+    if(skinName() !== "orbit") return "";
+    var rows = M.rows.filter(function(r){ return r.n; });
+    if(rows.length < 2) return "";
+    var W = 660, n = rows.length, x0 = 60, dx = (W - 120) / (n - 1), y = 58, still = calm();
+    var maxc = Math.max(8, Math.floor(dx / 6.4));
+    var last = -1;
+    rows.forEach(function(r, i){ if(r.status !== "pending") last = i; });
+    var s = ['<svg class="ppring" viewBox="0 0 ' + W + ' 104" role="img" aria-label="Pipeline steps">'];
+    s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * (n - 1)) + '" y2="' + y + '" stroke="rgba(255,236,226,.13)"/>');
+    if(last > 0) s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * last) + '" y2="' + y + '" stroke="#ff5a26" stroke-width="1.6"/>');
+    rows.forEach(function(r, i){
+      var x = x0 + dx * i, run = r.status === "running", err = r.status === "error", pend = r.status === "pending", done = !run && !err && !pend;
+      if(run){
+        s.push('<circle cx="' + x + '" cy="' + y + '" r="30" fill="#ff5a26" fill-opacity=".16">'
+          + (still ? "" : '<animate attributeName="r" values="22;34;22" dur="2.4s" repeatCount="indefinite"/>'
+                       + '<animate attributeName="fill-opacity" values=".26;.05;.26" dur="2.4s" repeatCount="indefinite"/>') + '</circle>');
+        if(!still && i > 0)
+          for(var d = 0; d < 3; d++)
+            s.push('<circle r="2.4" fill="#ffb38f" opacity="0"><set attributeName="opacity" to="1" begin="' + (d * 0.6) + 's"/>'
+              + '<animateMotion dur="1.8s" begin="' + (d * 0.6) + 's" repeatCount="indefinite" path="M' + (x - dx) + ',' + y + ' L' + x + ',' + y + '"/></circle>');
+      }
+      var h = [0, -13, 11.5, -6.5, 11.5, 6.5, 0, 13, -11.5, 6.5, -11.5, -6.5], pts = "";
+      for(var q = 0; q < h.length; q += 2) pts += (x + h[q]).toFixed(1) + "," + (y + h[q + 1]).toFixed(1) + " ";
+      s.push('<polygon points="' + pts + '" fill="' + (done ? "#ff5a26" : err ? "#ff6b5e" : "#0c0807") + '" stroke="'
+        + (pend ? "rgba(255,236,226,.3)" : err ? "#ff6b5e" : "#ff5a26") + '" stroke-width="' + (run ? 2 : 1) + '"/>');
+      if(done) s.push('<path d="M' + (x - 5) + ' ' + y + ' l3.5 3.5 l6.5 -7" stroke="#1a0a05" stroke-width="2" fill="none"/>');
+      if(err) s.push('<text x="' + x + '" y="' + (y + 4.5) + '" text-anchor="middle" fill="#1a0a05" font-size="13" font-weight="700">!</text>');
+      if(pend || run) s.push('<text x="' + x + '" y="' + (y + 4) + '" text-anchor="middle" fill="' + (run ? "#ff8a5c" : "#7f716a")
+        + '" font-size="10.5" font-family="Consolas,monospace">' + r.n + '</text>');
+      var top = run ? "RUNNING" : err ? "STOPPED" : done && r.secs !== null && r.secs !== undefined ? dur(r.secs) : "";
+      if(top) s.push('<text x="' + x + '" y="' + (y - 26) + '" text-anchor="middle" fill="' + (run ? "#ff8a5c" : err ? "#ff6b5e" : "#7f716a")
+        + '" font-size="10" font-family="Consolas,monospace">' + esc(top) + '</text>');
+      var name = r.text || ("Step " + r.n), short = name.length > maxc ? name.slice(0, maxc - 1) + "…" : name;
+      s.push('<text x="' + x + '" y="' + (y + 34) + '" text-anchor="middle" fill="' + (run ? "#fff" : pend ? "#7f716a" : "#d9cfca")
+        + '" font-size="10.5"><title>' + esc(name) + '</title>' + esc(short) + '</text>');
+    });
+    s.push('</svg>');
+    return s.join("");
+  }
+
+  if(DESKTOP){
+    document.documentElement.classList.add("desktop");
+    var skSaved = "original", moSaved = "";
+    try{ skSaved = localStorage.getItem("nga-skin") || "original"; moSaved = localStorage.getItem("nga-motion") || ""; }catch(e){}
+    if(moSaved === "reduce") document.documentElement.classList.add("calm");
+    applySkin(skSaved, false);
+  }
+  document.addEventListener("click", function(ev){
+    var b = ev.target.closest && ev.target.closest("[data-skin-pick]");
+    if(b) applySkin(b.getAttribute("data-skin-pick"), true);
+  });
+  document.addEventListener("change", function(ev){
+    if(!ev.target || ev.target.id !== "calmBox") return;
+    document.documentElement.classList.toggle("calm", ev.target.checked);
+    try{ localStorage.setItem("nga-motion", ev.target.checked ? "reduce" : "full"); }catch(e){}
+    hubKey = "";
+    if(STATE.view) go(STATE.view);
+  });
 
   /* Licence first: it decides which pipelines are even offered. A failure here
      leaves every pipeline locked, which is the safe direction to fail in. */

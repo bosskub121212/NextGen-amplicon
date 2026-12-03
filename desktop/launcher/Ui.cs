@@ -184,7 +184,7 @@ namespace NgAmp
             // one that draws this page smoothly); Edge: a profile of the program's own
             var prof = Browser == "chrome" ? null : App.EdgeProfile;
             if (prof != null) Directory.CreateDirectory(prof);
-            Process.Start(new ProcessStartInfo(exe, Edge.Args(App.Url, prof)) { UseShellExecute = false });
+            Process.Start(new ProcessStartInfo(exe, Edge.Args(App.PageUrl, prof)) { UseShellExecute = false });
             return true;
         }
     }

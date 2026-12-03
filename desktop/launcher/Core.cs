@@ -19,6 +19,8 @@ namespace NgAmp
         public const string Name = "NextGen-Amplicon";
         public const string Url = "http://localhost:8000";
         public const string ApiUrl = "http://127.0.0.1:8000";
+        // the console as this program shows it: ?app=desktop turns on Settings → Appearance (skins)
+        public const string PageUrl = Url + "/?app=desktop";
         public const string RepoRaw = "https://raw.githubusercontent.com/bosskub121212/NextGen-amplicon/main/";
         // the app's own WSL distro, on the drive chosen at install (the PC's other distros are not touched)
         public const string OwnDistro = "NextGen-Amplicon";

@@ -116,7 +116,7 @@ namespace NgAmp
         static bool OpenOwn()
         {
             if (!MainWindow.RuntimeReady(out Why)) return false;
-            if (main == null || main.IsDisposed) main = new MainWindow(App.Url, true);
+            if (main == null || main.IsDisposed) main = new MainWindow(App.PageUrl, true);
             if (!main.Visible) main.Show();
             if (main.WindowState == FormWindowState.Minimized) main.WindowState = FormWindowState.Normal;
             main.Activate();
