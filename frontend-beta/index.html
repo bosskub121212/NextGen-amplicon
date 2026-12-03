@@ -670,36 +670,36 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .homebtn{margin-bottom:8px}
 .homebtn[aria-current="true"]{border-color:var(--accent);color:var(--accent)}
 :root.on-home .work{padding:0;overflow:hidden}
-.home{position:relative;height:100%;min-height:520px;display:grid;grid-template-columns:minmax(0,1fr) 330px;
+.home{position:relative;height:100%;min-height:520px;display:grid;grid-template-columns:minmax(0,1fr) 390px;
   --hub:var(--accent);--hub2:#d4917a;--hubbg:transparent;background:var(--hubbg)}
 :root:not([data-skin]) .home{--hub:#41aab4;--hub2:#8fc3c8;--hubbg:radial-gradient(900px 600px at 45% 55%,#11343a,transparent 70%),#0d1315;color:#e7eef0}
 .homestage{position:relative;min-width:0;min-height:0;overflow:hidden}
 .homestage svg{position:absolute;inset:0;width:100%;height:100%}
 .homehead{position:absolute;left:28px;top:22px;z-index:2;pointer-events:none}
-.homehead .k{font:10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.7}
-.homehead h2{margin:6px 0 2px;font-size:30px;font-weight:500;letter-spacing:-.01em;line-height:1.12}
+.homehead .k{font:12px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.7}
+.homehead h2{margin:8px 0 4px;font-size:40px;font-weight:500;letter-spacing:-.01em;line-height:1.12}
 .homehead h2 em{font-style:normal;color:var(--hub2)}
-.homehead p{margin:0;font-size:12.5px;opacity:.75;max-width:420px}
+.homehead p{margin:0;font-size:15.5px;opacity:.8;max-width:520px}
 .homeinfo{position:relative;border-left:1px solid rgba(255,236,226,.1);padding:24px 22px;overflow:auto;
   background:rgba(10,7,6,.55)}
-.homeinfo .k{font:10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.65}
-.homeinfo h3{margin:8px 0 6px;font-size:22px;font-weight:600;color:var(--hub)}
-.homeinfo p{margin:0 0 14px;font-size:13px;line-height:1.55;opacity:.85}
+.homeinfo .k{font:12px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.65}
+.homeinfo h3{margin:8px 0 8px;font-size:27px;font-weight:600;color:var(--hub)}
+.homeinfo p{margin:0 0 16px;font-size:15px;line-height:1.55;opacity:.85}
 .homeinfo ol{margin:0;padding:0;list-style:none;counter-reset:st}
-.homeinfo li{position:relative;padding:6px 0 6px 34px;font-size:12.5px;border-bottom:1px solid rgba(255,236,226,.07);counter-increment:st}
+.homeinfo li{position:relative;padding:8px 0 8px 38px;font-size:14.5px;border-bottom:1px solid rgba(255,236,226,.07);counter-increment:st}
 .homeinfo li::before{content:counter(st);position:absolute;left:0;top:5px;width:22px;height:22px;border-radius:50%;
-  border:1px solid var(--hub);color:var(--hub);font:11px/20px var(--mono);text-align:center}
+  border:1px solid var(--hub);color:var(--hub);font:12px/24px var(--mono);text-align:center;width:26px;height:26px;top:6px}
 .homeinfo .go{display:inline-flex;margin-top:16px;padding:9px 14px;border:1px solid var(--hub);border-radius:5px;
-  color:#fff;background:color-mix(in srgb,var(--hub) 22%,transparent);font-weight:600;font-size:13px;cursor:pointer}
-.homeinfo .runs{margin-top:14px;font:11.5px var(--mono);color:var(--hub2)}
+  color:#fff;background:color-mix(in srgb,var(--hub) 22%,transparent);font-weight:600;font-size:15px;cursor:pointer}
+.homeinfo .runs{margin-top:14px;font:13.5px var(--mono);color:var(--hub2)}
 .homeinfo .lockmsg{margin-top:12px;font-size:12px;opacity:.7}
 .hn{cursor:pointer}
 .hn .ring{fill:#0c0807;stroke:var(--hub);stroke-opacity:.55;stroke-width:1.2;transition:stroke-opacity .2s}
 .hn .core{fill:var(--hub);fill-opacity:.14;transition:fill-opacity .2s}
 .hn text{fill:#efe7e2;font-family:var(--mono);pointer-events:none}
-.hn .sh{font-size:15px;font-weight:600}
-.hn .lb{font-size:11.5px;fill:#cfc4be}
-.hn .rt{font-size:11px;fill:var(--hub2)}
+.hn .sh{font-size:21px;font-weight:600}
+.hn .lb{font-size:16px;fill:#e2d8d2}
+.hn .rt{font-size:14.5px;fill:var(--hub2)}
 .hn.locked{opacity:.38}
 .hs path{fill:none;stroke:var(--hub);stroke-width:1.15;stroke-opacity:.42;stroke-dasharray:7 5;animation:hubflow 1.6s linear infinite}
 .hs line{stroke:var(--hub);stroke-opacity:.22}
@@ -717,6 +717,63 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .hubcore{fill:var(--hub)}
 @keyframes hubflow{to{stroke-dashoffset:-24}}
 :root.calm .hs path{animation:none}
+
+/* ── skin: Classic indigo (the colours of the classic UI: indigo rail, white work surface) ── */
+:root[data-skin="indigo"]{
+  --bg:#f0f4f8; --surface:#ffffff; --surface-2:#eef2ff; --surface-3:#f8fafc;
+  --line:#e2e8f0; --line-strong:#c7d2fe;
+  --fg:#1a202c; --fg-2:#475569; --fg-3:#94a3b8;
+  --accent:#4f46e5; --accent-ink:#ffffff; --accent-soft:#eef2ff; --accent-line:#a5b4fc;
+  --ok:#059669; --ok-soft:#ecfdf5; --warn:#d97706; --warn-soft:#fffbeb; --err:#dc2626; --err-soft:#fef2f2;
+  --lock:#94a3b8; --acc2:#22d3ee;
+  --sans:"Segoe UI",Inter,"IBM Plex Sans",system-ui,sans-serif;
+  --r:8px; color-scheme:light;
+}
+:root[data-skin="indigo"] .hdr{background:linear-gradient(135deg,#1e1b4b 0%,#312e81 55%,#4338ca 100%);color:#fff;border-bottom:0}
+:root[data-skin="indigo"] .brand p,:root[data-skin="indigo"] .maker span{color:#c7d2fe}
+:root[data-skin="indigo"] .hdr .btn,:root[data-skin="indigo"] .hdr .iconbtn{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.25);color:#fff}
+:root[data-skin="indigo"] .nav{background:linear-gradient(180deg,#1e1b4b 0%,#312e81 100%);border-right:0;color:#e0e7ff}
+:root[data-skin="indigo"] .grp{color:#a5b4fc}
+:root[data-skin="indigo"] .pipe{color:#e0e7ff}
+:root[data-skin="indigo"] .pipe:hover{background:rgba(255,255,255,.08)}
+:root[data-skin="indigo"] .pipe[aria-current="true"]{background:rgba(129,140,248,.28);color:#fff}
+:root[data-skin="indigo"] .pipe .dot{background:#22d3ee}
+:root[data-skin="indigo"] .pipe.locked{color:#8b8fc4}
+:root[data-skin="indigo"] .pipes{border-left-color:rgba(255,255,255,.15)}
+:root[data-skin="indigo"] .navbtn{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14);color:#fff}
+:root[data-skin="indigo"] .navbtn[aria-current="true"]{background:rgba(129,140,248,.3);border-color:#818cf8}
+:root[data-skin="indigo"] .navbtn .count{color:#c7d2fe}
+:root[data-skin="indigo"] .lic{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14);color:#c7d2fe}
+:root[data-skin="indigo"] .lic b{color:#fff}
+:root[data-skin="indigo"] .newjob{background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;box-shadow:0 4px 14px rgba(79,70,229,.45)}
+:root[data-skin="indigo"] .homebtn[aria-current="true"]{border-color:#22d3ee;color:#fff;background:rgba(34,211,238,.14)}
+:root[data-skin="indigo"] .panel{border-radius:10px;box-shadow:0 1px 3px rgba(30,27,75,.06)}
+:root[data-skin="indigo"] .btn.pri{background:linear-gradient(135deg,#6366f1,#4f46e5);border-color:#4f46e5;color:#fff}
+:root[data-skin="indigo"] .home{--hub:#818cf8;--hub2:#22d3ee;--spark:#a5f3fc;
+  --hubbg:radial-gradient(900px 640px at 45% 55%,#3730a3 0%,#1e1b4b 55%,#0f0d2e 100%);color:#e0e7ff}
+:root[data-skin="indigo"] .homeside{background:rgba(15,13,46,.6);border-left-color:rgba(129,140,248,.22)}
+.skinpv-indigo{background:linear-gradient(#4f46e5,#4f46e5) 70% 22%/48% 8px no-repeat,
+  linear-gradient(90deg,#1e1b4b 0,#312e81 30%,#f0f4f8 30%)}
+/* the DNA strands: a flash of light runs out along both strands together */
+.home{--spark:#ffd9c2}
+:root:not([data-skin]) .home{--spark:#c8f6ff}
+.hs path.spk{fill:none;stroke:var(--spark);stroke-width:2.6;stroke-linecap:round;stroke-opacity:1;
+  stroke-dasharray:120 1200;stroke-dashoffset:1080;filter:drop-shadow(0 0 3px var(--spark)) drop-shadow(0 0 7px var(--hub));
+  animation:hubspark 3.8s cubic-bezier(.45,0,.25,1) infinite}
+.hs.run path.spk{animation-duration:1.7s}
+.hs.locked path.spk{display:none}
+.homestage.hovering .hs path.spk{stroke-opacity:.15}
+.homestage.hovering .hs.hov path.spk{stroke-opacity:1}
+@keyframes hubspark{0%{stroke-dashoffset:1120}55%{stroke-dashoffset:-120}100%{stroke-dashoffset:-120}}
+:root.calm .hs path.spk{display:none}
+.homeside{display:flex;flex-direction:column;min-height:0;border-left:1px solid rgba(255,236,226,.1);background:rgba(10,7,6,.55)}
+.homeside .homehead{position:static;padding:24px 22px 16px;border-bottom:1px solid rgba(255,236,226,.08);pointer-events:auto}
+.homeside .homehead h2{font-size:32px}
+.homeside .homeinfo{border-left:0;background:none;flex:1}
+/* text size (Settings → Appearance) */
+.zoomrow{display:flex;gap:8px;align-items:center;padding:0 14px 12px;font-size:12.5px;color:var(--fg-2)}
+.zoomrow button{padding:4px 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-size:12.5px}
+.zoomrow button.on{border-color:var(--accent);color:var(--accent);font-weight:600}
 /* Settings → Appearance (desktop program only) */
 .skins{display:flex;gap:12px;flex-wrap:wrap;padding:12px 14px}
 .skincard{display:flex;flex-direction:column;gap:3px;width:230px;padding:10px;text-align:left;
@@ -9481,7 +9538,8 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   var DESKTOP = /[?&]app=desktop(?:&|$)/.test(location.search);
   var SKINS = [
     {key:"original", name:"Original", desc:"The console as it has always been: light or dark, teal."},
-    {key:"orbit",    name:"Orbit",    desc:"Dark, thin lines, orange glow — pipelines around a core, steps as a ring."}
+    {key:"orbit",    name:"Orbit",    desc:"Dark, thin lines, orange glow — pipelines around a core, steps as a ring."},
+    {key:"indigo",   name:"Classic indigo", desc:"The colours of the classic UI: indigo rail, white pages, cyan accents."}
   ];
   var homeKey = "";
 
@@ -9501,12 +9559,17 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       if(tb) tb.hidden = false;
     } else {
       r.setAttribute("data-skin", name);
-      r.setAttribute("data-theme", "dark");          /* charts take their dark palette */
-      if(tb) tb.hidden = true;                        /* Orbit is dark only */
+      r.setAttribute("data-theme", name === "indigo" ? "light" : "dark");   /* charts follow the skin */
+      if(tb) tb.hidden = true;                        /* a skin fixes light / dark */
     }
     try{ localStorage.setItem("nga-skin", name); }catch(e){}
     homeKey = "";
     if(rerender && STATE.view) go(STATE.view);
+  }
+  function curZoom(){ var z = 1; try{ z = Number(localStorage.getItem("nga-zoom")) || 1; }catch(e){} return z; }
+  function applyZoom(z){
+    document.documentElement.style.zoom = (z && z !== 1) ? String(z) : "";
+    try{ localStorage.setItem("nga-zoom", String(z || 1)); }catch(e){}
   }
   function appearanceHtml(){
     if(!DESKTOP) return "";
@@ -9518,6 +9581,9 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
             + '<span class="skinpv skinpv-' + k.key + '" aria-hidden="true"></span>'
             + '<b>' + esc(k.name) + (k.key === cur ? ' <span class="chip mk">in use</span>' : "") + '</b>'
             + '<span class="s">' + esc(k.desc) + '</span></button>'; }).join("") + '</div>'
+      + '<div class="zoomrow">Text size' + [["1", "Normal"], ["1.15", "Large"], ["1.3", "Larger"]].map(function(z){
+          return '<button type="button" data-zoom="' + z[0] + '"' + (String(curZoom()) === z[0] ? ' class="on"' : "") + '>' + z[1] + '</button>'; }).join("")
+      + '</div>'
       + '<label class="calmrow"><input type="checkbox" id="calmBox"'
       + (document.documentElement.classList.contains("calm") ? " checked" : "") + '>'
       + 'Less motion — no moving dots or glow (smoother over Remote Desktop)</label></div>';
@@ -9599,11 +9665,11 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   function renderHome(){
     homeKey = "";
     work.innerHTML = '<div class="home"><div class="homestage" id="homeStage">'
-      + '<div class="homehead"><div class="k">Home</div>'
-      + '<h2>One program. <em>Every pipeline,<br>from reads to report.</em></h2>'
+      + '<svg id="homeSvg" viewBox="-10 -10 1020 1080" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pipelines"></svg></div>'
+      + '<div class="homeside"><div class="homehead"><div class="k">Home</div>'
+      + '<h2>One program. <em>Every pipeline, from reads to report.</em></h2>'
       + '<p id="homeSub">Point at a pipeline to see what it does — click it to start a run.</p></div>'
-      + '<svg id="homeSvg" viewBox="-60 -110 1120 1170" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pipelines"></svg></div>'
-      + '<aside class="homeinfo" id="homeInfo"></aside></div>';
+      + '<aside class="homeinfo" id="homeInfo"></aside></div></div>';
     paintHome();
     homeInfo(null);
     refreshJobs().then(paintHome);
@@ -9659,7 +9725,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   }
 
   /* a DNA strand from the core's edge (x = a) to the node's edge (x = b), along +x */
-  function helix(a, b, amp, wave){
+  function helix(a, b, amp, wave, idx){
     var p1 = [], p2 = [], rungs = [];
     for(var x = a; x <= b + 0.1; x += 3){
       var t = (x - a) / wave * 2 * Math.PI, y = amp * Math.sin(t);
@@ -9671,7 +9737,10 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       if(Math.abs(yy) > amp * 0.35)
         rungs.push('<line x1="' + r.toFixed(1) + '" y1="' + yy.toFixed(2) + '" x2="' + r.toFixed(1) + '" y2="' + (-yy).toFixed(2) + '"/>');
     }
-    return '<path d="' + p1.join("") + '"/><path d="' + p2.join("") + '" style="animation-delay:-.8s"/>' + rungs.join("");
+    var dly = "animation-delay:" + (((idx || 0) * 0.83) % 3.8).toFixed(2) + "s";
+    return '<path d="' + p1.join("") + '"/><path d="' + p2.join("") + '" style="animation-delay:-.8s"/>' + rungs.join("")
+      + '<path class="spk" pathLength="1000" d="' + p1.join("") + '" style="' + dly + '"/>'
+      + '<path class="spk" pathLength="1000" d="' + p2.join("") + '" style="' + dly + '"/>';
   }
 
   function paintHome(){
@@ -9691,11 +9760,11 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       : "Point at a pipeline to see what it does — click it to start a run.";
     if(key !== homeKey){
       homeKey = key;
-      var C = 500, R = 335, n = items.length, rc = 70, rn = 44, out = [], spin = 300;
+      var C = 500, R = 360, n = items.length, rc = 82, rn = 56, out = [], spin = 300;
       out.push('<defs><radialGradient id="homeGlow"><stop offset="0" stop-color="var(--hub)" stop-opacity=".38" style="stop-color:var(--hub)"/>'
         + '<stop offset="1" stop-opacity="0" style="stop-color:var(--hub)"/></radialGradient></defs>');
       out.push('<circle cx="' + C + '" cy="' + C + '" r="430" fill="url(#homeGlow)"/>');
-      [170, 335, 450].forEach(function(r, i){
+      [185, 360, 480].forEach(function(r, i){
         out.push('<circle cx="' + C + '" cy="' + C + '" r="' + r + '" fill="none" style="stroke:var(--hub)" stroke-opacity="'
           + [.3, .18, .09][i] + '"' + (i === 1 ? ' stroke-dasharray="2 6"' : "") + '/>'); });
       out.push('<g id="homeOrbit">' + (still ? "" : '<animateTransform attributeName="transform" type="rotate" from="0 ' + C + ' ' + C
@@ -9704,7 +9773,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         var deg = -90 + i * 360 / n, a = deg * Math.PI / 180;
         var x = C + Math.cos(a) * R, y = C + Math.sin(a) * R, on = !!run[it.key], open = !!STATE.unlocked[it.key];
         out.push('<g class="hs' + (open ? "" : " locked") + (on ? " run" : "") + '" data-hs="' + esc(it.key) + '" transform="translate(' + C + ' ' + C + ') rotate(' + deg.toFixed(2) + ')">'
-          + helix(rc + 4, R - rn - 4, 10, 46));
+          + helix(rc + 4, R - rn - 4, 11, 48, i));
         if(open && !still){
           var k = on ? 3 : 1;
           for(var d = 0; d < k; d++){
@@ -9721,17 +9790,17 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
           + (on ? '<circle r="' + rn + '" fill="none" style="stroke:var(--hub)" stroke-width="2">'
                 + (still ? "" : '<animate attributeName="r" values="' + rn + ';' + (rn + 14) + ';' + rn + '" dur="2.2s" repeatCount="indefinite"/>'
                               + '<animate attributeName="stroke-opacity" values=".8;0;.8" dur="2.2s" repeatCount="indefinite"/>') + '</circle>' : "")
-          + '<text class="sh" text-anchor="middle" y="5">' + esc(PIPE_SHORT[it.key] || it.key) + '</text>'
-          + '<text class="lb" text-anchor="middle" y="' + (rn + 18) + '">' + esc(it.label) + '</text>'
-          + (on ? '<text class="rt" text-anchor="middle" y="' + (rn + 33) + '" data-hn-pct="' + esc(it.key) + '"></text>' : "")
+          + '<text class="sh" text-anchor="middle" y="7">' + esc(PIPE_SHORT[it.key] || it.key) + '</text>'
+          + '<text class="lb" text-anchor="middle" y="' + (rn + 22) + '">' + esc(it.label) + '</text>'
+          + (on ? '<text class="rt" text-anchor="middle" y="' + (rn + 42) + '" data-hn-pct="' + esc(it.key) + '"></text>' : "")
           + '</g></g>');
       });
       out.push('</g>');
       out.push('<circle cx="' + C + '" cy="' + C + '" r="' + rc + '" class="hubcore" fill-opacity=".92">'
         + (still ? "" : '<animate attributeName="fill-opacity" values=".75;.95;.75" dur="2.6s" repeatCount="indefinite"/>') + '</circle>');
       out.push('<circle cx="' + C + '" cy="' + C + '" r="' + (rc + 10) + '" fill="none" style="stroke:var(--hub)" stroke-opacity=".35"/>');
-      out.push('<text x="' + C + '" y="' + (C - 2) + '" text-anchor="middle" fill="#120805" font-size="20" font-weight="700" font-family="Segoe UI,sans-serif">NextGen</text>');
-      out.push('<text x="' + C + '" y="' + (C + 20) + '" text-anchor="middle" fill="#120805" font-size="13" font-family="Consolas,monospace" letter-spacing="2">AMPLICON</text>');
+      out.push('<text x="' + C + '" y="' + (C - 2) + '" text-anchor="middle" fill="#120805" font-size="26" font-weight="700" font-family="Segoe UI,sans-serif">NextGen</text>');
+      out.push('<text x="' + C + '" y="' + (C + 24) + '" text-anchor="middle" fill="#120805" font-size="15" font-family="Consolas,monospace" letter-spacing="2">AMPLICON</text>');
       svg.innerHTML = out.join("");
 
       var stage = document.getElementById("homeStage");
@@ -9771,11 +9840,14 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     var skSaved = "original", moSaved = "";
     try{ skSaved = localStorage.getItem("nga-skin") || "original"; moSaved = localStorage.getItem("nga-motion") || ""; }catch(e){}
     if(moSaved === "reduce") document.documentElement.classList.add("calm");
+    if(curZoom() !== 1) applyZoom(curZoom());
     applySkin(skSaved, false);
   }
   document.addEventListener("click", function(ev){
     var b = ev.target.closest && ev.target.closest("[data-skin-pick]");
     if(b) applySkin(b.getAttribute("data-skin-pick"), true);
+    var zb = ev.target.closest && ev.target.closest("[data-zoom]");
+    if(zb){ applyZoom(Number(zb.getAttribute("data-zoom"))); if(STATE.view) go(STATE.view); }
   });
   document.addEventListener("change", function(ev){
     if(!ev.target || ev.target.id !== "calmBox") return;
