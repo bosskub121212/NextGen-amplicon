@@ -81,6 +81,18 @@ def main():
                   "6f38e42f7012571a13a5f9ecaca10966", "e06ceeff3126304a4e43e71167bd9282", "emu_db_mar2026")))
         check("install: every database set requested (gtdb, fishmito, unite-euk, silva138) and WGS read taxonomy",
               all(k in ins.read_text() for k in ("--gtdb", "--fishmito", "--unite-euk", "--silva138", "--readtax")))
+        import re as _re
+        core = (ROOT / "desktop" / "launcher" / "Core.cs").read_text(encoding="utf-8")
+        eta = [(n, int(w)) for n, w, _m in _re.findall(r'\{"([a-z_]+)", new\[\] \{(\d+), (\d+)\}\}', core)]
+        sh_steps = [(m.group(1), int(m.group(2))) for m in
+                    _re.finditer(r'^\s*(?:STEPS=\( )?"([a-z_]+)\s+(\d+)\s', ins.read_text(), _re.M)]
+        check("installer window: its step list (% share, minutes left) is the same as install_desktop.sh",
+              eta == sh_steps and [n for n, _ in eta] == STEPS, (eta, sh_steps))
+        ms = (ROOT / "desktop" / "launcher" / "MainWindow.cs").read_text(encoding="utf-8")
+        sp = (ROOT / "desktop" / "launcher" / "Splash.cs").read_text(encoding="utf-8")
+        check("launcher: own window (WebView2, Edge app window only as fallback), existing install in any WSL distro",
+              "CoreWebView2Environment" in ms and "AppWindow.Open()" in ms and "Wsl.PickDistro" in sp
+              and "test -f ~/r16s-app/backend/main.py" in sp)
     except Exception:
         traceback.print_exc()
         FAILS.append("exception")

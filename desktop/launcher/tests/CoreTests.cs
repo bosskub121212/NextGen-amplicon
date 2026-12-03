@@ -1,6 +1,7 @@
 // desktop/build.sh test — the launcher's logic, no windows. Exit code 1 on any failure.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using NgAmp;
 
 static class CoreTests
@@ -62,8 +63,8 @@ static class CoreTests
         Check("wsl -l -v: default distro", Wsl.DefaultDistro("  NAME      STATE   VERSION\n* Ubuntu    Running 2\n  docker    Stopped 2\n") == "Ubuntu");
         Check("wsl -l -v: UTF-16 zero bytes ignored", Wsl.DefaultDistro("*\0 \0U\0b\0u\0n\0t\0u\0-\02\04\0.\00\04\0 \0R\0") == "Ubuntu-24.04");
         Check("wsl -l -v: no distro", Wsl.DefaultDistro("Windows Subsystem for Linux has no installed distributions.") == null);
-        Check("own distro: listed", Wsl.HasDistro("  NAME              STATE    VERSION\n* Ubuntu            Running  2\n  NextGen-Amplicon  Stopped  2\n", App.Distro)
-              && !Wsl.HasDistro("* Ubuntu Running 2\n", App.Distro) && Wsl.HasDistro("*\0 \0N\0e\0x\0t\0G\0e\0n\0-\0A\0m\0p\0l\0i\0c\0o\0n\0 \0R\0", App.Distro));
+        Check("own distro: listed", Wsl.HasDistro("  NAME              STATE    VERSION\n* Ubuntu            Running  2\n  NextGen-Amplicon  Stopped  2\n", App.OwnDistro)
+              && !Wsl.HasDistro("* Ubuntu Running 2\n", App.OwnDistro) && Wsl.HasDistro("*\0 \0N\0e\0x\0t\0G\0e\0n\0-\0A\0m\0p\0l\0i\0c\0o\0n\0 \0R\0", App.OwnDistro));
         var bsi = Wsl.Bash("whoami");
         Check("every WSL command goes to the app's own distro", bsi.Arguments.StartsWith("-d NextGen-Amplicon -- bash -lc "), bsi.Arguments);
         Check("root commands too", Wsl.Bash("id", root: true).Arguments.StartsWith("-d NextGen-Amplicon -u root -- "), Wsl.Bash("id", root: true).Arguments);
@@ -73,6 +74,53 @@ static class CoreTests
         Check("rootfs checksum line found", Storage.ShaFor("aa11  other.tar.gz\n2a79bb  ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz\n", "ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz") == "2a79bb");
         Check("command quoting", Wsl.Quote("cd ~/r16s-app && \"x\"") == "\"cd ~/r16s-app && \\\"x\\\"\"");
         Check("edge args: app window, own profile", Edge.Args(App.Url, @"C:\p\edge-profile").StartsWith("--app=http://localhost:8000 --user-data-dir=\"C:\\\\p\\\\edge-profile\""), Edge.Args(App.Url, @"C:\p\edge-profile"));
+
+        // existing install (no own distro): use the distro that has ~/r16s-app
+        var lv = "  NAME              STATE    VERSION\n* Ubuntu            Running  2\n  docker-desktop    Stopped  2\n  Debian            Stopped  2\n";
+        Check("distros: names, header and docker-desktop left out",
+              string.Join(",", Wsl.Names(lv)) == "Ubuntu,Debian", string.Join(",", Wsl.Names(lv)));
+        Check("pick: existing install in the default distro", Wsl.PickDistro(lv, "", n => n == "Ubuntu") == "Ubuntu");
+        Check("pick: the app in another distro", Wsl.PickDistro(lv, "", n => n == "Debian") == "Debian");
+        Check("pick: nowhere -> null", Wsl.PickDistro(lv, "", n => false) == null);
+        var asked = new List<string>();
+        Wsl.PickDistro(lv + "  NextGen-Amplicon  Stopped  2\n", "Debian", n => { asked.Add(n); return false; });
+        Check("pick: remembered first, then own distro, then default, then the rest",
+              string.Join(",", asked) == "Debian,NextGen-Amplicon,Ubuntu", string.Join(",", asked));
+        Check("pick: remembered distro gone -> not asked", !asked.Contains("Gone")
+              && Wsl.PickDistro(lv, "Gone", n => n == "Ubuntu") == "Ubuntu");
+        Check("checks: app / version / venv fatal, the rest warnings",
+              Checks.Fatal("app") && Checks.Fatal("venv") && !Checks.Fatal("env_wgs") && !Checks.Fatal("databases"));
+        var cf = Path.Combine(Path.GetTempPath(), "ngamp_cfg_" + Guid.NewGuid().ToString("N") + ".json");
+        Config.Set("distro", "Ubuntu", cf); Config.Set("window", "10,10,800,600,0", cf);
+        Check("config: values kept across calls", Config.Get("distro", cf) == "Ubuntu" && Config.Get("window", cf) == "10,10,800,600,0"
+              && Config.Get("nothing", cf) == "" && Config.Get("distro", cf + ".missing") == "");
+        try { File.Delete(cf); } catch { }
+
+        // installer: WSL readiness, minutes left
+        Check("wsl --status: installed", WslReady.FromStatus(0, "Default Distribution: Ubuntu\nDefault Version: 2\n"));
+        Check("wsl --status: stub says not installed",
+              !WslReady.FromStatus(1, "Windows Subsystem for Linux is not installed. You can install by running 'wsl.exe --install'.")
+              && !WslReady.FromStatus(0, "W\0S\0L\0 \0n\0o\0t\0 \0i\0n\0s\0t\0a\0l\0l\0e\0d\0"));
+        Check("wsl --status: VM platform off", !WslReady.FromStatus(1, "Please enable the Virtual Machine Platform Windows feature"));
+        Check("wsl --status: other error", !WslReady.FromStatus(-1, ""));
+        Check("RunOnce reopens the installer after the restart",
+              WslReady.RunOnceValue(@"C:\x\NextGen-Amplicon-Setup.exe") == "\"C:\\x\\NextGen-Amplicon-Setup.exe\" --install --after-wsl");
+        var order = new List<string>(Eta.Steps.Keys);
+        int wsum = 0; foreach (var sv in Eta.Steps.Values) wsum += sv[0];
+        Check("eta: step shares add up to 100 %", wsum == 100, wsum.ToString());
+        var none = new Dictionary<string, double>();
+        double all = Eta.MinutesLeft(order, "repo", 0, none, new List<string>());
+        Check("eta: whole install about 4 h at the usual speed", all > 200 && all < 280, all.ToString());
+        var fin = new Dictionary<string, double> { {"repo", 1}, {"conda", 8} };        // conda twice as slow
+        Check("eta: a slow PC stretches what is left", Math.Abs(Eta.Factor(fin) - 2.0) < 1e-9
+              && Eta.MinutesLeft(order, "base", 0, fin, new List<string>()) > 1.9 * Eta.MinutesLeft(order, "base", 0, none, new List<string>()) - 5);
+        Check("eta: skipped steps cost nothing",
+              Eta.MinutesLeft(order, "repo", 0, none, new List<string> { "wgs", "wgs_readtax" }) < all - 99);
+        Check("eta: an overrunning step still shows a little time left",
+              Eta.MinutesLeft(order, "check", 50, none, new List<string>()) > 0);
+        Check("eta: bar moves inside a step but not to its end", Eta.Pct(10, "base", 35, 1.0) == 26 && Eta.Pct(10, "base", 500, 1.0) == 40);
+        Check("eta: text", Eta.Text(0.5) == "อีกไม่ถึง 2 นาที" && Eta.Text(42) == "อีกประมาณ 42 นาที"
+              && Eta.Text(185) == "อีกประมาณ 3 ชม. 5 นาที" && Eta.Text(120) == "อีกประมาณ 2 ชม.");
 
         if (args.Length > 0)                         // fake backend URL from build.sh
         {

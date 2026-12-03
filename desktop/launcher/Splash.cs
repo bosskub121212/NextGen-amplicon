@@ -81,33 +81,56 @@ namespace NgAmp
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
                     RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.Unicode },
                     l => list += l + "\n", 20000);
-                if (!Wsl.HasDistro(list, App.Distro))
+                // the app's own distro, or an install that is already there (~/r16s-app in e.g. Ubuntu)
+                Say("หาโปรแกรมใน WSL...", 7);
+                var picked = Wsl.PickDistro(list, Config.Get("distro"), d =>
                 {
-                    Fail("ยังไม่ได้ติดตั้ง NextGen-Amplicon ในเครื่องนี้ (WSL: " + App.Distro + ")",
+                    App.Distro = d;
+                    return Wsl.Run(Wsl.Bash("test -f ~/r16s-app/backend/main.py"), null, 60000) == 0;
+                });
+                if (picked == null)
+                {
+                    App.Distro = App.OwnDistro;
+                    Fail("ไม่พบ NextGen-Amplicon ใน WSL ของเครื่องนี้ (~/r16s-app)",
                          "เปิดตัวติดตั้ง (NextGen-Amplicon-Setup.exe) หรือกด \"ซ่อมการติดตั้ง\"", true);
                     return;
                 }
-                Say("✓ WSL: " + App.Distro, 10);
+                App.Distro = picked;
+                Config.Set("distro", picked);
+                bool own = picked == App.OwnDistro;
+                Say("✓ WSL: " + picked + (own ? "" : " (ติดตั้งเดิม ~/r16s-app)"), 10);
 
-                bool appMissing = false, anyFail = false;
+                bool appMissing = false, fatal = false;
                 string firstFail = "";
-                int i = 0;
-                Wsl.Run(Wsl.Bash("bash ~/r16s-app/desktop/desktop_check.sh 2>/dev/null || echo '@@CHECK app fail ~/r16s-app/desktop not found'"), line =>
+                int i = 0, warns = 0;
+                // an older install has no desktop/ folder yet: then only the essentials are checked
+                const string fallback = "A=~/r16s-app; [ -d $A/backend ] && echo '@@CHECK app ok program folder ~/r16s-app' "
+                    + "|| echo '@@CHECK app fail program folder ~/r16s-app not found'; "
+                    + "V=$(python3 -c \"import json;print(json.load(open('$HOME/r16s-app/version.json'))['version'])\" 2>/dev/null); "
+                    + "[ -n \"$V\" ] && echo \"@@CHECK version ok version $V\" && echo \"@@VERSION $V\" "
+                    + "|| echo '@@CHECK version fail version.json not readable'; "
+                    + "[ -e $A/venv/bin/uvicorn ] && echo '@@CHECK venv ok backend environment (venv)' "
+                    + "|| echo '@@CHECK venv fail backend environment (venv) missing'";
+                Wsl.Run(Wsl.Bash("if [ -f ~/r16s-app/desktop/desktop_check.sh ]; then bash ~/r16s-app/desktop/desktop_check.sh; else " + fallback + "; fi"), line =>
                 {
                     var p = Proto.Parse(line);
-                    if (p.Kind == "VERSION") UI(() => version.Text = "v" + p.Args[0]);
+                    if (p.Kind == "VERSION") UI(() => version.Text = "v" + p.Args[0] + "  ·  WSL " + App.Distro);
                     var c = Checks.From(p);
                     if (c == null) return;
                     i++;
-                    Say((c.Ok ? "✓ " : "✗ ") + c.Text, 10 + i * 6);
-                    if (!c.Ok) { anyFail = true; if (firstFail == "") firstFail = c.Text; if (c.Id == "app") appMissing = true; }
+                    bool bad = !c.Ok && Checks.Fatal(c.Id);
+                    if (!c.Ok && !bad) warns++;
+                    Say((c.Ok ? "✓ " : bad ? "✗ " : "! ") + c.Text, 10 + i * 6);
+                    if (bad) { fatal = true; if (firstFail == "") firstFail = c.Text; if (c.Id == "app") appMissing = true; }
                 }, 120000);
-                if (appMissing || anyFail)
+                if (fatal)
                 {
                     Fail(appMissing ? "ยังไม่ได้ติดตั้งโปรแกรมใน WSL" : firstFail,
-                         "เปิดตัวติดตั้งแล้วเลือก \"ซ่อมการติดตั้ง\" — ระบบจะลงเฉพาะส่วนที่ขาด", true);
+                         own ? "เปิดตัวติดตั้งแล้วเลือก \"ซ่อมการติดตั้ง\" — ระบบจะลงเฉพาะส่วนที่ขาด"
+                             : "ติดตั้งเดิมใน WSL " + App.Distro + " ไม่ครบ — รัน bash ~/r16s-app/setup.sh ใน WSL", own);
                     return;
                 }
+                if (warns > 0) Say("! " + warns + " ส่วนเสริมยังไม่ได้ติดตั้ง (pipeline อื่นใช้ได้ตามปกติ)", 60);
 
                 var be = new Backend();
                 if (be.Alive())
@@ -145,14 +168,14 @@ namespace NgAmp
                 }
                 Say("กำลังเปิดหน้าต่างโปรแกรม...", 96);
                 bool opened = false;
-                Invoke((Action)(() => opened = AppWindow.Open()));
+                Invoke((Action)(() => opened = AppView.Open()));
                 if (!opened)
                 {
-                    Fail("ไม่พบ Microsoft Edge", "โปรแกรมเปิดหน้าต่างผ่าน Edge — ติดตั้ง Microsoft Edge แล้วเปิดใหม่", false);
+                    Fail("เปิดหน้าต่างโปรแกรมไม่ได้", "ไม่มีทั้ง WebView2 Runtime และ Microsoft Edge — ติดตั้ง Microsoft Edge แล้วเปิดใหม่", false);
                     return;
                 }
                 UI(() => bar.Value = 100);
-                Thread.Sleep(1200);                     // let the Edge window come up before this one goes
+                Thread.Sleep(900);                      // let the window come up before this one goes
                 Succeeded = true;
                 UI(Close);
             }

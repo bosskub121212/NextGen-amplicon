@@ -20,7 +20,10 @@ namespace NgAmp
         public const string Url = "http://localhost:8000";
         public const string RepoRaw = "https://raw.githubusercontent.com/bosskub121212/NextGen-amplicon/main/";
         // the app's own WSL distro, on the drive chosen at install (the PC's other distros are not touched)
-        public const string Distro = "NextGen-Amplicon";
+        public const string OwnDistro = "NextGen-Amplicon";
+        // the distro the launcher talks to: its own one, or an existing install (~/r16s-app in e.g. Ubuntu),
+        // picked at start-up by Wsl.PickDistro
+        public static string Distro = OwnDistro;
         public const string WslUser = "ngamp";
         public const string RootfsDir = "https://cloud-images.ubuntu.com/wsl/releases/24.04/current/";
         public const string RootfsFile = "ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz";
@@ -40,6 +43,43 @@ namespace NgAmp
             }
         }
         public static string EdgeProfile { get { return Path.Combine(DataDir, "edge-profile"); } }
+        public static string WebViewData { get { return Path.Combine(DataDir, "webview2"); } }
+        public static string ConfigFile { get { return Path.Combine(DataDir, "launcher.json"); } }
+    }
+
+    // ── %LOCALAPPDATA%\NextGen-Amplicon\launcher.json: the distro picked last time, the window size ──
+    public static class Config
+    {
+        public static Dictionary<string, object> Load(string path = null)
+        {
+            try
+            {
+                var o = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path ?? App.ConfigFile, Encoding.UTF8))
+                        as Dictionary<string, object>;
+                if (o != null) return o;
+            }
+            catch { }
+            return new Dictionary<string, object>();
+        }
+
+        public static string Get(string key, string path = null)
+        {
+            object v;
+            return Load(path).TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+
+        public static void Set(string key, string value, string path = null)
+        {
+            try
+            {
+                var d = Load(path);
+                d[key] = value;
+                var f = path ?? App.ConfigFile;
+                Directory.CreateDirectory(Path.GetDirectoryName(f));
+                File.WriteAllText(f, new JavaScriptSerializer().Serialize(d), Encoding.UTF8);
+            }
+            catch { }
+        }
     }
 
     // ── @@ lines ────────────────────────────────────────────────────────────
@@ -82,6 +122,10 @@ namespace NgAmp
     public static class Checks
     {
         public static readonly string[] Order = { "app", "version", "venv", "env_amp", "env_r", "env_emu", "env_wgs", "databases" };
+
+        // without these the app cannot start; any other failed check is a warning (e.g. no ONT WGS env on an
+        // amplicon-only machine) and the program still opens
+        public static bool Fatal(string id) { return id == "app" || id == "version" || id == "venv"; }
 
         public static CheckResult From(ProtoLine p)
         {
@@ -363,6 +407,35 @@ namespace NgAmp
             return false;
         }
 
+        // every distro name in "wsl -l -v" (header and docker-desktop distros left out)
+        public static List<string> Names(string wslListVerbose)
+        {
+            var names = new List<string>();
+            foreach (var raw in (wslListVerbose ?? "").Replace("\0", "").Split('\n'))
+            {
+                var parts = raw.Trim().TrimStart('*').Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2 || parts[0] == "NAME") continue;
+                if (parts[0].StartsWith("docker-desktop", StringComparison.OrdinalIgnoreCase)) continue;
+                names.Add(parts[0]);
+            }
+            return names;
+        }
+
+        // the distro to use: the one picked last time if it is still there and still has the app, then the app's
+        // own distro, then the default distro, then any other — the first that has ~/r16s-app (hasApp asks WSL)
+        public static string PickDistro(string wslListVerbose, string remembered, Func<string, bool> hasApp)
+        {
+            var names = Names(wslListVerbose);
+            var order = new List<string>();
+            if (!string.IsNullOrEmpty(remembered) && names.Contains(remembered)) order.Add(remembered);
+            if (names.Contains(App.OwnDistro) && !order.Contains(App.OwnDistro)) order.Add(App.OwnDistro);
+            var def = DefaultDistro(wslListVerbose);
+            if (def != null && names.Contains(def) && !order.Contains(def)) order.Add(def);
+            foreach (var n in names) if (!order.Contains(n)) order.Add(n);
+            foreach (var n in order) if (hasApp(n)) return n;
+            return null;
+        }
+
         // "wsl -l -q" is UTF-16: the default distro and whether any exists
         public static string DefaultDistro(string wslListVerbose)
         {
@@ -432,6 +505,89 @@ namespace NgAmp
             using (var sha = System.Security.Cryptography.SHA256.Create())
             using (var f = File.OpenRead(path))
                 return BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    // ── is WSL itself usable (not just wsl.exe, which Windows ships as a stub) ──
+    public static class WslReady
+    {
+        // from "wsl --status" (exit code + output, UTF-16 already decoded): false when WSL still has to be installed
+        public static bool FromStatus(int exitCode, string output)
+        {
+            var t = (output ?? "").Replace("\0", "").ToLowerInvariant();
+            if (t.Contains("not installed") || t.Contains("wsl --install") || t.Contains("ไม่ได้ติดตั้ง")
+                || t.Contains("virtual machine platform") || t.Contains("enable the virtual") || t.Contains("0x8004032d")
+                || t.Contains("0x80370102"))
+                return false;
+            return exitCode == 0;
+        }
+
+        // the restart is the user's decision; the installer opens itself again after it (RunOnce, this user only)
+        public static string RunOnceValue(string exe) { return "\"" + exe + "\" --install --after-wsl"; }
+    }
+
+    // ── the installer's progress: %, and minutes left from what each step usually takes ──
+    public static class Eta
+    {
+        // name → (share of the bar, usual minutes on a PC with a good connection); same names as install_desktop.sh
+        public static readonly Dictionary<string, int[]> Steps = new Dictionary<string, int[]>
+        {
+            {"repo", new[] {2, 1}}, {"conda", new[] {3, 4}}, {"base", new[] {32, 70}}, {"java", new[] {2, 2}},
+            {"extensions", new[] {8, 15}}, {"amplicon_tools", new[] {6, 10}}, {"lulu", new[] {2, 3}},
+            {"amplicon_dbs", new[] {11, 30}}, {"emu_db", new[] {2, 3}}, {"wgs", new[] {15, 40}},
+            {"wgs_readtax", new[] {12, 60}}, {"popgen", new[] {3, 8}}, {"check", new[] {2, 1}}
+        };
+        public const int PrepMinutes = 6;                 // Ubuntu download + import, before the first step
+
+        static int Min(string name) { int[] v; return Steps.TryGetValue(name, out v) ? v[1] : 5; }
+
+        // speed of this PC against the usual minutes, from the steps that really ran (skipped ones say nothing)
+        public static double Factor(IDictionary<string, double> doneMinutes)
+        {
+            double act = 0, exp = 0;
+            foreach (var kv in doneMinutes)
+            {
+                int m = Min(kv.Key);
+                if (m < 2) continue;
+                act += kv.Value; exp += m;
+            }
+            if (exp < 2) return 1.0;
+            return Math.Max(0.5, Math.Min(3.0, act / exp));
+        }
+
+        // minutes left: the rest of the current step (never below a tenth of it) + every later step
+        public static double MinutesLeft(IList<string> order, string current, double minutesInStep,
+                                         IDictionary<string, double> doneMinutes, ICollection<string> skipped)
+        {
+            double f = Factor(doneMinutes);
+            int i = current == null ? -1 : order.IndexOf(current);
+            double left = 0;
+            if (i >= 0)
+            {
+                double cur = Min(current) * f;
+                left += Math.Max(cur - minutesInStep, cur * 0.1);
+            }
+            for (int k = i + 1; k < order.Count; k++)
+                if (!skipped.Contains(order[k]) && !doneMinutes.ContainsKey(order[k])) left += Min(order[k]) * f;
+            return left;
+        }
+
+        // the bar inside a step: from its start % towards its end %, never reaching the end before @@PCT says so
+        public static int Pct(int startPct, string current, double minutesInStep, double factor)
+        {
+            int[] v;
+            if (current == null || !Steps.TryGetValue(current, out v)) return startPct;
+            double frac = Math.Min(0.95, minutesInStep / Math.Max(0.5, v[1] * factor));
+            return Math.Min(99, startPct + (int)(v[0] * frac));
+        }
+
+        public static string Text(double minutes)
+        {
+            if (minutes < 1.5) return "อีกไม่ถึง 2 นาที";
+            int m = (int)Math.Round(minutes);
+            if (m < 60) return "อีกประมาณ " + m + " นาที";
+            int h = m / 60; m = (m % 60) / 5 * 5;
+            return "อีกประมาณ " + h + " ชม." + (m > 0 ? " " + m + " นาที" : "");
         }
     }
 

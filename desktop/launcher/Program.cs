@@ -21,13 +21,14 @@ namespace NgAmp
         [STAThread]
         static int Main(string[] args)
         {
+            WebViewDlls.Hook();               // the WebView2 libraries are inside this exe
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var name = Path.GetFileName(Application.ExecutablePath).ToLowerInvariant();
             if (args.Contains("--uninstall")) return Setup.Uninstall(args.Contains("--quiet"));
             if (args.Contains("--install") || name.Contains("setup"))
             {
-                Application.Run(new SetupForm(args.Contains("--repair")));
+                Application.Run(new SetupForm(args.Contains("--repair"), args.Contains("--after-wsl")));
                 return 0;
             }
             bool first;
@@ -56,7 +57,7 @@ namespace NgAmp
 
         public static void StopBackend()
         {
-            try { Wsl.Run(Wsl.Bash("pkill -f 'uvicorn backend.main:app' || true"), null, 20000); } catch { }
+            try { Wsl.Run(Wsl.Bash("pkill -f '[u]vicorn.*main:app' || true"), null, 20000); } catch { }
             try { if (backend != null && !backend.HasExited) backend.Kill(); } catch { }
         }
 
@@ -123,8 +124,9 @@ namespace NgAmp
         void ShowApp()
         {
             if (splash != null && !splash.IsDisposed && splash.Visible) { splash.Activate(); return; }
-            if (!AppWindow.Open())
-                MessageBox.Show("ไม่พบ Microsoft Edge — โปรแกรมเปิดหน้าต่างผ่าน Edge", App.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!AppView.Open())
+                MessageBox.Show("เปิดหน้าต่างโปรแกรมไม่ได้ — ไม่มีทั้ง WebView2 Runtime และ Microsoft Edge\n(" + AppView.Why + ")",
+                                App.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             openedAt = DateTime.Now;
             widget.Hide();
         }
@@ -135,7 +137,7 @@ namespace NgAmp
             busy = true;
             try
             {
-                bool windowOpen = AppWindow.IsOpen();
+                bool windowOpen = AppView.IsOpen();
                 bool alive = true;
                 JobsView v;
                 try { v = JobsView.From(be.Get("/jobs", 4000)); }
@@ -155,7 +157,7 @@ namespace NgAmp
                 if (v.Active) { widget.ShowJobs(v); ShowWidget(); }
                 else if (!widget.ShowingDone) widget.Hide();
 
-                // Edge takes a few seconds to show its window after a (re)open: no decision before that
+                // the Edge fallback takes a few seconds to show its window after a (re)open: no decision before that
                 if ((DateTime.Now - openedAt).TotalSeconds < 25) return;
                 var act = alive ? Lifecycle.Decide(false, v.Active || widget.ShowingDone, backendOurs)
                                 : LifeAction.Exit;
@@ -178,7 +180,7 @@ namespace NgAmp
                                         App.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (r != DialogResult.Yes) return;
             }
-            foreach (var h in AppWindow.Find()) Native.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero);   // WM_CLOSE
+            AppView.CloseAll();
             if (backendOurs || last.Active) Program.StopBackend();
             Exit();
         }

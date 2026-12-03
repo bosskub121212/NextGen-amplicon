@@ -2,6 +2,7 @@
 // Inside WSL it runs desktop/install_desktop.sh from GitHub; on Windows it copies the launcher, makes the
 // shortcuts and an uninstall entry (per user, no admin rights).
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -29,7 +30,7 @@ namespace NgAmp
         Bar bar;
         Label stepLab, l1, l2, l3;
 
-        public SetupForm(bool repair)
+        public SetupForm(bool repair, bool afterWsl = false)
         {
             this.repair = repair;
             Text = App.Name + (repair ? " — ซ่อมการติดตั้ง" : " — ติดตั้ง");
@@ -53,7 +54,8 @@ namespace NgAmp
             cancel.Click += (s, e) => Close();
             Controls.AddRange(new Control[] { top, page, next, cancel });
             FormClosing += OnClosing;
-            ShowWelcome();
+            if (afterWsl) Shown += (s, e) => ShowChecks();      // back after the restart that WSL needed
+            else ShowWelcome();
         }
 
         Label Para(string t, int y, int h, float size = 9.5f, Color? c = null, FontStyle st = FontStyle.Regular)
@@ -76,8 +78,9 @@ namespace NgAmp
                + "  • ฐานข้อมูล SILVA, UNITE, PR2, NemaBase, MIDORI2, GTDB, fish mito\n"
                + "  • ONT WGS ทั้งหมด รวมการระบุเชื้อจาก read (Centrifuge ตาม RAM, GOTTCHA2)\n"
                + "ทั้งหมดอยู่ใน WSL ของโปรแกรมเอง (Ubuntu 24.04 ชื่อ NextGen-Amplicon) บนไดรฟ์ที่เลือกได้", 34, 140);
-            Para("ใช้พื้นที่ประมาณ 60–90 GB, ต้องต่ออินเทอร์เน็ตตลอด และใช้เวลาหลายชั่วโมง ถ้าหยุดกลางทาง "
-               + "เปิดตัวติดตั้งอีกครั้งจะทำต่อจากจุดเดิม", 176, 48);
+            Para("ใช้พื้นที่ประมาณ 60–90 GB, ต้องต่ออินเทอร์เน็ตตลอด ใช้เวลาประมาณ 3–5 ชั่วโมง (ระหว่างติดตั้งจะบอกขั้น, % "
+               + "และเวลาที่เหลือ) ถ้าหยุดกลางทาง เปิดตัวติดตั้งอีกครั้งจะทำต่อจากจุดเดิม ถ้าเครื่องยังไม่ได้เปิด WSL "
+               + "ตัวติดตั้งจะเปิดให้ (ขอสิทธิ์ admin และรีสตาร์ตเครื่อง 1 ครั้ง)", 176, 56);
             Para("ระหว่างติดตั้ง ตัวติดตั้งจะให้สิทธิ์ sudo แบบไม่ต้องใส่รหัสผ่านไว้ชั่วคราว "
                + "(ไม่ต้องพิมพ์รหัส Ubuntu ระหว่างทาง) และถอนสิทธิ์นี้คืนเมื่อติดตั้งเสร็จหรือหยุดกลางทาง", 236, 48, 9f, Ui.Muted);
             Para("ถ้า Windows ขึ้น \"Windows protected your PC\" ให้กด More info → Run anyway (ไฟล์ยังไม่มีลายเซ็นดิจิทัล)",
@@ -99,22 +102,25 @@ namespace NgAmp
                 try
                 {
                     string list = "";
-                    if (Path.IsPathRooted(Wsl.Exe) ? !File.Exists(Wsl.Exe) : Environment.GetFolderPath(Environment.SpecialFolder.Windows) != "")
-                        throw new Exception("ไม่พบ WSL — ติดตั้งก่อนด้วย PowerShell: wsl --install");
+                    if (!WslIsReady())
+                    {
+                        BeginInvoke((Action)ShowEnableWsl);
+                        return;
+                    }
                     Wsl.Run(new ProcessStartInfo(Wsl.Exe, "-l -v") { UseShellExecute = false, CreateNoWindow = true,
                         RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.Unicode },
                         l => list += l + "\n", 30000);
-                    haveDistro = Wsl.HasDistro(list, App.Distro);
+                    haveDistro = Wsl.HasDistro(list, App.OwnDistro);
                     if (haveDistro)
                     {
                         Wsl.Run(Wsl.Bash("whoami"), l => { if (l.Trim() != "") wslUser = l.Trim(); }, 60000);
-                        sb.AppendLine("✓ ใช้ WSL " + App.Distro + " ที่ติดตั้งไว้แล้ว (ผู้ใช้ " + wslUser + ")");
+                        sb.AppendLine("✓ ใช้ WSL " + App.OwnDistro + " ที่ติดตั้งไว้แล้ว (ผู้ใช้ " + wslUser + ")");
                         if (wslUser == "" || wslUser == "root") wslUser = App.WslUser;
                     }
                     else
                     {
                         wslUser = App.WslUser;
-                        sb.AppendLine("✓ WSL พร้อม — จะสร้าง Ubuntu 24.04 ชื่อ " + App.Distro + " แยกไว้ต่างหาก");
+                        sb.AppendLine("✓ WSL พร้อม — จะสร้าง Ubuntu 24.04 ชื่อ " + App.OwnDistro + " แยกไว้ต่างหาก");
                         sb.AppendLine("   (Ubuntu ตัวอื่นที่ใช้อยู่ในเครื่องนี้ไม่ถูกแตะ)");
                     }
                     string cur = File.Exists(WslConfig.FilePath) ? File.ReadAllText(WslConfig.FilePath) : null;
@@ -180,14 +186,109 @@ namespace NgAmp
             next.Enabled = checksOk && spaceOk;
         }
 
+        // wsl.exe is on every Windows 10/11 as a stub: ask WSL itself whether it can run a Linux
+        static bool WslIsReady()
+        {
+            if (Path.IsPathRooted(Wsl.Exe) && !File.Exists(Wsl.Exe)) return false;
+            string outp = "";
+            int rc;
+            try
+            {
+                rc = Wsl.Run(new ProcessStartInfo(Wsl.Exe, "--status") { UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.Unicode },
+                    l => outp += l + "\n", 60000);
+            }
+            catch { return false; }
+            if (WslReady.FromStatus(rc, outp)) return true;
+            // older inbox wsl.exe without --status: a distro list that works means WSL is there
+            string list = "";
+            try { rc = Wsl.Run(WslPlain("-l -v", true), l => list += l + "\n", 30000); } catch { return false; }
+            return rc == 0 && list.Replace("\0", "").Contains("NAME");
+        }
+
+        // page: WSL is not switched on yet — switch it on (admin prompt), then restart and come back here
+        void ShowEnableWsl()
+        {
+            step = 5;
+            page.Controls.Clear();
+            Para("ต้องเปิดใช้งาน WSL ก่อน", 0, 28, 13f, null, FontStyle.Bold);
+            Para("เครื่องนี้ยังไม่ได้เปิดใช้งาน WSL (Windows Subsystem for Linux) ซึ่งโปรแกรมใช้รันงานวิเคราะห์ทั้งหมด\n\n"
+                 + "กด \"เปิดใช้งาน WSL\" แล้ว Windows จะถามสิทธิ์ผู้ดูแลเครื่อง (Yes) จากนั้นจะติดตั้ง WSL ให้ "
+                 + "(ประมาณ 2–10 นาที) เสร็จแล้วต้องรีสตาร์ตเครื่องหนึ่งครั้ง — หลังรีสตาร์ต ตัวติดตั้งนี้จะเปิดขึ้นมาเอง "
+                 + "และทำต่อจากหน้านี้", 36, 150);
+            var status = Para("", 196, 60, 9.5f, Ui.Muted);
+            next.Text = "เปิดใช้งาน WSL"; next.Enabled = true;
+            enableWsl = () =>
+            {
+                next.Enabled = false; next.Text = "กำลังเปิดใช้งาน...";
+                status.ForeColor = Ui.Muted;
+                status.Text = "กำลังติดตั้ง WSL (ดูความคืบหน้าในหน้าต่างสีดำที่เปิดขึ้น)...";
+                new Thread(() =>
+                {
+                    int rc = -1; string err = "";
+                    try
+                    {
+                        using (var p = Process.Start(new ProcessStartInfo(Wsl.Exe, "--install --no-distribution")
+                               { UseShellExecute = true, Verb = "runas" }))
+                        { p.WaitForExit(); rc = p.ExitCode; }
+                    }
+                    catch (System.ComponentModel.Win32Exception) { err = "ไม่ได้รับสิทธิ์ผู้ดูแลเครื่อง (กด No ที่หน้าต่างขอสิทธิ์)"; }
+                    catch (Exception ex) { err = ex.Message; }
+                    bool ready = err == "" && WslIsReady();
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (ready) { ShowChecks(); return; }          // no restart needed on this PC
+                        if (err != "" || (rc != 0 && rc != 1641 && rc != 3010))
+                        {
+                            status.ForeColor = Ui.Bad;
+                            status.Text = (err != "" ? err : "ติดตั้ง WSL ไม่สำเร็จ (exit " + rc + ")")
+                                + "\nลองอีกครั้ง หรือเปิด PowerShell แบบ Run as administrator แล้วพิมพ์: wsl --install --no-distribution";
+                            next.Text = "ลองอีกครั้ง"; next.Enabled = true;
+                            return;
+                        }
+                        ShowRestart();
+                    }));
+                }) { IsBackground = true }.Start();
+            };
+        }
+
+        Action enableWsl;
+
+        void ShowRestart()
+        {
+            step = 6;
+            try
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\RunOnce"))
+                    k.SetValue("NextGen-Amplicon-Setup", WslReady.RunOnceValue(Application.ExecutablePath));
+            }
+            catch { }
+            page.Controls.Clear();
+            Para("รีสตาร์ตเครื่องหนึ่งครั้ง", 0, 28, 13f, null, FontStyle.Bold);
+            Para("✓ เปิดใช้งาน WSL แล้ว — Windows ต้องรีสตาร์ตก่อนจึงจะใช้ได้\n\n"
+               + "บันทึกงานที่เปิดอยู่ แล้วกด \"รีสตาร์ตตอนนี้\" หลังเข้า Windows อีกครั้ง ตัวติดตั้งจะเปิดขึ้นมาเอง "
+               + "และติดตั้งต่อ (ถ้าไม่เปิดเอง ให้ดับเบิลคลิก NextGen-Amplicon-Setup.exe อีกครั้ง)", 36, 140);
+            next.Text = "รีสตาร์ตตอนนี้"; next.Enabled = true;
+            cancel.Text = "ภายหลัง";
+        }
+
         void ShowInstall()
         {
             if (locBox != null) location = locBox.Text.Trim();
             step = 2;
             page.Controls.Clear();
             Para(repair ? "กำลังซ่อมการติดตั้ง" : "กำลังติดตั้ง", 0, 28, 13f, null, FontStyle.Bold);
-            stepLab = Para("เตรียมการ...", 40, 24, 10f);
+            stepLab = Para("เตรียมการ...", 40, 24, 10f, null, FontStyle.Bold);
             bar = new Bar(); bar.SetBounds(0, 72, 584, 10); page.Controls.Add(bar);
+            pctLab = Para("0%", 0, 24, 11f, Ui.Accent, FontStyle.Bold);
+            pctLab.SetBounds(484, 40, 100, 24); pctLab.TextAlign = ContentAlignment.MiddleRight;
+            stepLab.Width = 476; pctLab.BringToFront();
+            etaLab = Para("กำลังประเมินเวลา...", 236, 22, 9.5f, Ui.Ink);
+            etaLab.SetBounds(120, 210, 464, 22); etaLab.TextAlign = ContentAlignment.MiddleRight;
+            installStart = DateTime.Now; stepStart = DateTime.Now;
+            etaTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            etaTimer.Tick += (s, e) => PaintEta();
+            etaTimer.Start();
             l1 = Para("", 96, 22, 9f, Ui.Muted); l2 = Para("", 118, 22, 9f, Ui.Muted); l3 = Para("", 140, 22, 9f, Ui.Ink);
             Para("ปิดเครื่องหรือเน็ตหลุดได้ — เปิดตัวติดตั้งอีกครั้งจะทำต่อจากขั้นที่ค้าง", 180, 22, 9f, Ui.Muted);
             var logLink = new LinkLabel { Text = "เปิด log เต็ม", Font = Ui.F(9f), AutoSize = true, Location = new Point(0, 210) };
@@ -200,6 +301,39 @@ namespace NgAmp
 
         static string LogPath { get { return Path.Combine(App.DataDir, "install.log"); } }
 
+        // progress: the step on screen, its start, what the finished steps really took, skipped ones
+        Label pctLab, etaLab;
+        System.Windows.Forms.Timer etaTimer;
+        string curStep;
+        int startPct, shownPct;
+        DateTime installStart, stepStart;
+        readonly Dictionary<string, double> stepMinutes = new Dictionary<string, double>();
+        readonly List<string> skipped = new List<string>();
+
+        void OnStep(string name, bool skip)
+        {
+            if (curStep != null && !skipped.Contains(curStep) && !stepMinutes.ContainsKey(curStep))
+                stepMinutes[curStep] = (DateTime.Now - stepStart).TotalMinutes;
+            if (skip) skipped.Add(name);
+            curStep = name; stepStart = DateTime.Now;
+            startPct = shownPct;
+            PaintEta();
+        }
+
+        void PaintEta()
+        {
+            if (etaLab == null || etaLab.IsDisposed || !running) return;
+            var order = new List<string>(Eta.Steps.Keys);
+            double inStep = (DateTime.Now - stepStart).TotalMinutes;
+            double left = curStep == null
+                ? Math.Max(Eta.PrepMinutes - inStep, 1) + Eta.MinutesLeft(order, null, 0, stepMinutes, skipped)
+                : Eta.MinutesLeft(order, curStep, inStep, stepMinutes, skipped);
+            int pct = curStep == null ? shownPct : Math.Max(shownPct, Eta.Pct(startPct, curStep, inStep, Eta.Factor(stepMinutes)));
+            bar.Value = pct; pctLab.Text = pct + "%";
+            var el = DateTime.Now - installStart;
+            etaLab.Text = Eta.Text(left) + "  ·  ผ่านไปแล้ว " + ((int)el.TotalHours > 0 ? (int)el.TotalHours + " ชม. " : "") + el.Minutes + " นาที";
+        }
+
         void Line(string s)
         {
             lock (this) { try { log.WriteLine(s); } catch { } }
@@ -207,11 +341,40 @@ namespace NgAmp
             BeginInvoke((Action)(() =>
             {
                 if (p.Kind == "STEP")
-                    stepLab.Text = "ขั้น " + p.Args[0] + ": " + p.Args[1] + (p.Text == "skip" ? " (มีแล้ว ข้าม)" : "");
-                else if (p.Kind == "PCT") { int v; if (int.TryParse(p.Args[0], out v)) bar.Value = v; }
+                {
+                    bool skip = p.Text == "skip" || (p.Args.Length > 2 && p.Args[2] == "skip");
+                    stepLab.Text = "ขั้น " + p.Args[0] + " · " + StepLabel(p.Args[1]) + (skip ? " (มีแล้ว ข้าม)" : "");
+                    OnStep(p.Args[1], skip);
+                }
+                else if (p.Kind == "PCT")
+                {
+                    int v;
+                    if (int.TryParse(p.Args[0], out v)) { shownPct = startPct = v; bar.Value = v; pctLab.Text = v + "%"; }
+                }
                 else if (p.Kind == "" && s.Trim() != "")
                 { l1.Text = l2.Text; l2.Text = l3.Text; l3.Text = JobsView.Short(s.Trim(), 110); }
             }));
+        }
+
+        static string StepLabel(string name)
+        {
+            switch (name)
+            {
+                case "repo": return "ดาวน์โหลดโปรแกรมจาก GitHub";
+                case "conda": return "ติดตั้ง conda (Miniforge)";
+                case "base": return "R, Python, QIIME2, Emu, PICRUSt2 (ขั้นที่นานที่สุด)";
+                case "java": return "Java";
+                case "extensions": return "ส่วนเสริม ITS / COX1 / 18S / Tax4Fun2 / PacBio";
+                case "amplicon_tools": return "BLAST, FastQC, fastp, NanoPlot";
+                case "lulu": return "LULU (COI)";
+                case "amplicon_dbs": return "ฐานข้อมูล amplicon (SILVA, UNITE, PR2, MIDORI2 ...)";
+                case "emu_db": return "ฐานข้อมูล Emu";
+                case "wgs": return "ONT WGS: เครื่องมือและฐานข้อมูล";
+                case "wgs_readtax": return "ONT WGS: ระบุเชื้อจาก read (ไฟล์ใหญ่)";
+                case "popgen": return "Population genomics (SNP)";
+                case "check": return "ตรวจขั้นสุดท้าย";
+                default: return name;
+            }
         }
 
         void Install(bool setMem)
@@ -230,9 +393,9 @@ namespace NgAmp
                     Wsl.Run(new ProcessStartInfo(Wsl.Exe, "--shutdown") { UseShellExecute = false, CreateNoWindow = true,
                         RedirectStandardOutput = true, RedirectStandardError = true }, null, 60000);
                 }
-                if (!haveDistro && !Wsl.HasDistro(ListDistros(), App.Distro)) CreateDistro();
+                if (!haveDistro && !Wsl.HasDistro(ListDistros(), App.OwnDistro)) CreateDistro();
                 haveDistro = true;
-                Line("ตรวจ curl / git ใน " + App.Distro);
+                Line("ตรวจ curl / git ใน " + App.OwnDistro);
                 Wsl.Run(Wsl.Bash("export DEBIAN_FRONTEND=noninteractive; command -v curl >/dev/null && command -v git >/dev/null"
                                  + " || (apt-get update -qq && apt-get install -y -qq curl git ca-certificates)", root: true), Line, 1800000);
                 Line("ให้สิทธิ์ sudo ชั่วคราวแก่ " + wslUser);
@@ -321,15 +484,15 @@ namespace NgAmp
                 }
             }
             if (Storage.Sha256(tar) != want) { File.Delete(tar); throw new Exception("ไฟล์ Ubuntu ที่ดาวน์โหลดเสียหาย (checksum ไม่ตรง) — ลองใหม่"); }
-            Line("สร้าง WSL " + App.Distro + " ที่ " + location + "...");
-            int rc = Wsl.Run(WslPlain("--import " + App.Distro + " " + Wsl.Quote(location) + " " + Wsl.Quote(tar) + " --version 2", true), Line, 1800000);
+            Line("สร้าง WSL " + App.OwnDistro + " ที่ " + location + "...");
+            int rc = Wsl.Run(WslPlain("--import " + App.OwnDistro + " " + Wsl.Quote(location) + " " + Wsl.Quote(tar) + " --version 2", true), Line, 1800000);
             try { File.Delete(tar); } catch { }
-            if (rc != 0 || !Wsl.HasDistro(ListDistros(), App.Distro)) throw new Exception("สร้าง WSL " + App.Distro + " ไม่สำเร็จ (exit " + rc + ")");
+            if (rc != 0 || !Wsl.HasDistro(ListDistros(), App.OwnDistro)) throw new Exception("สร้าง WSL " + App.OwnDistro + " ไม่สำเร็จ (exit " + rc + ")");
             rc = Wsl.Run(Wsl.Bash("id -u " + App.WslUser + " >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo " + App.WslUser
                                   + "; printf '[user]\\ndefault=" + App.WslUser + "\\n' > /etc/wsl.conf", root: true), Line, 120000);
             if (rc != 0) throw new Exception("สร้างผู้ใช้ " + App.WslUser + " ไม่สำเร็จ (exit " + rc + ")");
-            Wsl.Run(WslPlain("--terminate " + App.Distro, true), null, 60000);
-            Line("✓ WSL " + App.Distro + " พร้อม (ผู้ใช้ " + App.WslUser + ")");
+            Wsl.Run(WslPlain("--terminate " + App.OwnDistro, true), null, 60000);
+            Line("✓ WSL " + App.OwnDistro + " พร้อม (ผู้ใช้ " + App.WslUser + ")");
         }
 
         void InstallWindowsSide()
@@ -403,6 +566,12 @@ namespace NgAmp
                 Close();
             }
             else if (step == 4) ShowInstall();
+            else if (step == 5 && enableWsl != null) enableWsl();
+            else if (step == 6)
+            {
+                try { Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 5") { UseShellExecute = false, CreateNoWindow = true }); } catch { }
+                Close();
+            }
         }
 
         void OnClosing(object s, FormClosingEventArgs e)
@@ -429,13 +598,13 @@ namespace NgAmp
             try { Directory.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), App.Name), true); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + App.Name, false); } catch { }
             try { Directory.Delete(App.DataDir, true); } catch { }
-            if (!quiet && MessageBox.Show("ลบ WSL \"" + App.Distro + "\" ด้วยไหม?\n\nโปรแกรม ผลงานทุกงาน และฐานข้อมูลทั้งหมดที่อยู่ในนั้นจะถูกลบถาวร "
+            if (!quiet && MessageBox.Show("ลบ WSL \"" + App.OwnDistro + "\" ด้วยไหม?\n\nโปรแกรม ผลงานทุกงาน และฐานข้อมูลทั้งหมดที่อยู่ในนั้นจะถูกลบถาวร "
                     + "กู้คืนไม่ได้ (Ubuntu ตัวอื่นในเครื่องไม่ถูกแตะ)\n\nกด No เพื่อเก็บไว้", App.Name, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
             {
                 try
                 {
-                    Wsl.Run(new ProcessStartInfo(Wsl.Exe, "--unregister " + App.Distro) { UseShellExecute = false, CreateNoWindow = true,
+                    Wsl.Run(new ProcessStartInfo(Wsl.Exe, "--unregister " + App.OwnDistro) { UseShellExecute = false, CreateNoWindow = true,
                         RedirectStandardOutput = true, RedirectStandardError = true }, null, 600000);
                 }
                 catch { }
