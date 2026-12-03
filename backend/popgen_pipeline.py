@@ -272,7 +272,8 @@ def region_groups(fai: str, n: int) -> list:
 
 
 # ── per sample ───────────────────────────────────────────────────────────────
-def per_sample(s: str, r1: Path, r2: Path, ref: dict, work: Path, out: Path, st: State, threads: int):
+def per_sample(s: str, r1: Path, r2: Path, ref: dict, work: Path, out: Path, st: State, threads: int,
+               rad: bool = False):
     sd = work / "samples" / s
     sd.mkdir(parents=True, exist_ok=True)
     wlog = sd / "steps.log"
@@ -295,8 +296,14 @@ def per_sample(s: str, r1: Path, r2: Path, ref: dict, work: Path, out: Path, st:
         sam = tool("samtools")
         md = out / "2.Mapping" / s
         md.mkdir(parents=True, exist_ok=True)
-        sh(f"{sam} markdup -@ {threads} -s -f {q(md / 'markdup_stats.txt')} {q(sd / 'sorted.bam')} {q(bam)} "
-           f"&& {sam} index -@ {threads} {q(bam)}", wlog)
+        if rad:
+            # ddRAD / RAD-seq / GBS: every read of a locus starts at the same cut site, so position-based
+            # duplicate marking would flag almost all of them as PCR copies — no duplicate marking here
+            shutil.move(str(sd / "sorted.bam"), bam)
+            sh(f"{sam} index -@ {threads} {q(bam)}", wlog)
+        else:
+            sh(f"{sam} markdup -@ {threads} -s -f {q(md / 'markdup_stats.txt')} {q(sd / 'sorted.bam')} {q(bam)} "
+               f"&& {sam} index -@ {threads} {q(bam)}", wlog)
         sh(f"{sam} flagstat -@ {threads} -O json {q(bam)} > {q(md / 'flagstat.json')}", wlog)
         sh(f"{sam} coverage {q(bam)} > {q(md / 'coverage.tsv')}", wlog)
         for f in ("sorted.bam", "R1.fq.gz", "R2.fq.gz"):
@@ -343,7 +350,8 @@ def mapping_row(s: str, out: Path) -> dict:
 
 
 # ── calling ──────────────────────────────────────────────────────────────────
-def call_bcftools(bams: list, ref: dict, work: Path, out: Path, threads: int, ploidy: int, wlog: Path) -> Path:
+def call_bcftools(bams: list, ref: dict, work: Path, out: Path, threads: int, ploidy: int, wlog: Path,
+                  max_depth: int = 250) -> Path:
     bcf = tool("bcftools")
     vd = work / "calling"
     vd.mkdir(exist_ok=True)
@@ -359,7 +367,7 @@ def call_bcftools(bams: list, ref: dict, work: Path, out: Path, threads: int, pl
         part = vd / f"part_{i}.bcf"
         if not part.exists():
             tmp = vd / f"part_{i}.tmp.bcf"
-            sh(f"{bcf} mpileup -f {q(ref['fasta'])} -R {q(reg)} -b {q(vd / 'bams.txt')} -a AD,DP -q 20 -Q 20 -Ou "
+            sh(f"{bcf} mpileup -f {q(ref['fasta'])} -R {q(reg)} -b {q(vd / 'bams.txt')} -a AD,DP -q 20 -Q 20 -d {max_depth} -Ou "
                f"| {bcf} call -m -v --ploidy-file {q(pf)} -Ob -o {q(tmp)}", vd / f"part_{i}.log")
             tmp.replace(part)
         return part
@@ -482,6 +490,7 @@ def main(argv=None):
     a("--job_name", default="PopGen"); a("--threads", type=int, default=8); a("--parallel", type=int, default=0)
     a("--metadata", default=""); a("--pop_col", default="group")
     a("--aligner", default="auto", choices=["auto", "bwa-mem2", "bwa"])
+    a("--library", default="wgs", choices=["wgs", "ddrad"])
     a("--caller", default="bcftools", choices=["bcftools", "gatk"]); a("--ploidy", type=int, default=2, choices=[1, 2])
     a("--qual", type=float, default=30); a("--min_dp", type=float, default=5); a("--max_dp", type=float, default=0)
     a("--max_missing", type=float, default=0.2); a("--maf", type=float, default=0.05)
@@ -512,6 +521,7 @@ def main(argv=None):
     st = State(work / "popgen_state.json")
     t0 = time.time()
     summary = {"pipeline": "popgen", "marker": "POPGEN", "app_version": A.app_version, "caller": A.caller,
+               "library": A.library,
                "ploidy": A.ploidy, "filters": {"qual": A.qual, "min_dp": A.min_dp, "max_dp": A.max_dp,
                "max_missing": A.max_missing, "maf": A.maf}, "ld": {"window": A.ld_window, "step": A.ld_step,
                "r2": A.ld_r2}, "notes": []}
@@ -540,7 +550,7 @@ def main(argv=None):
 
     def run_one(s):
         r1, r2 = pr["pairs"][s]
-        bam = per_sample(s, Path(r1), Path(r2), ref, work, out, st, tps)
+        bam = per_sample(s, Path(r1), Path(r2), ref, work, out, st, tps, rad=A.library == "ddrad")
         with lock:
             done_n[0] += 1
             progress(5 + 45 * done_n[0] / len(samples), f"QC + mapping — {done_n[0]}/{len(samples)} samples")
@@ -558,7 +568,8 @@ def main(argv=None):
     raw = out / "3.Variants" / "raw_variants.vcf.gz"
     if not st.is_done("_run", "call"):
         progress(52, f"Variant calling ({'bcftools' if A.caller == 'bcftools' else 'GATK HaplotypeCaller'})")
-        raw = (call_bcftools([bams[s] for s in samples], ref, work, out, A.threads, A.ploidy, wlog)
+        raw = (call_bcftools([bams[s] for s in samples], ref, work, out, A.threads, A.ploidy, wlog,
+                             max_depth=5000 if A.library == "ddrad" else 250)
                if A.caller == "bcftools" else
                call_gatk(samples, bams, ref, work, out, st, A.threads, A.ploidy, par, wlog))
         st.done("_run", "call", {"n": vcf_count(raw)})

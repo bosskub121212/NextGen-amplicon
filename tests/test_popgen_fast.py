@@ -140,6 +140,10 @@ def main():
         check("console: menu item, form spec and settings rows", 'key:"PopGen"' in fe and "function popgenSpec" in fe
               and "pg_caller" in fe)
         sh = (ROOT / "setup_popgen.sh").read_text()
+        pp = (ROOT / "backend" / "popgen_pipeline.py").read_text()
+        check("ddRAD / RAD-seq: no duplicate marking, deeper pileup, passed from the form",
+              'choices=["wgs", "ddrad"]' in pp and "rad=A.library == \"ddrad\"" in pp and "-d {max_depth}" in pp
+              and '"--library", params.pg_library' in m and '"pg_library"' in fe)
         check("setup_popgen.sh: every tool in one env (ngamp-popgen)", all(t in sh for t in (
             "fastp", "bwa-mem2", "samtools", "bcftools", "plink2", "admixture", "structure", "iqtree", "gatk4",
             "ncbi-datasets-cli")))

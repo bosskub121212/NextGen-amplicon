@@ -664,18 +664,59 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 :root[data-skin="orbit"] .pp-bar i{background-color:var(--accent);box-shadow:0 0 10px rgba(255,90,38,.6)}
 :root[data-skin="orbit"] .bar i{background:var(--accent)}
 :root.calm *{animation:none !important;transition:none !important}
-/* Project history: the pipelines around a core */
-.hub{position:relative;overflow:hidden;margin-bottom:14px;padding:20px 24px 0}
-.hub::before,.hub::after{content:"";position:absolute;top:10px;width:12px;height:12px;border:solid var(--fg-3);opacity:.7}
-.hub::before{left:10px;border-width:1px 0 0 1px}.hub::after{right:10px;border-width:1px 1px 0 0}
-.hubtag{display:inline-block;border:1px solid var(--line-strong);padding:1px 6px;font:10px var(--mono);color:var(--fg-2)}
-.hubh{font-size:30px;font-weight:500;line-height:1.15;margin:8px 0 4px;letter-spacing:-.01em;max-width:640px}
-.hubh em{font-style:normal;color:var(--acc2)}
-.hubsvg{display:block;width:100%;height:330px;margin-top:-26px}
-.hubsvg [data-hub-key]{cursor:pointer}
-.hubsvg [data-hub-key]:hover rect{stroke:var(--accent)}
 /* job page: the steps as a ring of hexagons */
 .ppring{display:block;width:100%;height:auto;max-height:130px;margin:2px 0 -2px}
+/* ── HOME (desktop program): the pipelines as a slowly turning network ── */
+.homebtn{margin-bottom:8px}
+.homebtn[aria-current="true"]{border-color:var(--accent);color:var(--accent)}
+:root.on-home .work{padding:0;overflow:hidden}
+.home{position:relative;height:100%;min-height:520px;display:grid;grid-template-columns:minmax(0,1fr) 330px;
+  --hub:var(--accent);--hub2:#d4917a;--hubbg:transparent;background:var(--hubbg)}
+:root:not([data-skin]) .home{--hub:#41aab4;--hub2:#8fc3c8;--hubbg:radial-gradient(900px 600px at 45% 55%,#11343a,transparent 70%),#0d1315;color:#e7eef0}
+.homestage{position:relative;min-width:0;min-height:0;overflow:hidden}
+.homestage svg{position:absolute;inset:0;width:100%;height:100%}
+.homehead{position:absolute;left:28px;top:22px;z-index:2;pointer-events:none}
+.homehead .k{font:10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.7}
+.homehead h2{margin:6px 0 2px;font-size:30px;font-weight:500;letter-spacing:-.01em;line-height:1.12}
+.homehead h2 em{font-style:normal;color:var(--hub2)}
+.homehead p{margin:0;font-size:12.5px;opacity:.75;max-width:420px}
+.homeinfo{position:relative;border-left:1px solid rgba(255,236,226,.1);padding:24px 22px;overflow:auto;
+  background:rgba(10,7,6,.55)}
+.homeinfo .k{font:10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.65}
+.homeinfo h3{margin:8px 0 6px;font-size:22px;font-weight:600;color:var(--hub)}
+.homeinfo p{margin:0 0 14px;font-size:13px;line-height:1.55;opacity:.85}
+.homeinfo ol{margin:0;padding:0;list-style:none;counter-reset:st}
+.homeinfo li{position:relative;padding:6px 0 6px 34px;font-size:12.5px;border-bottom:1px solid rgba(255,236,226,.07);counter-increment:st}
+.homeinfo li::before{content:counter(st);position:absolute;left:0;top:5px;width:22px;height:22px;border-radius:50%;
+  border:1px solid var(--hub);color:var(--hub);font:11px/20px var(--mono);text-align:center}
+.homeinfo .go{display:inline-flex;margin-top:16px;padding:9px 14px;border:1px solid var(--hub);border-radius:5px;
+  color:#fff;background:color-mix(in srgb,var(--hub) 22%,transparent);font-weight:600;font-size:13px;cursor:pointer}
+.homeinfo .runs{margin-top:14px;font:11.5px var(--mono);color:var(--hub2)}
+.homeinfo .lockmsg{margin-top:12px;font-size:12px;opacity:.7}
+.hn{cursor:pointer}
+.hn .ring{fill:#0c0807;stroke:var(--hub);stroke-opacity:.55;stroke-width:1.2;transition:stroke-opacity .2s}
+.hn .core{fill:var(--hub);fill-opacity:.14;transition:fill-opacity .2s}
+.hn text{fill:#efe7e2;font-family:var(--mono);pointer-events:none}
+.hn .sh{font-size:15px;font-weight:600}
+.hn .lb{font-size:11.5px;fill:#cfc4be}
+.hn .rt{font-size:11px;fill:var(--hub2)}
+.hn.locked{opacity:.38}
+.hs path{fill:none;stroke:var(--hub);stroke-width:1.15;stroke-opacity:.42;stroke-dasharray:7 5;animation:hubflow 1.6s linear infinite}
+.hs line{stroke:var(--hub);stroke-opacity:.22}
+.hs.locked path{stroke-opacity:.14;animation:none}
+.hs.run path{stroke-opacity:.95;animation-duration:.7s}
+.hs.run line{stroke-opacity:.5}
+.homestage.hovering .hs path{stroke-opacity:.12}
+.homestage.hovering .hs line{stroke-opacity:.06}
+.homestage.hovering .hn{opacity:.35}
+.homestage.hovering .hs.hov path{stroke-opacity:1;stroke-width:1.6}
+.homestage.hovering .hs.hov line{stroke-opacity:.6}
+.homestage.hovering .hn.hov{opacity:1}
+.hn.hov .ring{stroke-opacity:1;stroke-width:2}
+.hn.hov .core{fill-opacity:.4}
+.hubcore{fill:var(--hub)}
+@keyframes hubflow{to{stroke-dashoffset:-24}}
+:root.calm .hs path{animation:none}
 /* Settings → Appearance (desktop program only) */
 .skins{display:flex;gap:12px;flex-wrap:wrap;padding:12px 14px}
 .skincard{display:flex;flex-direction:column;gap:3px;width:230px;padding:10px;text-align:left;
@@ -726,6 +767,10 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 
   <div class="body">
     <nav class="nav">
+      <button class="navbtn homebtn" id="homeBtn" hidden>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+        Home
+      </button>
       <button class="newjob" id="njBtn" aria-expanded="true" aria-controls="pipes">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
         New job
@@ -1020,11 +1065,15 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     });
     if(view.name === "history") histBtn.setAttribute("aria-current","true");
     else histBtn.removeAttribute("aria-current");
+    var hb = document.getElementById("homeBtn");
+    if(hb){ if(view.name === "home") hb.setAttribute("aria-current","true"); else hb.removeAttribute("aria-current"); }
+    document.documentElement.classList.toggle("on-home", view.name === "home");
     var sb = document.getElementById("setBtn");
     if(sb){ if(view.name === "settings") sb.setAttribute("aria-current","true"); else sb.removeAttribute("aria-current"); }
     var qb = document.getElementById("queueBtn");
     if(qb){ if(view.name === "queue") qb.setAttribute("aria-current","true"); else qb.removeAttribute("aria-current"); }
 
+    if(view.name === "home")     return renderHome();
     if(view.name === "settings") return renderSettings();
     if(view.name === "queue")    return renderQueue();
     if(view.name === "history")  return renderHistory();
@@ -1425,7 +1474,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       + '<h2 class="ttl">Jobs on this machine</h2>'
       + '<p class="sub">Open any job for its step timeline, the log exactly as the pipeline wrote it, '
       + 'and the settings it actually ran with.</p>'
-      + (skinName() === "orbit" ? hubHtml() : "")
       + '<div class="panel"><div class="sechdr"><h3>Recent</h3><span class="hint" id="hSum">loading…</span></div>'
       + '<div id="jobsBox"><div class="skel">Reading the job list…</div></div></div>'
       + '<div id="histNote"></div>';
@@ -1458,7 +1506,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 
     var jobs = STATE.jobs.slice().sort(jobSort);
     jobCount.textContent = jobs.length;
-    paintHub();
 
     if(!jobs.length){
       box.innerHTML = '<div class="skel">No jobs yet. The backend answered, and its job store is empty.</div>';
@@ -6882,6 +6929,9 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
        fields:[
         ["pg_reference", "Reference genome", "pgref", "",
          "NCBI accession (GCF_… / GCA_…), a FASTA path on this computer, or a reference already prepared"],
+        ["pg_library", "Library", "select", "wgs", [
+          ["wgs", "Whole genome (WGS / resequencing)"],
+          ["ddrad", "ddRAD / RAD-seq / GBS — no duplicate removal"]]],
         ["pg_aligner", "Aligner", "select", "auto", [
           ["auto", "auto — bwa-mem2 when the RAM allows, else bwa"],
           ["bwa-mem2", "bwa-mem2 (faster, more RAM for the index)"],
@@ -9433,7 +9483,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     {key:"original", name:"Original", desc:"The console as it has always been: light or dark, teal."},
     {key:"orbit",    name:"Orbit",    desc:"Dark, thin lines, orange glow — pipelines around a core, steps as a ring."}
   ];
-  var hubKey = "";
+  var homeKey = "";
 
   function skinName(){ return document.documentElement.getAttribute("data-skin") || "original"; }
   function calm(){
@@ -9455,7 +9505,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       if(tb) tb.hidden = true;                        /* Orbit is dark only */
     }
     try{ localStorage.setItem("nga-skin", name); }catch(e){}
-    hubKey = "";
+    homeKey = "";
     if(rerender && STATE.view) go(STATE.view);
   }
   function appearanceHtml(){
@@ -9471,100 +9521,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       + '<label class="calmrow"><input type="checkbox" id="calmBox"'
       + (document.documentElement.classList.contains("calm") ? " checked" : "") + '>'
       + 'Less motion — no moving dots or glow (smoother over Remote Desktop)</label></div>';
-  }
-
-  /* Orbit, Project history: every pipeline around a core; a running job sends dots along its spoke */
-  function hubHtml(){
-    return '<div class="hub panel" id="hubBox"><span class="hubtag">Pipelines</span>'
-      + '<div class="hubh">One program. <em>Every pipeline, from reads to report.</em></div>'
-      + '<div class="s" id="hubSub">Pick a pipeline on the ring or in the menu.</div>'
-      + '<svg class="hubsvg" id="hubSvg" viewBox="0 0 900 430" preserveAspectRatio="xMidYMax meet" '
-      + 'role="img" aria-label="Pipelines"></svg></div>';
-  }
-  function hubItems(){
-    var items = [];
-    CATALOG.forEach(function(g){ g.items.forEach(function(it){ items.push(it); }); });
-    return items;
-  }
-  function hubRunning(items){
-    var run = {};
-    STATE.jobs.forEach(function(j){
-      if(statusKind(j.status) !== "run") return;
-      var m = String(j.marker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-      var it = items.filter(function(x){
-        return x.marker.toUpperCase().replace(/[^A-Z0-9]/g, "") === m || x.key.toUpperCase().replace(/[^A-Z0-9]/g, "") === m; })[0];
-      if(!it && m === "ITS") it = items.filter(function(x){ return x.key === "ITS2"; })[0];
-      if(!it && /^18S/.test(m)) it = items.filter(function(x){ return x.key === "18S-nema"; })[0];
-      if(it) (run[it.key] = run[it.key] || []).push(j);
-    });
-    return run;
-  }
-  function paintHub(){
-    var svg = document.getElementById("hubSvg");
-    if(!svg) return;
-    var items = hubItems(), run = hubRunning(items), still = calm();
-    var key = items.map(function(it){
-      return it.key + (STATE.unlocked[it.key] ? "+" : "-") + (run[it.key] || []).map(function(j){ return j.job_id; }).join(",");
-    }).join("|") + (still ? "~" : "");
-    var nRun = Object.keys(run).reduce(function(a, k){ return a + run[k].length; }, 0);
-    var sub = document.getElementById("hubSub");
-    if(sub) sub.textContent = nRun
-      ? nRun + " run" + (nRun === 1 ? "" : "s") + " going now — the dots travel to " + (nRun === 1 ? "its" : "their") + " pipeline."
-      : "Pick a pipeline on the ring or in the menu.";
-    if(key !== hubKey){
-      hubKey = key;
-      var cx = 450, cy = 420, n = items.length, out = [];
-      out.push('<defs><radialGradient id="hubGlow"><stop offset="0" stop-color="#ff5a26" stop-opacity=".5"/>'
-        + '<stop offset="1" stop-color="#ff5a26" stop-opacity="0"/></radialGradient></defs>');
-      out.push('<circle cx="' + cx + '" cy="' + cy + '" r="250" fill="url(#hubGlow)"/>');
-      [120, 215, 310].forEach(function(r, i){
-        out.push('<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#ff5a26" stroke-opacity="' + [.42, .26, .14][i] + '"/>'); });
-      out.push('<line x1="0" y1="' + cy + '" x2="900" y2="' + cy + '" stroke="rgba(255,236,226,.07)"/>');
-      var lab = [], dots = [];
-      items.forEach(function(it, i){
-        var a = (-170 + i * (160 / Math.max(1, n - 1))) * Math.PI / 180, rad = i % 2 ? 330 : 250;
-        var x = cx + Math.cos(a) * rad, y = cy + Math.sin(a) * rad, on = !!run[it.key], open = !!STATE.unlocked[it.key];
-        out.push('<line x1="' + cx + '" y1="' + cy + '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="#ff5a26" stroke-opacity="'
-          + (on ? .95 : open ? .4 : .15) + '" stroke-width="' + (on ? 1.5 : 1) + '"/>');
-        var w = it.label.length * 6.7 + 16;
-        lab.push('<g data-hub-key="' + esc(it.key) + '" opacity="' + (open ? 1 : .45) + '"><title>' + esc(it.label + (open ? "" : " — not in this licence")) + '</title>'
-          + '<rect x="' + (x - w / 2).toFixed(1) + '" y="' + (y - 11).toFixed(1) + '" width="' + w.toFixed(1) + '" height="21" fill="#0c0807" stroke="'
-          + (on ? "#ff5a26" : "rgba(255,236,226,.42)") + '"/>'
-          + '<text x="' + x.toFixed(1) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="middle" fill="' + (on ? "#fff" : "#d9cfca")
-          + '" font-size="11" font-family="Consolas,monospace">' + esc(it.label) + '</text>'
-          + (on ? '<text class="hubpct" data-hub-pct="' + esc(it.key) + '" x="' + x.toFixed(1) + '" y="' + (y - 19).toFixed(1)
-                  + '" text-anchor="middle" fill="#ff8a5c" font-size="10.5" font-family="Consolas,monospace"></text>' : "")
-          + '</g>');
-        if(still || !open) return;
-        var path = "M" + cx + "," + cy + " L" + x.toFixed(1) + "," + y.toFixed(1);
-        var k = on ? 3 : 1;
-        for(var d = 0; d < k; d++){
-          var dur = on ? 2.1 : 5 + (i % 4), beg = on ? d * 0.7 : (i % 5) * 0.9;
-          dots.push('<circle r="' + (on ? 2.6 : 1.5) + '" fill="' + (on ? "#ffb38f" : "#efe7e2") + '" opacity="0">'
-            + '<set attributeName="opacity" to="' + (on ? 1 : .7) + '" begin="' + beg + 's"/>'
-            + '<animateMotion dur="' + dur + 's" begin="' + beg + 's" repeatCount="indefinite" path="' + path + '"/></circle>');
-        }
-      });
-      var hex = [0, -30, 26, -15, 26, 15, 0, 30, -26, 15, -26, -15].map(function(v, i){ return i % 2 ? cy + v : cx + v; });
-      var pts = ""; for(var q = 0; q < hex.length; q += 2) pts += hex[q] + "," + hex[q + 1] + " ";
-      out.push(dots.join(""));
-      out.push(lab.join(""));
-      out.push('<polygon points="' + pts + '" fill="#ff5a26" stroke="#ffb38f">'
-        + (still ? "" : '<animate attributeName="fill-opacity" values=".75;1;.75" dur="2.4s" repeatCount="indefinite"/>') + '</polygon>');
-      out.push('<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" fill="#1a0a05" font-size="11" font-weight="700">NGA</text>');
-      svg.innerHTML = out.join("");
-      svg.onclick = function(ev){
-        var g = ev.target.closest && ev.target.closest("[data-hub-key]");
-        if(g) go({name:"pipeline", key:g.getAttribute("data-hub-key")});
-      };
-    }
-    /* only the text moves as the runs go on: the dots keep flowing */
-    Array.prototype.forEach.call(svg.querySelectorAll("[data-hub-pct]"), function(t){
-      var js = run[t.getAttribute("data-hub-pct")] || [];
-      var j = js[0];
-      t.textContent = j ? "● " + String(j.job_name || j.job_id).slice(0, 22) + " · " + (Number(j.progress) || 0) + "%"
-                        + (js.length > 1 ? "  +" + (js.length - 1) : "") : "";
-    });
   }
 
   /* Orbit, job page: the run's steps as hexagons on a line — done, running (glowing), still to come */
@@ -9609,8 +9565,209 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     return s.join("");
   }
 
+
+  /* ── HOME (desktop program): every pipeline around the core, joined by DNA strands, turning
+     slowly; hover = what the pipeline does and its steps, click = its New job form; a running job
+     sends dots along its strand. */
+  var PIPE_SHORT = {"16S":"16S","12S":"12S","ITS1":"ITS1","ITS2":"ITS2","COX1":"COI","18S-nema":"18S",
+                    "PacBio":"HiFi","ONT-16S":"ONT","ONT-WGS":"WGS","PopGen":"SNP"};
+  var PIPE_STEPS = {
+    "16S":["Primer trimming (cutadapt)","Quality filtering and truncation","Error model + DADA2 denoising",
+           "Pair merging + chimera removal","Taxonomy (SILVA)","Diversity and differential abundance",
+           "Functional prediction (PICRUSt2 / Tax4Fun2)","Report (PDF / Word)"],
+    "12S":["Primer trimming (cutadapt)","Quality filtering","DADA2 exact sequence variants",
+           "Pair merging + chimera removal","Taxonomy (12S / CytB reference, BLASTn)","Diversity","Report"],
+    "ITS1":["Primer trimming at both ends","Quality filtering (no length truncation)","DADA2 denoising",
+            "Pair merging + chimera removal","Names from UNITE or NCBI nt (BLASTn + LCA)","Diversity","Report"],
+    "ITS2":["Primer trimming at both ends","Quality filtering (no length truncation)","DADA2 denoising",
+            "Pair merging + chimera removal","Names from UNITE or NCBI nt (BLASTn + LCA)","Diversity","Report"],
+    "COX1":["Primer trimming (cutadapt)","DADA2 denoising","Pair merging + chimera removal",
+            "Codon-aware filtering","Taxonomy (MIDORI2) + LULU curation","Diversity","Report"],
+    "18S-nema":["Primer trimming (cutadapt)","DADA2 denoising","Pair merging + chimera removal",
+                "Taxonomy (PR2 or 18S-NemaBase)","Diversity","Report"],
+    "PacBio":["HiFi reads, primer orientation","Primer trimming","DADA2 with the PacBio error model",
+              "Chimera removal","Species-level taxonomy (V1–V9)","Diversity","Report"],
+    "ONT-16S":["Chunk merging per barcode","Length / quality filtering (chopper)",
+               "Abundance with Emu (rrnDB + NCBI)","Diversity","Report"],
+    "ONT-WGS":["Chunk merging + read filtering","Assembly (Flye) + polishing (Medaka)","Species by ANI",
+               "16S copies, MLST","AMR, virulence, plasmids","Annotation (Bakta)","Genome report"],
+    "PopGen":["Read QC (fastp)","Mapping to the reference (bwa-mem2)","Duplicate marking",
+              "SNP calling (bcftools or GATK)","Filtering + LD pruning","PCA, ML tree, ADMIXTURE / STRUCTURE",
+              "Ho · He · FIS · FST · clonality","Report (HTML / PDF)"]
+  };
+
+  function renderHome(){
+    homeKey = "";
+    work.innerHTML = '<div class="home"><div class="homestage" id="homeStage">'
+      + '<div class="homehead"><div class="k">Home</div>'
+      + '<h2>One program. <em>Every pipeline,<br>from reads to report.</em></h2>'
+      + '<p id="homeSub">Point at a pipeline to see what it does — click it to start a run.</p></div>'
+      + '<svg id="homeSvg" viewBox="-60 -110 1120 1170" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pipelines"></svg></div>'
+      + '<aside class="homeinfo" id="homeInfo"></aside></div>';
+    paintHome();
+    homeInfo(null);
+    refreshJobs().then(paintHome);
+    timer = setInterval(function(){
+      if(STATE.view.name !== "home"){ stopTimer(); return; }
+      refreshJobs().then(paintHome);
+    }, 4000);
+  }
+
+  function homeInfo(key){
+    var box = document.getElementById("homeInfo");
+    if(!box) return;
+    var items = [];
+    CATALOG.forEach(function(g){ g.items.forEach(function(it){ items.push(it); }); });
+    var run = homeRunning(items);
+    if(!key){
+      var all = [];
+      Object.keys(run).forEach(function(k){ run[k].forEach(function(j){ all.push(j); }); });
+      box.innerHTML = '<div class="k">' + items.length + ' pipelines</div><h3>Pick a pipeline</h3>'
+        + '<p>Point at a circle to see what the pipeline does and its steps. Click it to open its New job form.</p>'
+        + (all.length ? '<div class="k" style="margin-top:18px">Running now</div><div class="runs">'
+            + all.map(function(j){ return "● " + esc(j.job_name || j.job_id) + " · " + (Number(j.progress) || 0) + "%"; }).join("<br>") + '</div>'
+          : '<div class="runs" style="opacity:.6">No run going now.</div>');
+      return;
+    }
+    var it = items.filter(function(x){ return x.key === key; })[0];
+    if(!it) return;
+    var open = !!STATE.unlocked[key], rj = run[key] || [];
+    box.innerHTML = '<div class="k">' + esc(groupOf(key)) + '</div><h3>' + esc(it.label) + '</h3>'
+      + '<p>' + esc(it.desc || "") + '</p>'
+      + '<div class="k">Steps</div><ol>' + (PIPE_STEPS[key] || []).map(function(st){ return '<li>' + esc(st) + '</li>'; }).join("") + '</ol>'
+      + (rj.length ? '<div class="runs">' + rj.map(function(j){
+          return "● " + esc(j.job_name || j.job_id) + " · " + (Number(j.progress) || 0) + "%"; }).join("<br>") + '</div>' : "")
+      + (open ? '<button class="go" data-home-go="' + esc(key) + '">Start a ' + esc(it.label) + ' run →</button>'
+              : '<div class="lockmsg">Not in this licence — Settings → Licence.</div>');
+  }
+  function groupOf(key){
+    var g = CATALOG.filter(function(c){ return c.items.some(function(x){ return x.key === key; }); })[0];
+    return g ? g.grp : "";
+  }
+  function homeRunning(items){
+    var run = {};
+    STATE.jobs.forEach(function(j){
+      if(statusKind(j.status) !== "run") return;
+      var m = String(j.marker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      var it = items.filter(function(x){
+        return x.marker.toUpperCase().replace(/[^A-Z0-9]/g, "") === m || x.key.toUpperCase().replace(/[^A-Z0-9]/g, "") === m; })[0];
+      if(!it && m === "ITS") it = items.filter(function(x){ return x.key === "ITS2"; })[0];
+      if(!it && /^18S/.test(m)) it = items.filter(function(x){ return x.key === "18S-nema"; })[0];
+      if(it) (run[it.key] = run[it.key] || []).push(j);
+    });
+    return run;
+  }
+
+  /* a DNA strand from the core's edge (x = a) to the node's edge (x = b), along +x */
+  function helix(a, b, amp, wave){
+    var p1 = [], p2 = [], rungs = [];
+    for(var x = a; x <= b + 0.1; x += 3){
+      var t = (x - a) / wave * 2 * Math.PI, y = amp * Math.sin(t);
+      p1.push((p1.length ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(2));
+      p2.push((p2.length ? "L" : "M") + x.toFixed(1) + "," + (-y).toFixed(2));
+    }
+    for(var r = a + wave / 4; r < b; r += wave / 4){
+      var yy = amp * Math.sin((r - a) / wave * 2 * Math.PI);
+      if(Math.abs(yy) > amp * 0.35)
+        rungs.push('<line x1="' + r.toFixed(1) + '" y1="' + yy.toFixed(2) + '" x2="' + r.toFixed(1) + '" y2="' + (-yy).toFixed(2) + '"/>');
+    }
+    return '<path d="' + p1.join("") + '"/><path d="' + p2.join("") + '" style="animation-delay:-.8s"/>' + rungs.join("");
+  }
+
+  function paintHome(){
+    var svg = document.getElementById("homeSvg");
+    if(!svg) return;
+    var items = [];
+    CATALOG.forEach(function(g){ g.items.forEach(function(it){ items.push(it); }); });
+    var run = homeRunning(items), still = calm();
+    if(typeof jobCount !== "undefined" && jobCount && !STATE.listErr) jobCount.textContent = STATE.jobs.length;
+    var key = items.map(function(it){
+      return it.key + (STATE.unlocked[it.key] ? "+" : "-") + (run[it.key] || []).map(function(j){ return j.job_id; }).join(",");
+    }).join("|") + (still ? "~" : "");
+    var nRun = Object.keys(run).reduce(function(a, k){ return a + run[k].length; }, 0);
+    var sub = document.getElementById("homeSub");
+    if(sub) sub.textContent = nRun
+      ? nRun + " run" + (nRun === 1 ? "" : "s") + " going now — the dots travel along " + (nRun === 1 ? "its" : "their") + " strand. Point at a pipeline for its steps."
+      : "Point at a pipeline to see what it does — click it to start a run.";
+    if(key !== homeKey){
+      homeKey = key;
+      var C = 500, R = 335, n = items.length, rc = 70, rn = 44, out = [], spin = 300;
+      out.push('<defs><radialGradient id="homeGlow"><stop offset="0" stop-color="var(--hub)" stop-opacity=".38" style="stop-color:var(--hub)"/>'
+        + '<stop offset="1" stop-opacity="0" style="stop-color:var(--hub)"/></radialGradient></defs>');
+      out.push('<circle cx="' + C + '" cy="' + C + '" r="430" fill="url(#homeGlow)"/>');
+      [170, 335, 450].forEach(function(r, i){
+        out.push('<circle cx="' + C + '" cy="' + C + '" r="' + r + '" fill="none" style="stroke:var(--hub)" stroke-opacity="'
+          + [.3, .18, .09][i] + '"' + (i === 1 ? ' stroke-dasharray="2 6"' : "") + '/>'); });
+      out.push('<g id="homeOrbit">' + (still ? "" : '<animateTransform attributeName="transform" type="rotate" from="0 ' + C + ' ' + C
+        + '" to="360 ' + C + ' ' + C + '" dur="' + spin + 's" repeatCount="indefinite"/>'));
+      items.forEach(function(it, i){
+        var deg = -90 + i * 360 / n, a = deg * Math.PI / 180;
+        var x = C + Math.cos(a) * R, y = C + Math.sin(a) * R, on = !!run[it.key], open = !!STATE.unlocked[it.key];
+        out.push('<g class="hs' + (open ? "" : " locked") + (on ? " run" : "") + '" data-hs="' + esc(it.key) + '" transform="translate(' + C + ' ' + C + ') rotate(' + deg.toFixed(2) + ')">'
+          + helix(rc + 4, R - rn - 4, 10, 46));
+        if(open && !still){
+          var k = on ? 3 : 1;
+          for(var d = 0; d < k; d++){
+            var dur = on ? 1.9 : 4.5 + (i % 4), beg = on ? d * 0.63 : (i % 5) * 0.8;
+            out.push('<circle r="' + (on ? 3 : 2) + '" fill="#fff" opacity="0"><set attributeName="opacity" to="' + (on ? 1 : .75) + '" begin="' + beg + 's"/>'
+              + '<animateMotion dur="' + dur + 's" begin="' + beg + 's" repeatCount="indefinite" path="M' + (rc + 4) + ',0 L' + (R - rn - 4) + ',0"/></circle>');
+          }
+        }
+        out.push('</g>');
+        /* the node: drawn upright whatever the turn (counter-rotation about its own centre) */
+        out.push('<g class="hn' + (open ? "" : " locked") + '" data-hn="' + esc(it.key) + '" transform="translate(' + x.toFixed(1) + ' ' + y.toFixed(1) + ')">'
+          + '<g>' + (still ? "" : '<animateTransform attributeName="transform" type="rotate" from="0" to="-360" dur="' + spin + 's" repeatCount="indefinite"/>')
+          + '<circle class="ring" r="' + rn + '"/><circle class="core" r="' + (rn - 7) + '"/>'
+          + (on ? '<circle r="' + rn + '" fill="none" style="stroke:var(--hub)" stroke-width="2">'
+                + (still ? "" : '<animate attributeName="r" values="' + rn + ';' + (rn + 14) + ';' + rn + '" dur="2.2s" repeatCount="indefinite"/>'
+                              + '<animate attributeName="stroke-opacity" values=".8;0;.8" dur="2.2s" repeatCount="indefinite"/>') + '</circle>' : "")
+          + '<text class="sh" text-anchor="middle" y="5">' + esc(PIPE_SHORT[it.key] || it.key) + '</text>'
+          + '<text class="lb" text-anchor="middle" y="' + (rn + 18) + '">' + esc(it.label) + '</text>'
+          + (on ? '<text class="rt" text-anchor="middle" y="' + (rn + 33) + '" data-hn-pct="' + esc(it.key) + '"></text>' : "")
+          + '</g></g>');
+      });
+      out.push('</g>');
+      out.push('<circle cx="' + C + '" cy="' + C + '" r="' + rc + '" class="hubcore" fill-opacity=".92">'
+        + (still ? "" : '<animate attributeName="fill-opacity" values=".75;.95;.75" dur="2.6s" repeatCount="indefinite"/>') + '</circle>');
+      out.push('<circle cx="' + C + '" cy="' + C + '" r="' + (rc + 10) + '" fill="none" style="stroke:var(--hub)" stroke-opacity=".35"/>');
+      out.push('<text x="' + C + '" y="' + (C - 2) + '" text-anchor="middle" fill="#120805" font-size="20" font-weight="700" font-family="Segoe UI,sans-serif">NextGen</text>');
+      out.push('<text x="' + C + '" y="' + (C + 20) + '" text-anchor="middle" fill="#120805" font-size="13" font-family="Consolas,monospace" letter-spacing="2">AMPLICON</text>');
+      svg.innerHTML = out.join("");
+
+      var stage = document.getElementById("homeStage");
+      Array.prototype.forEach.call(svg.querySelectorAll("[data-hn]"), function(g){
+        var k = g.getAttribute("data-hn");
+        g.addEventListener("mouseenter", function(){
+          stage.classList.add("hovering");
+          g.classList.add("hov");
+          var hs = svg.querySelector('[data-hs="' + k + '"]'); if(hs) hs.classList.add("hov");
+          homeInfo(k);
+        });
+        g.addEventListener("mouseleave", function(){
+          stage.classList.remove("hovering");
+          g.classList.remove("hov");
+          var hs = svg.querySelector('[data-hs="' + k + '"]'); if(hs) hs.classList.remove("hov");
+        });
+        g.addEventListener("click", function(){ go({name:"pipeline", key:k}); });
+      });
+    }
+    Array.prototype.forEach.call(svg.querySelectorAll("[data-hn-pct]"), function(t){
+      var js = run[t.getAttribute("data-hn-pct")] || [], j = js[0];
+      t.textContent = j ? "● " + String(j.job_name || j.job_id).slice(0, 18) + " · " + (Number(j.progress) || 0) + "%"
+                        + (js.length > 1 ? " +" + (js.length - 1) : "") : "";
+    });
+    var info = document.getElementById("homeInfo");
+    if(info && !document.querySelector(".homestage.hovering") && !info.querySelector("[data-home-go]")) homeInfo(null);
+  }
+  document.addEventListener("click", function(ev){
+    var b = ev.target.closest && ev.target.closest("[data-home-go]");
+    if(b) go({name:"pipeline", key:b.getAttribute("data-home-go")});
+  });
+
   if(DESKTOP){
     document.documentElement.classList.add("desktop");
+    var hbtn = document.getElementById("homeBtn");
+    if(hbtn){ hbtn.hidden = false; hbtn.addEventListener("click", function(){ go({name:"home"}); }); }
     var skSaved = "original", moSaved = "";
     try{ skSaved = localStorage.getItem("nga-skin") || "original"; moSaved = localStorage.getItem("nga-motion") || ""; }catch(e){}
     if(moSaved === "reduce") document.documentElement.classList.add("calm");
@@ -9624,7 +9781,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     if(!ev.target || ev.target.id !== "calmBox") return;
     document.documentElement.classList.toggle("calm", ev.target.checked);
     try{ localStorage.setItem("nga-motion", ev.target.checked ? "reduce" : "full"); }catch(e){}
-    hubKey = "";
+    homeKey = "";
     if(STATE.view) go(STATE.view);
   });
 
@@ -9657,7 +9814,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     verLine.textContent = "Company Limited";
   });
 
-  go(location.hash === "#settings" ? {name:"settings"} : {name:"history"});
+  go(location.hash === "#settings" ? {name:"settings"} : DESKTOP ? {name:"home"} : {name:"history"});
 })();
 </script>
 </html>

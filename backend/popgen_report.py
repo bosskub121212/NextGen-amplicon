@@ -90,7 +90,10 @@ def build(out: Path, job: str) -> Path:
     h.append(
         f"<p>Reads were cleaned with fastp and aligned to the reference genome {html.escape(str(ref.get('label', '')))} "
         f"({ref.get('size', 0) / 1e6:.1f} Mb, {_fmt(ref.get('contigs'))} sequences) with {html.escape(str(ref.get('aligner', '')))} "
-        "(one read group per sample); duplicates were marked with samtools markdup. Variants were called jointly over all "
+        "(one read group per sample); "
+        + ("this is a ddRAD / RAD-seq library, so duplicates were not marked (the reads of a locus share their start "
+           "position by design). " if sm.get("library") == "ddrad" else "duplicates were marked with samtools markdup. ")
+        + "Variants were called jointly over all "
         f"samples with {caller}, ploidy {sm.get('ploidy', 2)}. Biallelic SNPs were kept when QUAL ≥ {f.get('qual')}, "
         f"mean genotype depth ≥ {f.get('min_dp')}" + (f" and ≤ {f.get('max_dp')}" if f.get('max_dp') else "")
         + f", missing genotypes ≤ {100 * float(f.get('max_missing', 0)):.0f} % and minor allele frequency ≥ {f.get('maf')}. "

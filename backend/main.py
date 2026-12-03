@@ -311,6 +311,7 @@ class RunParams(BaseModel):
     mockStandard:       str   = "zymo_d6300"   # controls.STANDARDS key for the mock samples
     # --- Population genomics (SNP), marker "POPGEN" → popgen_pipeline.py ---
     pg_reference:       str   = ""        # FASTA path, a name in databases/popgen_refs/, or NCBI accession GCA_/GCF_
+    pg_library:         str   = "wgs"       # wgs | ddrad (RAD-seq / GBS: no duplicate marking)
     pg_aligner:         str   = "auto"    # auto | bwa-mem2 | bwa
     pg_ploidy:          int   = 2
     pg_caller:          str   = "bcftools"  # bcftools | gatk
@@ -1401,6 +1402,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             "--job_name", params.job_name or job_id, "--threads", str(params.nThreads),
             "--parallel", str(max(0, int(params.pg_parallel or 0))),
             "--aligner", params.pg_aligner or "auto", "--caller", params.pg_caller or "bcftools",
+            "--library", params.pg_library or "wgs",
             "--ploidy", str(params.pg_ploidy),
             "--qual", str(params.pg_qual), "--min_dp", str(params.pg_min_dp), "--max_dp", str(params.pg_max_dp),
             "--max_missing", str(params.pg_max_missing), "--maf", str(params.pg_maf),
@@ -2739,6 +2741,8 @@ def _popgen_check(params) -> str:
         return f"Reference not found: {ref} (a FASTA path on this machine, a reference listed in databases/popgen_refs, or GCF_/GCA_ accession)"
     if (params.sequencerType or "illumina") != "illumina":
         return "Population genomics takes Illumina paired-end reads."
+    if (params.pg_library or "wgs") not in ("wgs", "ddrad"):
+        return "pg_library must be wgs or ddrad"
     if params.pg_caller not in ("bcftools", "gatk"):
         return "pg_caller must be bcftools or gatk"
     if params.pg_aligner not in ("auto", "bwa-mem2", "bwa"):
