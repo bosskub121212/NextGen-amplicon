@@ -39,7 +39,11 @@ namespace NgAmp
             log2 = Ui.Text("", 9f, Ui.Ink); log2.SetBounds(60, 226, 400, 20);
             repair = Ui.Btn("ซ่อมการติดตั้ง", true); repair.SetBounds(150, 252, 130, 34); repair.Visible = false;
             close = Ui.Btn("ปิด", false); close.SetBounds(290, 252, 80, 34); close.Visible = false;
-            repair.Click += (s, e) => { Program.StartRepair(); Close(); };
+            repair.Click += (s, e) =>
+            {
+                if (retry != null) { var r = retry; retry = null; Reset(); new Thread(() => r()) { IsBackground = true }.Start(); return; }
+                Program.StartRepair(); Close();
+            };
             close.Click += (s, e) => Close();
             Controls.AddRange(new Control[] { pic, title, version, bar, log1, log2, repair, close });
             foreach (Control c in Controls) if (!(c is Button)) Ui.Draggable(c, this);
@@ -52,6 +56,20 @@ namespace NgAmp
         void Say(string line, int pct = -1)
         {
             UI(() => { log1.Text = log2.Text; log2.Text = line; if (pct >= 0) bar.Value = pct; });
+        }
+
+        Action retry;            // set: the left button runs this instead of the repair
+
+        void Reset()
+        {
+            bar.Failed = false; log1.ForeColor = Ui.Muted; repair.Visible = false; close.Visible = false;
+        }
+
+        void FailRetry(string what, string fix, string button, Action action)
+        {
+            retry = action;
+            UI(() => { repair.Text = button; repair.Width = 170; repair.Left = 100; close.Left = 290; });
+            Fail(what, fix, true);
         }
 
         void Fail(string what, string fix, bool canRepair)
@@ -103,6 +121,7 @@ namespace NgAmp
                 bool appMissing = false, fatal = false;
                 string firstFail = "";
                 int i = 0, warns = 0;
+                var raw = new System.Text.StringBuilder();
                 // an older install has no desktop/ folder yet: then only the essentials are checked
                 const string fallback = "A=~/r16s-app; [ -d $A/backend ] && echo '@@CHECK app ok program folder ~/r16s-app' "
                     + "|| echo '@@CHECK app fail program folder ~/r16s-app not found'; "
@@ -113,6 +132,7 @@ namespace NgAmp
                     + "|| echo '@@CHECK venv fail backend environment (venv) missing'";
                 Wsl.Run(Wsl.Bash("if [ -f ~/r16s-app/desktop/desktop_check.sh ]; then bash ~/r16s-app/desktop/desktop_check.sh; else " + fallback + "; fi"), line =>
                 {
+                    lock (raw) raw.AppendLine(line);
                     var p = Proto.Parse(line);
                     if (p.Kind == "VERSION") UI(() => version.Text = "v" + p.Args[0] + "  ·  WSL " + App.Distro);
                     var c = Checks.From(p);
@@ -123,6 +143,13 @@ namespace NgAmp
                     Say((c.Ok ? "✓ " : bad ? "✗ " : "! ") + c.Text, 10 + i * 6);
                     if (bad) { fatal = true; if (firstFail == "") firstFail = c.Text; if (c.Id == "app") appMissing = true; }
                 }, 120000);
+                try { Directory.CreateDirectory(App.DataDir); File.WriteAllText(Path.Combine(App.DataDir, "checks.log"), raw.ToString()); } catch { }
+                if (i == 0)
+                {
+                    Fail("ตรวจระบบใน WSL " + App.Distro + " ไม่ได้ (ไม่มีผลตรวจกลับมา)",
+                         "ดู %LOCALAPPDATA%\\NextGen-Amplicon\\checks.log", false);
+                    return;
+                }
                 if (fatal)
                 {
                     Fail(appMissing ? "ยังไม่ได้ติดตั้งโปรแกรมใน WSL" : firstFail,
@@ -132,8 +159,35 @@ namespace NgAmp
                 }
                 if (warns > 0) Say("! " + warns + " ส่วนเสริมยังไม่ได้ติดตั้ง (pipeline อื่นใช้ได้ตามปกติ)", 60);
 
+                if (!BackendUp()) return;
+                OpenRest();
+            }
+            catch (Exception ex)
+            {
+                Fail("เปิดโปรแกรมไม่สำเร็จ: " + ex.Message, "ลองเปิดใหม่ ถ้ายังไม่ได้ ให้เปิดตัวติดตั้งแล้วเลือกซ่อม", true);
+            }
+        }
+
+        static string BackendLog { get { return Path.Combine(App.DataDir, "backend.log"); } }
+
+        static string ReadLog()
+        {
+            try { using (var fs = new FileStream(BackendLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                  using (var sr = new StreamReader(fs)) return sr.ReadToEnd(); }
+            catch { return ""; }
+        }
+
+        // the backend answering on port 8000: reuse one that runs, else start ~/r16s-app/start.sh and wait
+        bool BackendUp(bool restart = false)
+        {
                 var be = new Backend();
-                if (be.Alive())
+                if (restart)
+                {
+                    Say("ปิด backend ตัวเดิม...", 64);
+                    Program.StopBackend();
+                    Thread.Sleep(2000);
+                }
+                if (!restart && be.Alive())
                 {
                     Say("✓ backend เปิดอยู่แล้ว (port 8000)", 82);
                 }
@@ -145,10 +199,18 @@ namespace NgAmp
                     var t0 = DateTime.Now;
                     while (!be.Alive())
                     {
+                        var lg = ReadLog();
+                        if (lg.Contains("address already in use"))
+                        {
+                            FailRetry("พอร์ต 8000 มี backend ตัวเดิมค้างอยู่ แต่ไม่ตอบ",
+                                      "กด \"ปิดตัวเดิมแล้วเปิดใหม่\" (งานที่กำลังรันใน backend ตัวเดิมจะหยุด)",
+                                      "ปิดตัวเดิมแล้วเปิดใหม่", () => { if (BackendUp(true)) OpenRest(); });
+                            return false;
+                        }
                         if ((DateTime.Now - t0).TotalSeconds > 120)
                         {
                             Fail("backend ไม่ตอบภายใน 2 นาที", "ดู log: %LOCALAPPDATA%\\NextGen-Amplicon\\backend.log", false);
-                            return;
+                            return false;
                         }
                         int pct = 66 + (int)Math.Min(16, (DateTime.Now - t0).TotalSeconds / 4);
                         UI(() => bar.Value = pct);
@@ -156,6 +218,14 @@ namespace NgAmp
                     }
                     Say("✓ backend พร้อม", 84);
                 }
+                return true;
+        }
+
+        void OpenRest()
+        {
+            try
+            {
+                var be = new Backend();
 
                 Say("ตรวจ license...", 90);
                 string st = "";

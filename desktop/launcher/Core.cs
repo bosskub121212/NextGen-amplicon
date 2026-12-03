@@ -18,6 +18,7 @@ namespace NgAmp
     {
         public const string Name = "NextGen-Amplicon";
         public const string Url = "http://localhost:8000";
+        public const string ApiUrl = "http://127.0.0.1:8000";
         public const string RepoRaw = "https://raw.githubusercontent.com/bosskub121212/NextGen-amplicon/main/";
         // the app's own WSL distro, on the drive chosen at install (the PC's other distros are not touched)
         public const string OwnDistro = "NextGen-Amplicon";
@@ -43,6 +44,7 @@ namespace NgAmp
             }
         }
         public static string EdgeProfile { get { return Path.Combine(DataDir, "edge-profile"); } }
+        public static string ChromeProfile { get { return Path.Combine(DataDir, "chrome-profile"); } }
         public static string WebViewData { get { return Path.Combine(DataDir, "webview2"); } }
         public static string ConfigFile { get { return Path.Combine(DataDir, "launcher.json"); } }
     }
@@ -312,15 +314,35 @@ namespace NgAmp
     public class Backend
     {
         public string Base;
-        public Backend(string baseUrl = App.Url) { Base = baseUrl.TrimEnd('/'); }
+        readonly string[] alts;
+        // no URL: 127.0.0.1 first, then localhost — Windows resolves localhost to ::1 first, and a request to a
+        // WSL backend over ::1 can wait out the whole timeout although the browser reaches it fine
+        public Backend(string baseUrl = null)
+        {
+            alts = baseUrl != null ? new[] { baseUrl.TrimEnd('/') } : new[] { App.ApiUrl, App.Url };
+            Base = alts[0];
+        }
 
         public string Get(string path, int timeoutMs = 3000)
         {
-            var rq = (HttpWebRequest)WebRequest.Create(Base + path);
-            rq.Timeout = timeoutMs; rq.ReadWriteTimeout = timeoutMs; rq.Proxy = null;
-            using (var rs = (HttpWebResponse)rq.GetResponse())
-            using (var sr = new StreamReader(rs.GetResponseStream(), Encoding.UTF8))
-                return sr.ReadToEnd();
+            WebException last = null;
+            foreach (var b in new[] { Base }.Concat(alts.Where(x => x != Base)).ToArray())
+            {
+                try
+                {
+                    var rq = (HttpWebRequest)WebRequest.Create(b + path);
+                    rq.Timeout = timeoutMs; rq.ReadWriteTimeout = timeoutMs; rq.Proxy = null;
+                    using (var rs = (HttpWebResponse)rq.GetResponse())
+                    using (var sr = new StreamReader(rs.GetResponseStream(), Encoding.UTF8))
+                    {
+                        var t = sr.ReadToEnd();
+                        Base = b;
+                        return t;
+                    }
+                }
+                catch (WebException e) { if (e.Response != null) throw; last = e; }
+            }
+            throw last ?? new WebException("backend not reachable");
         }
 
         public string Post(string path, string json, int timeoutMs = 15000)
@@ -343,7 +365,7 @@ namespace NgAmp
             }
         }
 
-        public bool Alive(int timeoutMs = 1500)
+        public bool Alive(int timeoutMs = 3000)
         {
             try { Get("/version", timeoutMs); return true; } catch { return false; }
         }
@@ -369,11 +391,22 @@ namespace NgAmp
         // a bash command for the default distro, as the default user (or root)
         public static ProcessStartInfo Bash(string command, bool root = false)
         {
-            var si = new ProcessStartInfo(Exe, "-d " + App.Distro + " " + (root ? "-u root " : "") + "-- bash -lc " + Quote(command)) {
+            var si = new ProcessStartInfo(Exe, BashArgs(App.Distro, command, root)) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
             return si;
+        }
+
+        // wsl.exe arguments for a bash command. "--exec" runs bash directly: with "--" WSL first hands the line to
+        // the default shell, which expands $VAR / $(...) and re-parses the quotes before bash sees them (a command
+        // with $(...) and quotes in it came out as a syntax error and printed nothing). The command itself
+        // travels base64-encoded, so no character in it can be taken apart on the way.
+        public static string BashArgs(string distro, string command, bool root = false)
+        {
+            var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(command));
+            return "-d " + distro + " " + (root ? "-u root " : "") + "--exec bash -lc "
+                   + Quote("eval \"$(printf %s " + b64 + " | base64 -d)\"");
         }
 
         // Windows command-line quoting of one argument
@@ -592,6 +625,20 @@ namespace NgAmp
     }
 
     // ── Microsoft Edge in app mode ───────────────────────────────────────────
+    public static class Chrome
+    {
+        public static string Find()
+        {
+            var cands = new List<string>();
+            foreach (var env in new[] { "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA" })
+            {
+                var b = Environment.GetEnvironmentVariable(env);
+                if (!string.IsNullOrEmpty(b)) cands.Add(Path.Combine(b, "Google", "Chrome", "Application", "chrome.exe"));
+            }
+            return cands.FirstOrDefault(File.Exists);
+        }
+    }
+
     public static class Edge
     {
         public static string Find()
@@ -605,11 +652,16 @@ namespace NgAmp
             return cands.FirstOrDefault(File.Exists);
         }
 
-        public static string Args(string url, string profileDir)
+        public static string Args(string url, string profileDir, bool remote = false)
         {
-            return "--app=" + url + " --user-data-dir=" + Wsl.Quote(profileDir)
+            return "--app=" + url + (profileDir == null ? "" : " --user-data-dir=" + Wsl.Quote(profileDir))
                    + " --no-first-run --no-default-browser-check --disable-features=msEdgeStartupBoost"
-                   + " --window-size=1440,920";
+                   + " --window-size=1440,920" + (remote ? " " + RemoteArgs : "");
         }
+
+        // over Remote Desktop every animated frame is sent across the network: the spinner and the moving bar of
+        // the job page arrive as jerky jumps. The page already stops its animations for "reduce motion"; this
+        // asks the engine for exactly that while the program runs in a remote session.
+        public const string RemoteArgs = "--force-prefers-reduced-motion";
     }
 }

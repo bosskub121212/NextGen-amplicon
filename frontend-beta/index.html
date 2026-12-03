@@ -1662,7 +1662,9 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
           + (m ? '<div class="pp-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + esc(m[3]) + '">'
                  + '<i style="width:' + Math.max(2, Math.min(100, parseInt(m[3], 10))) + '%"></i></div>'
                + '<div class="pp-d">' + esc(m[1] + " / " + m[2] + " reads (" + m[3] + "%)" + m[4].replace(/^,\s*/, " · ")) + '</div>'
-               : '<div class="pp-bar ind" aria-hidden="true"><i></i></div>');
+               : '<div class="pp-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (M.pct || 0) + '">'
+                 + '<i style="width:' + Math.max(2, Math.min(100, M.pct || 0)) + '%"></i></div>'
+               + '<div class="pp-d">' + esc("whole run " + (M.pct || 0) + "%") + '</div>');
       } else if(M.st === "completed"){
         cur = '<div class="pp-cur"><span class="pp-ok" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg></span>'
           + '<div><div class="t">' + (T ? "All " + T + " steps complete" : "Run complete") + '</div>'
@@ -1695,7 +1697,19 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       var pb = document.getElementById("pipeBox");
       if(!pb) return;
       var html = pipeHtml(M);
-      if(html !== lastPipe){ pb.innerHTML = html; lastPipe = html; }
+      if(html === lastPipe) return;
+      /* Only the % moved: change the bar and its line in place. Rewriting the box every 2 s restarted the
+         spinner and the bar each time, which looked like a stutter (worst over Remote Desktop). */
+      var shape = function(h){ return h.replace(/width:\d+%/g, "").replace(/aria-valuenow="[^"]*"/g, "")
+                                       .replace(/<div class="pp-d">[^<]*<\/div>/g, ""); };
+      var bar = pb.querySelector(".pp-bar"), bi = bar && bar.querySelector("i"), pd = pb.querySelector(".pp-d");
+      if(lastPipe && bi && shape(html) === shape(lastPipe)){
+        var w = /width:(\d+)%/.exec(html), v = /aria-valuenow="([^"]*)"/.exec(html), d = /<div class="pp-d">([^<]*)<\/div>/.exec(html);
+        if(w) bi.style.width = w[1] + "%";
+        if(v) bar.setAttribute("aria-valuenow", v[1]);
+        if(d && pd) pd.innerHTML = d[1];
+      } else pb.innerHTML = html;
+      lastPipe = html;
     }
 
     /* Result previews: per folder of Download results, the report's figures and the tables behind

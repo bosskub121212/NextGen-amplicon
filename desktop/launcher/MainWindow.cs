@@ -67,7 +67,30 @@ namespace NgAmp
     public static class AppView
     {
         static MainWindow main;
-        static bool edge;                 // the WebView2 runtime is missing: Edge app window instead
+        // "own" = the built-in window (WebView2), "chrome" / "edge" = that browser's app window; picked from the tray
+        // menu and remembered. Edge and WebView2 share one engine: on a PC where it draws animations badly, Chrome may not.
+        static string view = Init();
+        static bool edge = view != "own";            // a browser app window is in use
+        public static string View { get { return edge ? AppWindow.Browser : "own"; } }
+
+        static string Init()
+        {
+            var v = Config.Get("view");
+            if (v == "chrome" || v == "edge") { AppWindow.Browser = v; return v; }
+            return "own";
+        }
+
+        public static void Switch(string to)
+        {
+            Config.Set("view", to);
+            CloseAll();
+            view = to;
+            edge = to != "own";
+            if (edge) AppWindow.Browser = to;
+            else MainWindow.Broken = false;
+            Open();
+        }
+
         public static string Why = "";
 
         public static bool IsOpen()
@@ -83,7 +106,8 @@ namespace NgAmp
             {
                 try { if (OpenOwn()) return true; }
                 catch (Exception e) { Why = e.Message; }
-                edge = true;              // stay on Edge for the rest of this session
+                edge = true;              // stay on a browser window for the rest of this session
+                if (!AppWindow.Available(AppWindow.Browser)) AppWindow.Browser = AppWindow.Available("edge") ? "edge" : "chrome";
             }
             return AppWindow.Open();
         }
@@ -189,7 +213,12 @@ namespace NgAmp
             try
             {
                 Directory.CreateDirectory(App.WebViewData);
-                var env = await CoreWebView2Environment.CreateAsync(null, App.WebViewData, null);
+                // Chromium switches that keep animations smooth inside a host window: no "is this window covered?"
+                // guess (a wrong guess throttles the frames), no slowing of timers / rendering in the background
+                var opts = new CoreWebView2EnvironmentOptions(
+                    "--disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling "
+                    + "--disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
+                var env = await CoreWebView2Environment.CreateAsync(null, App.WebViewData, opts);
                 await web.EnsureCoreWebView2Async(env);
                 var c = web.CoreWebView2;
                 c.Settings.IsStatusBarEnabled = false;

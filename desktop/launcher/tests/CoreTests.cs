@@ -66,13 +66,15 @@ static class CoreTests
         Check("own distro: listed", Wsl.HasDistro("  NAME              STATE    VERSION\n* Ubuntu            Running  2\n  NextGen-Amplicon  Stopped  2\n", App.OwnDistro)
               && !Wsl.HasDistro("* Ubuntu Running 2\n", App.OwnDistro) && Wsl.HasDistro("*\0 \0N\0e\0x\0t\0G\0e\0n\0-\0A\0m\0p\0l\0i\0c\0o\0n\0 \0R\0", App.OwnDistro));
         var bsi = Wsl.Bash("whoami");
-        Check("every WSL command goes to the app's own distro", bsi.Arguments.StartsWith("-d NextGen-Amplicon -- bash -lc "), bsi.Arguments);
-        Check("root commands too", Wsl.Bash("id", root: true).Arguments.StartsWith("-d NextGen-Amplicon -u root -- "), Wsl.Bash("id", root: true).Arguments);
+        Check("every WSL command goes to the app's own distro", bsi.Arguments.StartsWith("-d NextGen-Amplicon --exec bash -lc "), bsi.Arguments);
+        Check("root commands too", Wsl.Bash("id", root: true).Arguments.StartsWith("-d NextGen-Amplicon -u root --exec "), Wsl.Bash("id", root: true).Arguments);
         var drives = new[] { new DriveSpace("C:\\", 300L << 30, true), new DriveSpace("D:\\", 2200L << 30, false), new DriveSpace("E:\\", 500L << 30, false) };
         Check("storage: default on the drive with most room, not C:", Storage.DefaultDir(drives) == "D:\\NextGen-Amplicon\\wsl", Storage.DefaultDir(drives));
         Check("storage: only C: -> C:", Storage.DefaultDir(new[] { new DriveSpace("C:\\", 900L << 30, true) }) == "C:\\NextGen-Amplicon\\wsl");
         Check("rootfs checksum line found", Storage.ShaFor("aa11  other.tar.gz\n2a79bb  ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz\n", "ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz") == "2a79bb");
         Check("command quoting", Wsl.Quote("cd ~/r16s-app && \"x\"") == "\"cd ~/r16s-app && \\\"x\\\"\"");
+        Check("remote desktop: animations off (reduced motion), local: unchanged",
+              Edge.Args(App.Url, "p", true).EndsWith(" --force-prefers-reduced-motion") && !Edge.Args(App.Url, "p").Contains("reduced-motion"));
         Check("edge args: app window, own profile", Edge.Args(App.Url, @"C:\p\edge-profile").StartsWith("--app=http://localhost:8000 --user-data-dir=\"C:\\\\p\\\\edge-profile\""), Edge.Args(App.Url, @"C:\p\edge-profile"));
 
         // existing install (no own distro): use the distro that has ~/r16s-app
@@ -95,6 +97,16 @@ static class CoreTests
         Check("config: values kept across calls", Config.Get("distro", cf) == "Ubuntu" && Config.Get("window", cf) == "10,10,800,600,0"
               && Config.Get("nothing", cf) == "" && Config.Get("distro", cf + ".missing") == "");
         try { File.Delete(cf); } catch { }
+
+        // wsl.exe: --exec (no default shell in between), the command base64-encoded so $(...) and quotes survive
+        var cmd = "V=$(python3 -c \"import json;print(1)\"); [ -n \"$V\" ] && echo '@@CHECK x ok a b'";
+        var wa = Wsl.BashArgs("Ubuntu", cmd);
+        var m64 = System.Text.RegularExpressions.Regex.Match(wa, @"printf %s ([A-Za-z0-9+/=]+) \| base64 -d");
+        Check("wsl args: --exec bash -lc, base64 command decodes back",
+              wa.StartsWith("-d Ubuntu --exec bash -lc \"eval \\\"$(printf %s ") && m64.Success
+              && System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(m64.Groups[1].Value)) == cmd, wa);
+        Check("wsl args: root", Wsl.BashArgs("NextGen-Amplicon", "id", true).StartsWith("-d NextGen-Amplicon -u root --exec bash -lc "));
+        Check("backend: default tries 127.0.0.1 first (localhost can mean ::1)", new Backend().Base == "http://127.0.0.1:8000");
 
         // installer: WSL readiness, minutes left
         Check("wsl --status: installed", WslReady.FromStatus(0, "Default Distribution: Ubuntu\nDefault Version: 2\n"));

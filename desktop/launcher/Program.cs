@@ -99,6 +99,22 @@ namespace NgAmp
             tray.Text = App.Name;
             var menu = new ContextMenuStrip();
             menu.Items.Add("เปิดโปรแกรม", null, (s, e) => ShowApp());
+            // which window shows the app: built-in, or Chrome / Edge app window (if one draws badly on this PC)
+            var view = new ToolStripMenuItem("หน้าต่างโปรแกรม");
+            var vOwn = new ToolStripMenuItem("หน้าต่างของโปรแกรม (WebView2)");
+            var vChrome = new ToolStripMenuItem("Google Chrome (แบบแอป)");
+            var vEdge = new ToolStripMenuItem("Microsoft Edge (แบบแอป)");
+            vOwn.Click += (s, e) => { AppView.Switch("own"); openedAt = DateTime.Now; };
+            vChrome.Click += (s, e) => { AppView.Switch("chrome"); openedAt = DateTime.Now; };
+            vEdge.Click += (s, e) => { AppView.Switch("edge"); openedAt = DateTime.Now; };
+            view.DropDownItems.AddRange(new ToolStripItem[] { vOwn, vChrome, vEdge });
+            menu.Opening += (s, e) =>
+            {
+                var v = AppView.View;
+                vOwn.Checked = v == "own"; vChrome.Checked = v == "chrome"; vEdge.Checked = v == "edge";
+                vChrome.Enabled = AppWindow.Available("chrome"); vEdge.Enabled = AppWindow.Available("edge");
+            };
+            menu.Items.Add(view);
             menu.Items.Add("ปิด NextGen-Amplicon", null, (s, e) => Quit());
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += (s, e) => ShowApp();
@@ -131,40 +147,62 @@ namespace NgAmp
             widget.Hide();
         }
 
+        // Every 3 s: ask the backend for the jobs on a worker thread, then update widget / tray on the UI thread.
+        // The app window (WebView2) lives on the UI thread too: an HTTP call made there froze the page for as
+        // long as the backend took to answer — the console stuttered every 3 s while a job kept the CPU busy.
+        int deadTicks;
+
         void Tick()
         {
             if (busy) return;
             busy = true;
-            try
+            var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            ThreadPool.QueueUserWorkItem(_ =>
             {
-                bool windowOpen = AppView.IsOpen();
+                JobsView v = null;
                 bool alive = true;
-                JobsView v;
-                try { v = JobsView.From(be.Get("/jobs", 4000)); }
-                catch { v = new JobsView(); alive = be.Alive(); }
-                last = v;
-
-                foreach (var j in JobsView.Finished(wasRunning, v))
+                try { v = JobsView.From(be.Get("/jobs", 8000)); }
+                catch { alive = be.Alive(5000); }
+                ui.Post(__ =>
                 {
-                    bool ok = j.Status == "completed";
-                    tray.ShowBalloonTip(8000, App.Name, (ok ? "✓ " + j.Name + " เสร็จแล้ว" : "✗ " + j.Name + " หยุด (" + j.Status + ")"),
-                                        ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
-                    if (!windowOpen) { widget.ShowDone(j); ShowWidget(); }
-                }
-                wasRunning = new HashSet<string>(v.Running.Select(r => r.Id));
+                    try { Apply(v, alive); }
+                    finally { busy = false; }
+                }, null);
+            });
+        }
 
-                if (windowOpen) { widget.Hide(); return; }
-                if (v.Active) { widget.ShowJobs(v); ShowWidget(); }
-                else if (!widget.ShowingDone) widget.Hide();
-
-                // the Edge fallback takes a few seconds to show its window after a (re)open: no decision before that
-                if ((DateTime.Now - openedAt).TotalSeconds < 25) return;
-                var act = alive ? Lifecycle.Decide(false, v.Active || widget.ShowingDone, backendOurs)
-                                : LifeAction.Exit;
-                if (act == LifeAction.StopBackendAndExit) { Program.StopBackend(); Exit(); }
-                else if (act == LifeAction.Exit) Exit();
+        void Apply(JobsView v, bool alive)
+        {
+            bool windowOpen = AppView.IsOpen();
+            if (v == null)
+            {
+                // a busy backend can miss one answer: only three misses in a row (about 10 s) count as gone
+                deadTicks = alive ? 0 : deadTicks + 1;
+                if (deadTicks < 3 || windowOpen) return;
+                if ((DateTime.Now - openedAt).TotalSeconds >= 25) Exit();
+                return;
             }
-            finally { busy = false; }
+            deadTicks = 0;
+            last = v;
+
+            foreach (var j in JobsView.Finished(wasRunning, v))
+            {
+                bool ok = j.Status == "completed";
+                tray.ShowBalloonTip(8000, App.Name, (ok ? "✓ " + j.Name + " เสร็จแล้ว" : "✗ " + j.Name + " หยุด (" + j.Status + ")"),
+                                    ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                if (!windowOpen) { widget.ShowDone(j); ShowWidget(); }
+            }
+            wasRunning = new HashSet<string>(v.Running.Select(r => r.Id));
+
+            if (windowOpen) { if (widget.Visible) widget.Hide(); return; }
+            if (v.Active) { widget.ShowJobs(v); ShowWidget(); }
+            else if (!widget.ShowingDone && widget.Visible) widget.Hide();
+
+            // the Edge fallback takes a few seconds to show its window after a (re)open: no decision before that
+            if ((DateTime.Now - openedAt).TotalSeconds < 25) return;
+            var act = Lifecycle.Decide(false, v.Active || widget.ShowingDone, backendOurs);
+            if (act == LifeAction.StopBackendAndExit) { Program.StopBackend(); Exit(); }
+            else if (act == LifeAction.Exit) Exit();
         }
 
         void ShowWidget()

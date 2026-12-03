@@ -25,6 +25,7 @@ namespace NgAmp
             BackColor = Color.White;
             ClientSize = new Size(430, 54);
             Opacity = Faded;
+            DoubleBuffered = true;
             Text = App.Name;
             Cursor = Cursors.Hand;
 
@@ -70,11 +71,13 @@ namespace NgAmp
         {
             if (ShowingDone && !v.Active) return;     // keep the "done" line until clicked
             ShowingDone = false;
-            line.ForeColor = Ui.Ink;
-            line.Text = "⟳ " + v.Text;
-            bar.Failed = false;
-            bar.Value = v.Percent;
-            bar.Visible = v.Running.Count > 0;
+            // only what changed: a repaint every 3 s for nothing made the faded box flicker
+            if (line.ForeColor != Ui.Ink) line.ForeColor = Ui.Ink;
+            var t = "⟳ " + v.Text;
+            if (line.Text != t) line.Text = t;
+            if (bar.Failed) bar.Failed = false;
+            if (bar.Value != v.Percent) bar.Value = v.Percent;
+            if (bar.Visible != (v.Running.Count > 0)) bar.Visible = v.Running.Count > 0;
         }
 
         public void ShowDone(JobInfo j)

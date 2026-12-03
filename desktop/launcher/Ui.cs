@@ -125,24 +125,34 @@ namespace NgAmp
         }
     }
 
-    // the app's own Edge window (its own profile folder, page title "NextGen-Amplicon")
+    // the app in a browser's app window (Edge or Chrome, own profile folder, page title "NextGen-Amplicon"):
+    // the fallback when the built-in window (WebView2) is missing or chosen against from the tray menu
     public static class AppWindow
     {
+        public static string Browser = "edge";            // "edge" or "chrome"
+
+        static string ProcName { get { return Browser == "chrome" ? "chrome" : "msedge"; } }
+
         public static List<IntPtr> Find()
         {
             var found = new List<IntPtr>();
             int self = Process.GetCurrentProcess().Id;
-            var edgePids = new HashSet<uint>();
-            foreach (var p in Process.GetProcessesByName("msedge")) { edgePids.Add((uint)p.Id); p.Dispose(); }
-            if (edgePids.Count == 0) return found;
+            var pids = new HashSet<uint>();
+            foreach (var n in new[] { "msedge", "chrome" })
+                foreach (var p in Process.GetProcessesByName(n)) { pids.Add((uint)p.Id); p.Dispose(); }
+            if (pids.Count == 0) return found;
             Native.EnumWindows((h, l) =>
             {
                 if (!Native.IsWindowVisible(h)) return true;
                 uint pid; Native.GetWindowThreadProcessId(h, out pid);
-                if (pid == self || !edgePids.Contains(pid)) return true;
+                if (pid == self || !pids.Contains(pid)) return true;
                 var sb = new StringBuilder(256);
                 Native.GetWindowText(h, sb, 256);
-                if (sb.ToString().StartsWith(App.Name)) found.Add(h);
+                // app windows carry the page title only; a normal browser window adds " - Google Chrome" /
+                // "Microsoft Edge" — those are the user's own and are never focused or closed from here
+                var t = sb.ToString();
+                if (t.StartsWith(App.Name) && !t.Contains("Google Chrome") && !t.Contains("Microsoft") && !t.Contains("Edge"))
+                    found.Add(h);
                 return true;
             }, IntPtr.Zero);
             return found;
@@ -159,13 +169,22 @@ namespace NgAmp
             return true;
         }
 
+        public static bool Available(string browser)
+        {
+            return (browser == "chrome" ? Chrome.Find() : Edge.Find()) != null;
+        }
+
         public static bool Open()
         {
             if (Focus()) return true;
-            var edge = Edge.Find();
-            if (edge == null) return false;
-            Directory.CreateDirectory(App.EdgeProfile);
-            Process.Start(new ProcessStartInfo(edge, Edge.Args(App.Url, App.EdgeProfile)) { UseShellExecute = false });
+            var exe = Browser == "chrome" ? Chrome.Find() : Edge.Find();
+            if (exe == null && Browser == "chrome") { Browser = "edge"; exe = Edge.Find(); }
+            if (exe == null) return false;
+            // Chrome: the user's own Chrome and profile (the app window opens in the Chrome that already runs, the
+            // one that draws this page smoothly); Edge: a profile of the program's own
+            var prof = Browser == "chrome" ? null : App.EdgeProfile;
+            if (prof != null) Directory.CreateDirectory(prof);
+            Process.Start(new ProcessStartInfo(exe, Edge.Args(App.Url, prof)) { UseShellExecute = false });
             return true;
         }
     }
