@@ -306,6 +306,10 @@ def main():
     import test_popgen_fast                  # population genomics (SNP): statistics, pipeline, wiring (v2.48.0)
     test_popgen_fast.main()
     FAILS.extend(test_popgen_fast.FAILS)
+
+    import test_upgrade_fast                 # upgrade.sh: bring an older install up to the current release
+    test_upgrade_fast.main()
+    FAILS.extend(test_upgrade_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")
