@@ -10028,42 +10028,97 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   }
 
   /* Orbit, job page: the run's steps as hexagons on a line — done, running (glowing), still to come */
+  /* Pipelines that do not number their steps ("Step 3/8 — …"), such as ONT-WGS, write one label per
+     sample and tool ("[BV] Species identification (sourmash / GTDB)"). For the step line those are
+     folded into the pipeline's stages; the stage of the latest label is the running one, those
+     before it are done. With several samples the line follows the sample being worked on. */
+  var STAGES = {
+    "ONT-WGS": [
+      ["Input",            /Grouping|Merging chunk|supplied assembly|Read QC|Filtering reads/i],
+      ["Assembly",         /Flye|Medaka|Sub-sampling|Assembly QC/i],
+      ["Species ID",       /sourmash|Verifying ANI|skani/i],
+      ["Type strains",  /16S|Type strains|type-strain|ANI screen|ANIb|Genome tree|Mapping reads/i],
+      ["MLST · AMR",     /^MLST$|AMR genes|Virulence|Plasmid/i],
+      ["QC · Bakta",     /CheckM2|Completeness|Bakta|annotation|Read-based/i],
+      ["Trees · CARD",   /CARD|MLST tree|Core-gene|CGView|typing trees/i],
+      ["Report",           /Writing tables|Building report|Rebuilding|^Complete$|^Done$/i]
+    ]
+  };
+  function stageRows(M){
+    var st = STAGES[String((M.params && M.params.marker) || "").toUpperCase()];
+    if(!st || !M.rows.length) return [];
+    var tagOf = function(t){ var m = /^\[([^\]]+)\]\s*/.exec(t || ""); return m ? m[1] : ""; };
+    var bare = function(t){ return String(t || "").replace(/^\[[^\]]+\]\s*/, ""); };
+    var stageOf = function(t){ var b = bare(t); for(var i = 0; i < st.length; i++) if(st[i][1].test(b)) return i; return -1; };
+    var last = null;
+    for(var i = M.rows.length - 1; i >= 0 && !last; i--) if(stageOf(M.rows[i].text) >= 0) last = M.rows[i];
+    if(!last) return [];
+    var cur = stageOf(last.text), tag = tagOf(last.text);
+    var secs = st.map(function(){ return 0; }), seen = st.map(function(){ return false; });
+    M.rows.forEach(function(r){
+      var k = stageOf(r.text), t = tagOf(r.text);
+      if(k < 0 || (t && tag && t !== tag)) return;
+      seen[k] = true;
+      if(r.secs) secs[k] += r.secs;
+    });
+    var finished = !M.live && last.status !== "error" && last.status !== "running";
+    return st.map(function(s, i){
+      var status = finished ? "completed"
+                 : i < cur ? "completed"
+                 : i === cur ? (last.status === "error" ? "error" : M.live ? "running" : "completed")
+                 : "pending";
+      return {n:i + 1, text:s[0], status:status, secs:(status === "completed" && seen[i]) ? secs[i] : null,
+              tag:(i === cur && tag) ? tag : ""};
+    });
+  }
   function pipeRing(M){
-    if(skinName() !== "orbit") return "";
+    var sk = skinName();
+    if(sk !== "orbit" && sk !== "nebula") return "";
+    /* colours: Orbit = orange on black; Nebula = violet → magenta on a light sky */
+    var C = sk === "nebula" ? {
+        track:"rgba(124,58,237,.18)", line:"#a855f7", fill:"url(#ppGrad)", hole:"#ffffff", pend:"rgba(124,58,237,.35)",
+        err:"#d9304f", ink:"#ffffff", pulse:"#a855f7", dot:"#e879f9", runTxt:"#c026d3", mute:"#9389b3",
+        lbl:"#4c1d95", lblRun:"#2e1065"}
+      : {track:"rgba(255,236,226,.13)", line:"#ff5a26", fill:"#ff5a26", hole:"#0c0807", pend:"rgba(255,236,226,.3)",
+        err:"#ff6b5e", ink:"#1a0a05", pulse:"#ff5a26", dot:"#ffb38f", runTxt:"#ff8a5c", mute:"#7f716a",
+        lbl:"#d9cfca", lblRun:"#fff"};
     var rows = M.rows.filter(function(r){ return r.n; });
+    if(rows.length < 2) rows = stageRows(M);
     if(rows.length < 2) return "";
     var W = 660, n = rows.length, x0 = 60, dx = (W - 120) / (n - 1), y = 58, still = calm();
     var maxc = Math.max(8, Math.floor(dx / 6.4));
     var last = -1;
     rows.forEach(function(r, i){ if(r.status !== "pending") last = i; });
-    var s = ['<svg class="ppring" viewBox="0 0 ' + W + ' 104" role="img" aria-label="Pipeline steps">'];
-    s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * (n - 1)) + '" y2="' + y + '" stroke="rgba(255,236,226,.13)"/>');
-    if(last > 0) s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * last) + '" y2="' + y + '" stroke="#ff5a26" stroke-width="1.6"/>');
+    var s = ['<svg class="ppring" viewBox="0 0 ' + W + ' 104" role="img" aria-label="Pipeline steps">'
+      + '<defs><linearGradient id="ppGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/>'
+      + '<stop offset="1" stop-color="#d946ef"/></linearGradient></defs>'];
+    s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * (n - 1)) + '" y2="' + y + '" stroke="' + C.track + '"/>');
+    if(last > 0) s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * last) + '" y2="' + y + '" stroke="' + C.line + '" stroke-width="1.6"/>');
     rows.forEach(function(r, i){
       var x = x0 + dx * i, run = r.status === "running", err = r.status === "error", pend = r.status === "pending", done = !run && !err && !pend;
       if(run){
-        s.push('<circle cx="' + x + '" cy="' + y + '" r="30" fill="#ff5a26" fill-opacity=".16">'
+        s.push('<circle cx="' + x + '" cy="' + y + '" r="30" fill="' + C.pulse + '" fill-opacity=".16">'
           + (still ? "" : '<animate attributeName="r" values="22;34;22" dur="2.4s" repeatCount="indefinite"/>'
                        + '<animate attributeName="fill-opacity" values=".26;.05;.26" dur="2.4s" repeatCount="indefinite"/>') + '</circle>');
         if(!still && i > 0)
           for(var d = 0; d < 3; d++)
-            s.push('<circle r="2.4" fill="#ffb38f" opacity="0"><set attributeName="opacity" to="1" begin="' + (d * 0.6) + 's"/>'
+            s.push('<circle r="2.4" fill="' + C.dot + '" opacity="0"><set attributeName="opacity" to="1" begin="' + (d * 0.6) + 's"/>'
               + '<animateMotion dur="1.8s" begin="' + (d * 0.6) + 's" repeatCount="indefinite" path="M' + (x - dx) + ',' + y + ' L' + x + ',' + y + '"/></circle>');
       }
       var h = [0, -13, 11.5, -6.5, 11.5, 6.5, 0, 13, -11.5, 6.5, -11.5, -6.5], pts = "";
       for(var q = 0; q < h.length; q += 2) pts += (x + h[q]).toFixed(1) + "," + (y + h[q + 1]).toFixed(1) + " ";
-      s.push('<polygon points="' + pts + '" fill="' + (done ? "#ff5a26" : err ? "#ff6b5e" : "#0c0807") + '" stroke="'
-        + (pend ? "rgba(255,236,226,.3)" : err ? "#ff6b5e" : "#ff5a26") + '" stroke-width="' + (run ? 2 : 1) + '"/>');
-      if(done) s.push('<path d="M' + (x - 5) + ' ' + y + ' l3.5 3.5 l6.5 -7" stroke="#1a0a05" stroke-width="2" fill="none"/>');
-      if(err) s.push('<text x="' + x + '" y="' + (y + 4.5) + '" text-anchor="middle" fill="#1a0a05" font-size="13" font-weight="700">!</text>');
-      if(pend || run) s.push('<text x="' + x + '" y="' + (y + 4) + '" text-anchor="middle" fill="' + (run ? "#ff8a5c" : "#7f716a")
+      s.push('<polygon points="' + pts + '" fill="' + (done ? C.fill : err ? C.err : C.hole) + '" stroke="'
+        + (pend ? C.pend : err ? C.err : C.line) + '" stroke-width="' + (run ? 2 : 1) + '"/>');
+      if(done) s.push('<path d="M' + (x - 5) + ' ' + y + ' l3.5 3.5 l6.5 -7" stroke="' + C.ink + '" stroke-width="2" fill="none"/>');
+      if(err) s.push('<text x="' + x + '" y="' + (y + 4.5) + '" text-anchor="middle" fill="' + C.ink + '" font-size="13" font-weight="700">!</text>');
+      if(pend || run) s.push('<text x="' + x + '" y="' + (y + 4) + '" text-anchor="middle" fill="' + (run ? C.runTxt : C.mute)
         + '" font-size="10.5" font-family="Consolas,monospace">' + r.n + '</text>');
-      var top = run ? "RUNNING" : err ? "STOPPED" : done && r.secs !== null && r.secs !== undefined ? dur(r.secs) : "";
-      if(top) s.push('<text x="' + x + '" y="' + (y - 26) + '" text-anchor="middle" fill="' + (run ? "#ff8a5c" : err ? "#ff6b5e" : "#7f716a")
+      var top = run ? (r.tag ? "RUNNING · " + r.tag : "RUNNING") : err ? "STOPPED" : done && r.secs !== null && r.secs !== undefined ? dur(r.secs) : "";
+      if(top) s.push('<text x="' + x + '" y="' + (y - 26) + '" text-anchor="middle" fill="' + (run ? C.runTxt : err ? C.err : C.mute)
         + '" font-size="10" font-family="Consolas,monospace">' + esc(top) + '</text>');
       var name = r.text || ("Step " + r.n), short = name.length > maxc ? name.slice(0, maxc - 1) + "…" : name;
-      s.push('<text x="' + x + '" y="' + (y + 34) + '" text-anchor="middle" fill="' + (run ? "#fff" : pend ? "#7f716a" : "#d9cfca")
-        + '" font-size="10.5"><title>' + esc(name) + '</title>' + esc(short) + '</text>');
+      s.push('<text x="' + x + '" y="' + (y + 34) + '" text-anchor="middle" fill="' + (run ? C.lblRun : pend ? C.mute : C.lbl)
+        + '" font-size="10.5"' + (run ? ' font-weight="600"' : "") + '><title>' + esc(name) + '</title>' + esc(short) + '</text>');
     });
     s.push('</svg>');
     return s.join("");
