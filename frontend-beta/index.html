@@ -156,7 +156,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .stat.wait{background:var(--warn)}
 .stat.idle{background:var(--fg-3);opacity:.6}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-@media (prefers-reduced-motion:reduce){.stat.run{animation:none}}
+@media (prefers-reduced-motion:reduce){html:not(.desktop) .stat.run{animation:none}}
 .bar{height:3px;background:var(--surface-2);border-radius:2px;overflow:hidden;margin-top:7px;max-width:340px}
 .bar i{display:block;height:100%;background:var(--accent);transition:width .4s}
 .act{font-size:11.5px;color:var(--fg-2);white-space:nowrap;text-align:right}
@@ -575,7 +575,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 @keyframes ppSpin{to{transform:rotate(360deg)}}
 @keyframes ppStripes{from{background-position:0 0}to{background-position:24px 0}}
 @keyframes ppSlide{0%{transform:translateX(-110%)}100%{transform:translateX(320%)}}
-@media (prefers-reduced-motion:reduce){.pp-spin,.pp-bar i,.pp-bar.ind i{animation:none}.pp-bar.ind i{left:34%}}
+@media (prefers-reduced-motion:reduce){html:not(.desktop) .pp-spin,html:not(.desktop) .pp-bar i,html:not(.desktop) .pp-bar.ind i{animation:none}html:not(.desktop) .pp-bar.ind i{left:34%}}
 /* Settings beside the log, half the width each */
 .two2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
 .two2.one{grid-template-columns:minmax(0,1fr)}
@@ -836,7 +836,6 @@ html.desktop:not(.calm) .btn,html.desktop:not(.calm) .navbtn,html.desktop:not(.c
 html.desktop:not(.calm) .newjob{transition:transform .12s,background-color .2s,border-color .2s,color .2s}
 html.desktop:not(.calm) .btn:active,html.desktop:not(.calm) .navbtn:active,
 html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{transform:scale(.97)}
-@media (prefers-reduced-motion:reduce){#ngLoad{display:none!important}}
 /* ══ skin: Nebula — light purple space (desktop program) ═══════════════════════════════════════
    Light on purpose: a lilac sky with violet / pink / blue clouds and fine stars, white frosted-glass
    panels, violet → magenta for what is active. Its motion: a lit pill glides to the chosen menu item,
@@ -988,7 +987,6 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   try{
     if(!/[?&]app=desktop(?:&|$)/.test(location.search)) return;
     if(localStorage.getItem("nga-motion") === "reduce") return;
-    if(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     var sk = localStorage.getItem("nga-skin");
     if(sk && sk !== "original") document.documentElement.setAttribute("data-skin", sk);
     document.documentElement.classList.add("ngboot");
@@ -9862,7 +9860,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   function skinName(){ return document.documentElement.getAttribute("data-skin") || "original"; }
   function calm(){
     return document.documentElement.classList.contains("calm")
-      || !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+      /* in the desktop program only its own Less motion switch counts: Remote Desktop and
+         Windows' "best performance" turn the system's animation effects off, which would
+         otherwise silence every animation here without the user having asked */
+      || (!DESKTOP && !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches));
   }
   function applySkin(name, rerender){
     var r = document.documentElement, tb = document.getElementById("theme");
@@ -10023,7 +10024,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '</div>'
       + '<label class="calmrow"><input type="checkbox" id="calmBox"'
       + (document.documentElement.classList.contains("calm") ? " checked" : "") + '>'
-      + 'Less motion — no moving dots or glow (smoother over Remote Desktop)</label></div>';
+      + 'Less motion — no animations, moving dots or glow (smoother over Remote Desktop; the Windows animation setting is not used here)</label></div>';
   }
 
   /* Orbit, job page: the run's steps as hexagons on a line — done, running (glowing), still to come */
