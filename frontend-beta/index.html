@@ -787,7 +787,85 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   radial-gradient(120px 70px at 62% 120%,rgba(255,90,38,.55),transparent),
   radial-gradient(rgba(255,236,226,.12) 1px,transparent 1px) 0 0/10px 10px,#0c0807}
 .calmrow{display:flex;gap:8px;align-items:center;padding:0 14px 12px;font-size:12.5px;color:var(--fg-2)}
+/* ══ desktop motion (the .exe only: html.desktop, off with Less motion = html.calm) ═══════════════
+   A loader that opens onto the app through a growing circle, then every page change brings its
+   panels, cards and rows in one after another, numbers count up and bars grow. Only transform /
+   opacity, only in the first moments after a page change — nothing keeps running afterwards. */
+#ngLoad{display:none}
+@property --ngr{syntax:'<length>';inherits:false;initial-value:0px}
+html.ngboot #ngLoad{display:flex;position:fixed;inset:0;z-index:2147483000;flex-direction:column;
+  align-items:center;justify-content:center;gap:16px;color:var(--ngl-fg,#d7ece6);
+  background:var(--ngl-bg,radial-gradient(70vmax 50vmax at 50% 52%,#1d4a46 0%,#0f2a2a 52%,#071414 100%));
+  -webkit-mask:radial-gradient(circle at 34px 34px,transparent calc(var(--ngr) - 1px),#000 var(--ngr));
+          mask:radial-gradient(circle at 34px 34px,transparent calc(var(--ngr) - 1px),#000 var(--ngr))}
+:root[data-skin="orbit"] #ngLoad{--ngl-bg:radial-gradient(70vmax 50vmax at 50% 52%,#3a1a10 0%,#160c09 55%,#070403 100%);
+  --ngl-fg:#ffd9c2}
+:root[data-skin="indigo"] #ngLoad{--ngl-bg:radial-gradient(70vmax 50vmax at 50% 52%,#3730a3 0%,#1e1b4b 55%,#0d0b26 100%);
+  --ngl-fg:#e0e7ff}
+#ngLoad svg{width:56px;height:56px;animation:ngSpin 2.6s linear infinite;filter:drop-shadow(0 0 10px currentColor)}
+#ngLoad .nm{font:600 11px var(--mono,monospace);letter-spacing:.32em;text-transform:uppercase;opacity:.8;
+  animation:ngPulse 1.6s ease-in-out infinite}
+#ngLoad .bar2{width:120px;height:2px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden}
+#ngLoad .bar2 i{display:block;height:100%;width:40%;background:currentColor;animation:ngSlide 1.1s ease-in-out infinite}
+html.ngboot #ngLoad.out{animation:ngHole 1.05s cubic-bezier(.76,0,.18,1) forwards}
+html.ngboot #ngLoad.out svg,html.ngboot #ngLoad.out .nm,html.ngboot #ngLoad.out .bar2{transition:opacity .3s;opacity:0}
+@keyframes ngHole{to{--ngr:170vmax}}
+@keyframes ngSpin{to{transform:rotate(360deg)}}
+@keyframes ngPulse{50%{opacity:.35}}
+@keyframes ngSlide{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+/* page entrance */
+html.desktop:not(.calm) .ng-in{animation:ngUp .52s cubic-bezier(.2,.8,.2,1) both}
+html.desktop:not(.calm) .ng-row{animation:ngRow .42s cubic-bezier(.2,.8,.2,1) both}
+html.desktop:not(.calm) .ng-grow{transform-origin:left center;animation:ngGrow .9s cubic-bezier(.2,.8,.2,1) both}
+html.desktop:not(.calm) .ng-nav{animation:ngNav .5s cubic-bezier(.2,.8,.2,1) both}
+@keyframes ngUp{from{opacity:0;transform:translateY(16px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes ngRow{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes ngGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes ngNav{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
+/* waiting text shimmers instead of standing still */
+html.desktop:not(.calm) .skel{background:linear-gradient(100deg,transparent 30%,rgba(127,127,127,.13) 50%,transparent 70%)
+  0 0/220% 100% no-repeat;animation:ngShim 1.3s linear infinite}
+@keyframes ngShim{from{background-position:120% 0}to{background-position:-120% 0}}
+/* small touches: rows and cards lift under the mouse, buttons give when pressed */
+html.desktop:not(.calm) .job,html.desktop:not(.calm) .skincard,html.desktop:not(.calm) .kpi{
+  transition:transform .22s cubic-bezier(.2,.8,.2,1),box-shadow .22s}
+html.desktop:not(.calm) .job:hover,html.desktop:not(.calm) .skincard:hover{transform:translateY(-2px);
+  box-shadow:0 8px 22px -12px rgba(0,0,0,.35)}
+html.desktop:not(.calm) .kpi:hover{transform:translateY(-2px)}
+html.desktop:not(.calm) .btn,html.desktop:not(.calm) .navbtn,html.desktop:not(.calm) .pipe,
+html.desktop:not(.calm) .newjob{transition:transform .12s,background-color .2s,border-color .2s,color .2s}
+html.desktop:not(.calm) .btn:active,html.desktop:not(.calm) .navbtn:active,
+html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{transform:scale(.97)}
+@media (prefers-reduced-motion:reduce){#ngLoad{display:none!important}}
 </style>
+
+<!-- desktop program: the loader is up from the first paint (html.ngboot), before the app script runs -->
+<script>
+(function(){
+  try{
+    if(!/[?&]app=desktop(?:&|$)/.test(location.search)) return;
+    if(localStorage.getItem("nga-motion") === "reduce") return;
+    if(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    var sk = localStorage.getItem("nga-skin");
+    if(sk && sk !== "original") document.documentElement.setAttribute("data-skin", sk);
+    document.documentElement.classList.add("ngboot");
+  }catch(e){}
+})();
+</script>
+<div id="ngLoad" aria-hidden="true">
+  <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round">
+    <g stroke-width="2.2">
+      <path d="M32 4v14M32 46v14M4 32h14M46 32h14"/>
+      <path d="M12.2 12.2l9.9 9.9M41.9 41.9l9.9 9.9M51.8 12.2l-9.9 9.9M22.1 41.9l-9.9 9.9" opacity=".75"/>
+    </g>
+    <g stroke-width="1.4" opacity=".55">
+      <path d="M32 9.5l0 0M21.2 6.1l3.8 9.3M42.8 6.1l-3.8 9.3M6.1 21.2l9.3 3.8M57.9 21.2l-9.3 3.8M6.1 42.8l9.3-3.8M57.9 42.8l-9.3-3.8M21.2 57.9l3.8-9.3M42.8 57.9l-3.8-9.3"/>
+    </g>
+    <circle cx="32" cy="32" r="5.5" fill="currentColor" stroke="none"/>
+  </svg>
+  <div class="nm">NextGen-Amplicon</div>
+  <div class="bar2"><i></i></div>
+</div>
 
 <div class="shell">
   <header class="hdr">
@@ -1115,6 +1193,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   function go(view){
     stopTimer();
     STATE.view = view;
+    ngNav();
     work.scrollTop = 0;
     Array.prototype.forEach.call(pipes.querySelectorAll(".pipe"), function(b){
       if(view.name === "pipeline" && b.dataset.key === view.key) b.setAttribute("aria-current","true");
@@ -9651,6 +9730,105 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     homeKey = "";
     if(rerender && STATE.view) go(STATE.view);
   }
+  /* ── desktop motion (see the CSS block "desktop motion") ──────────────────────────────────────
+     A page change watches #work for ~1.4 s: what the page draws in that time (panels, KPI cards,
+     job rows, bars) comes in staggered; numbers in KPI cards count up. A repaint inside that time
+     (the job list refreshes) does not animate the same row twice; after it nothing animates, so a
+     page that repaints every few seconds stays still. */
+  var NG = {obs:null, until:0, seen:null, n:0, ready:false};
+  function ngOn(){ return DESKTOP && !calm(); }
+  var NG_SEL = ".panel,.kpi,.skincard,.stepgrp,.runhead,.note,.tophead,.ttl,.sub,.crumb,.dhdr";
+  function ngKey(el){
+    return el.tagName + "|" + el.className + "|" + (el.getAttribute("data-id") || "") + "|"
+      + (el.textContent || "").slice(0, 60);
+  }
+  function ngCount(el){
+    if(el.__ngc) return;
+    var t = el.textContent, m = /^(\s*)([\d,]+)(\.\d+)?(\s*(?:%|x|bp|kb|Mb|GB|MB)?\s*)$/.exec(t);
+    if(!m) return;
+    el.__ngc = 1;
+    var whole = Number(m[2].replace(/,/g, "")), dec = m[3] ? m[3].length - 1 : 0;
+    var target = whole + (m[3] ? Number(m[3]) : 0), comma = m[2].indexOf(",") !== -1 || whole >= 10000;
+    if(!(target > 0)) return;
+    var t0 = performance.now(), dur = Math.min(1100, 500 + 60 * String(whole).length);
+    (function step(now){
+      var k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3), v = target * e;
+      var s = dec ? v.toFixed(dec) : String(Math.round(v));
+      if(comma){ var pr = s.split("."); pr[0] = pr[0].replace(/\B(?=(\d{3})+(?!\d))/g, ","); s = pr.join("."); }
+      if(el.isConnected && el.__ngc === 1) el.textContent = m[1] + s + m[4];
+      if(k < 1 && el.isConnected) requestAnimationFrame(step); else if(el.isConnected) el.textContent = t;
+    })(t0);
+  }
+  function ngTag(el, cls, delay){
+    el.classList.add(cls);
+    el.style.animationDelay = delay + "ms";
+    el.addEventListener("animationend", function done(ev){
+      if(ev.target !== el) return;               /* a child's animation bubbling up */
+      el.classList.remove(cls); el.style.animationDelay = "";
+      el.removeEventListener("animationend", done);
+    });
+  }
+  function ngScan(root){
+    if(!ngOn() || performance.now() > NG.until) return;
+    var list = [];
+    if(root.matches && root.matches(NG_SEL)) list.push(root);
+    Array.prototype.push.apply(list, root.querySelectorAll ? root.querySelectorAll(NG_SEL) : []);
+    list.forEach(function(el){
+      var k = ngKey(el);
+      if(NG.seen[k]) return;
+      NG.seen[k] = 1;
+      /* a panel inside a panel moves with its parent */
+      var up = el.parentElement && el.parentElement.closest(".ng-in");
+      if(up) return;
+      ngTag(el, "ng-in", Math.min(520, 55 * NG.n++));
+    });
+    var rows = root.querySelectorAll ? root.querySelectorAll(".job,tbody tr") : [];
+    var r = 0;
+    Array.prototype.forEach.call(rows, function(el){
+      var k = ngKey(el);
+      if(NG.seen[k] || r > 18) return;
+      NG.seen[k] = 1;
+      ngTag(el, "ng-row", 120 + 35 * r++);
+    });
+    var bars = root.querySelectorAll ? root.querySelectorAll(".bar i,.pp-bar:not(.ind) i") : [];
+    Array.prototype.forEach.call(bars, function(el){
+      if(el.__ngg) return; el.__ngg = 1; ngTag(el, "ng-grow", 200);
+    });
+    var nums = root.querySelectorAll ? root.querySelectorAll(".kpi b,.kpi .v,[data-count]") : [];
+    Array.prototype.forEach.call(nums, ngCount);
+  }
+  function ngNav(){
+    if(!ngOn()) return;
+    if(!NG.obs){
+      NG.obs = new MutationObserver(function(muts){
+        if(performance.now() > NG.until) return;
+        muts.forEach(function(m){
+          Array.prototype.forEach.call(m.addedNodes, function(n){ if(n.nodeType === 1) ngScan(n); });
+        });
+      });
+      NG.obs.observe(work, {childList:true, subtree:true});
+    }
+    NG.seen = {}; NG.n = 0;
+    NG.until = performance.now() + (NG.ready ? 1400 : 4500);   /* the first page waits for the loader */
+  }
+  function ngNavIn(){
+    if(!ngOn()) return;
+    var items = document.querySelectorAll(".nav .homebtn:not([hidden]),.nav .newjob,.nav .pipe,.nav .grp,.nav .navbtn,.nav .lic");
+    Array.prototype.forEach.call(items, function(el, i){ ngTag(el, "ng-nav", 80 + 28 * Math.min(i, 20)); });
+  }
+  /* loader: off when the licence and the first page are in, at least ~1 s, at most ~4 s */
+  function ngReveal(){
+    var L = document.getElementById("ngLoad"), r = document.documentElement;
+    if(!L || !r.classList.contains("ngboot")){ NG.ready = true; return; }
+    if(!ngOn()){ r.classList.remove("ngboot"); L.remove(); NG.ready = true; return; }
+    L.classList.add("out");
+    NG.ready = true;
+    NG.seen = {}; NG.n = 0; NG.until = performance.now() + 1400;
+    ngScan(work); ngNavIn();
+    var fin = function(){ r.classList.remove("ngboot"); if(L.parentNode) L.remove(); };
+    L.addEventListener("animationend", fin);
+    setTimeout(fin, 1600);
+  }
   function curZoom(){ var z = 1; try{ z = Number(localStorage.getItem("nga-zoom")) || 1; }catch(e){} return z; }
   function applyZoom(z){
     document.documentElement.style.zoom = (z && z !== 1) ? String(z) : "";
@@ -9972,6 +10150,17 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   });
 
   go(location.hash === "#settings" ? {name:"settings"} : DESKTOP ? {name:"home"} : {name:"history"});
+  if(document.documentElement.classList.contains("ngboot")){
+    var ngT0 = performance.now(), ngDone = false;
+    var ngGo = function(){
+      if(ngDone) return; ngDone = true;
+      setTimeout(ngReveal, Math.max(0, 1100 - (performance.now() - ngT0)));
+    };
+    api("/license/status").then(ngGo, ngGo);
+    setTimeout(ngGo, 4000);
+  } else {
+    NG.ready = true;
+  }
 })();
 </script>
 </html>
