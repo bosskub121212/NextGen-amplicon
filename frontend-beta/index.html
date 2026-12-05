@@ -802,7 +802,7 @@ html.ngboot #ngLoad{display:flex;position:fixed;inset:0;z-index:2147483000;flex-
   --ngl-fg:#ffd9c2}
 :root[data-skin="indigo"] #ngLoad{--ngl-bg:radial-gradient(70vmax 50vmax at 50% 52%,#3730a3 0%,#1e1b4b 55%,#0d0b26 100%);
   --ngl-fg:#e0e7ff}
-#ngLoad svg{width:56px;height:56px;animation:ngSpin 2.6s linear infinite;filter:drop-shadow(0 0 10px currentColor)}
+#ngLoad svg.burst{width:56px;height:56px;animation:ngSpin 2.6s linear infinite;filter:drop-shadow(0 0 10px currentColor)}
 #ngLoad .nm{font:600 11px var(--mono,monospace);letter-spacing:.32em;text-transform:uppercase;opacity:.8;
   animation:ngPulse 1.6s ease-in-out infinite}
 #ngLoad .bar2{width:120px;height:2px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden}
@@ -837,7 +837,150 @@ html.desktop:not(.calm) .newjob{transition:transform .12s,background-color .2s,b
 html.desktop:not(.calm) .btn:active,html.desktop:not(.calm) .navbtn:active,
 html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{transform:scale(.97)}
 @media (prefers-reduced-motion:reduce){#ngLoad{display:none!important}}
+/* ══ skin: Nebula — light purple space (desktop program) ═══════════════════════════════════════
+   Light on purpose: a lilac sky with violet / pink / blue clouds and fine stars, white frosted-glass
+   panels, violet → magenta for what is active. Its motion: a lit pill glides to the chosen menu item,
+   a page unfolds from its top edge, panels come into focus (blur → sharp), the sky drifts slowly. */
+:root[data-skin="nebula"]{
+  --bg:#f1edff; --surface:#fcfbff; --surface-2:#efe9ff; --surface-3:#f7f4ff;
+  --line:#e4dcff; --line-strong:#cbb9ff;
+  --fg:#231a3d; --fg-2:#5a4f7a; --fg-3:#9389b3;
+  --accent:#7c3aed; --accent-ink:#ffffff; --accent-soft:#efe6ff; --accent-line:#c4b5fd;
+  --ok:#0f9f6e; --ok-soft:#e7f8f0; --warn:#c77700; --warn-soft:#fff6e5; --err:#d9304f; --err-soft:#ffecef;
+  --lock:#a59cc4; --acc2:#db2777;
+  --nb-grad:linear-gradient(135deg,#8b5cf6 0%,#a855f7 45%,#d946ef 100%);
+  --nb-glass:rgba(255,255,255,.62); --nb-edge:rgba(255,255,255,.78);
+  --nb-shadow:0 14px 34px -20px rgba(76,29,149,.42),0 2px 6px -3px rgba(76,29,149,.12);
+  --sans:"Segoe UI",Inter,"IBM Plex Sans",system-ui,sans-serif;
+  --r:12px; color-scheme:light;
+}
+:root[data-skin="nebula"] body{background:
+  radial-gradient(900px 560px at 88% -8%,rgba(236,72,153,.20),transparent 62%),
+  radial-gradient(1100px 760px at -8% 108%,rgba(56,189,248,.18),transparent 60%),
+  radial-gradient(1300px 820px at 52% 42%,rgba(167,139,250,.26),transparent 66%),
+  linear-gradient(160deg,#f6f2ff 0%,#ece5ff 46%,#e1d8ff 100%);
+  background-attachment:fixed}
+/* the stars: two fine layers, drifting very slowly; some twinkle */
+:root[data-skin="nebula"] body::before,:root[data-skin="nebula"] body::after{content:"";position:fixed;inset:-10%;
+  pointer-events:none;z-index:0}
+:root[data-skin="nebula"] body::before{
+  background:
+    radial-gradient(1.4px 1.4px at 12% 18%,#7c3aed 60%,transparent 70%),
+    radial-gradient(1.2px 1.2px at 32% 72%,#a855f7 60%,transparent 70%),
+    radial-gradient(1.6px 1.6px at 58% 28%,#6366f1 60%,transparent 70%),
+    radial-gradient(1.1px 1.1px at 78% 62%,#db2777 60%,transparent 70%),
+    radial-gradient(1.3px 1.3px at 90% 14%,#7c3aed 60%,transparent 70%),
+    radial-gradient(1px 1px at 46% 90%,#6366f1 60%,transparent 70%);
+  background-size:340px 300px;opacity:.34;animation:nbDrift 140s linear infinite}
+:root[data-skin="nebula"] body::after{
+  background:
+    radial-gradient(2.4px 2.4px at 22% 34%,#fff 55%,transparent 70%),
+    radial-gradient(2px 2px at 64% 12%,#fff 55%,transparent 70%),
+    radial-gradient(2.6px 2.6px at 84% 78%,#fff 55%,transparent 70%),
+    radial-gradient(1.8px 1.8px at 40% 58%,#f5d0fe 55%,transparent 70%);
+  background-size:520px 460px;opacity:.9;filter:drop-shadow(0 0 3px rgba(168,85,247,.8));
+  animation:nbTwinkle 5.5s ease-in-out infinite,nbDrift 200s linear infinite reverse}
+@keyframes nbDrift{to{transform:translate3d(-120px,-60px,0)}}
+@keyframes nbTwinkle{50%{opacity:.35}}
+:root[data-skin="nebula"] .shell{position:relative;z-index:1}
+/* frosted glass */
+:root[data-skin="nebula"] .hdr{background:rgba(255,255,255,.55);border-bottom:1px solid var(--nb-edge);
+  -webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}
+:root[data-skin="nebula"] .nav{background:rgba(255,255,255,.42);border-right:1px solid var(--nb-edge);position:relative;
+  -webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3)}
+:root[data-skin="nebula"] .panel,:root[data-skin="nebula"] .stepgrp{background:var(--nb-glass);
+  border:1px solid var(--nb-edge);border-radius:16px;box-shadow:var(--nb-shadow);
+  -webkit-backdrop-filter:blur(14px) saturate(1.3);backdrop-filter:blur(14px) saturate(1.3)}
+:root[data-skin="nebula"] .sechdr{border-bottom-color:rgba(124,58,237,.12)}
+:root[data-skin="nebula"] .sechdr h3{color:#3b0764}
+:root[data-skin="nebula"] .ttl{font-size:22px;font-weight:650;letter-spacing:-.02em;
+  background:linear-gradient(90deg,#3b0764,#7c3aed 60%,#c026d3);-webkit-background-clip:text;background-clip:text;color:transparent}
+:root[data-skin="nebula"] .crumb{color:#8b7fb5;letter-spacing:.04em}
+:root[data-skin="nebula"] .brand svg rect{fill:url(#nbLogo)}
+:root[data-skin="nebula"] .newjob{background:var(--nb-grad);color:#fff;border-radius:12px;
+  box-shadow:0 8px 22px -10px rgba(168,85,247,.8)}
+:root[data-skin="nebula"] .btn.pri{background:var(--nb-grad);border-color:transparent;color:#fff;
+  box-shadow:0 6px 16px -9px rgba(168,85,247,.9)}
+:root[data-skin="nebula"] .btn,:root[data-skin="nebula"] .iconbtn{border-radius:10px}
+:root[data-skin="nebula"] .navbtn{background:rgba(255,255,255,.55);border-color:var(--nb-edge);border-radius:12px}
+:root[data-skin="nebula"] .lic{background:rgba(255,255,255,.45);border-color:var(--nb-edge);border-radius:12px}
+:root[data-skin="nebula"] .pipes{border-left-color:rgba(124,58,237,.18)}
+:root[data-skin="nebula"] .grp{color:#9d8fcf}
+:root[data-skin="nebula"] .pipe{border-radius:10px;position:relative;z-index:1;transition:color .3s}
+:root[data-skin="nebula"] .pipe:hover{background:rgba(124,58,237,.07)}
+:root[data-skin="nebula"] .pipe .dot{background:linear-gradient(135deg,#8b5cf6,#d946ef)}
+/* the lit pill under the chosen item (positioned by nbPill) carries the colour, not the item */
+:root[data-skin="nebula"] .nav [aria-current="true"]{background:transparent;color:#fff;border-color:transparent;font-weight:600}
+/* the label turns white as the pill arrives, dark again at once when it leaves */
+:root[data-skin="nebula"] .nav .pipe,:root[data-skin="nebula"] .nav .navbtn{transition:color .2s,background-color .2s,transform .12s}
+:root[data-skin="nebula"] .nav [aria-current="true"]{transition:color .25s .32s,background-color .2s,transform .12s}
+:root[data-skin="nebula"] .nav [aria-current="true"] .dot{background:#fff}
+:root[data-skin="nebula"] .nav [aria-current="true"] .count{color:#f5e9ff}
+:root[data-skin="nebula"] .navbtn,:root[data-skin="nebula"] .homebtn{position:relative;z-index:1}
+#nbPill{display:none}
+:root[data-skin="nebula"] #nbPill{display:block;position:absolute;left:0;top:0;z-index:0;pointer-events:none;
+  border-radius:11px;background:var(--nb-grad);opacity:0;
+  box-shadow:0 8px 20px -8px rgba(168,85,247,.85),inset 0 1px 0 rgba(255,255,255,.35);
+  transition:transform .55s cubic-bezier(.65,0,.25,1),width .55s cubic-bezier(.65,0,.25,1),
+    height .55s cubic-bezier(.65,0,.25,1),opacity .3s}
+:root[data-skin="nebula"] #nbPill.on{opacity:1}
+/* tinted KPI cards, bars in the gradient */
+:root[data-skin="nebula"] .kpis{background:transparent;border:0;gap:10px;overflow:visible}
+:root[data-skin="nebula"] .kpi{border-radius:14px;border:1px solid var(--nb-edge);box-shadow:var(--nb-shadow);
+  background:linear-gradient(135deg,rgba(139,92,246,.17),rgba(255,255,255,.66) 70%)}
+:root[data-skin="nebula"] .kpi:nth-child(4n+2){background:linear-gradient(135deg,rgba(236,72,153,.16),rgba(255,255,255,.66) 70%)}
+:root[data-skin="nebula"] .kpi:nth-child(4n+3){background:linear-gradient(135deg,rgba(56,189,248,.18),rgba(255,255,255,.66) 70%)}
+:root[data-skin="nebula"] .kpi:nth-child(4n+4){background:linear-gradient(135deg,rgba(245,158,11,.15),rgba(255,255,255,.66) 70%)}
+:root[data-skin="nebula"] .kpi b{color:#3b0764}
+:root[data-skin="nebula"] .bar i,:root[data-skin="nebula"] .pp-bar i{background:var(--nb-grad);
+  box-shadow:0 0 10px rgba(168,85,247,.55)}
+:root[data-skin="nebula"] .job{border-radius:12px}
+:root[data-skin="nebula"] .chip{border-radius:999px}
+/* Home: the pipeline network in a light sky */
+:root[data-skin="nebula"] .home{--hub:#7c3aed;--hub2:#c026d3;--spark:#f0abfc;color:#2e1065;
+  --hubbg:radial-gradient(800px 560px at 42% 52%,rgba(167,139,250,.35),transparent 70%),
+    radial-gradient(500px 360px at 80% 20%,rgba(236,72,153,.16),transparent 70%),transparent}
+:root[data-skin="nebula"] .hn .ring{fill:rgba(255,255,255,.88);stroke-opacity:.7}
+:root[data-skin="nebula"] .hn text{fill:#2e1065}
+:root[data-skin="nebula"] .hn .lb{fill:#4c1d95}
+:root[data-skin="nebula"] .hn .rt{fill:#a21caf}
+:root[data-skin="nebula"] .hs path{stroke-opacity:.55}
+:root[data-skin="nebula"] .homeside{background:rgba(255,255,255,.5);border-left:1px solid var(--nb-edge);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+:root[data-skin="nebula"] .homeside .homehead{border-bottom-color:rgba(124,58,237,.12)}
+:root[data-skin="nebula"] .homeinfo li{border-bottom-color:rgba(124,58,237,.1)}
+:root[data-skin="nebula"] .homeinfo .go{background:var(--nb-grad);border-color:transparent;color:#fff}
+:root[data-skin="nebula"] .homehead h2 em{background:var(--nb-grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.skinpv-nebula{background:
+  radial-gradient(1.5px 1.5px at 20% 30%,#7c3aed 60%,transparent 70%) 0 0/34px 30px,
+  linear-gradient(90deg,rgba(255,255,255,.6) 0 30%,transparent 30%),
+  radial-gradient(90px 60px at 75% 30%,rgba(236,72,153,.35),transparent 70%),
+  radial-gradient(120px 80px at 40% 80%,rgba(139,92,246,.45),transparent 70%),
+  linear-gradient(160deg,#f6f2ff,#e1d8ff)}
+/* Nebula motion: the page unfolds from its top edge, panels come into focus */
+html.desktop:not(.calm)[data-skin="nebula"] .work.nb-fold{animation:nbFold .62s cubic-bezier(.7,0,.2,1) both}
+@keyframes nbFold{from{clip-path:inset(0 0 100% 0 round 22px);opacity:.4}to{clip-path:inset(0 0 0 0 round 0);opacity:1}}
+html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation-duration:.62s}
+@keyframes nbIn{from{opacity:0;transform:translateY(18px) scale(.98);filter:blur(7px)}
+  to{opacity:1;transform:none;filter:none}}
+/* Less motion: no drift, no blur (glass becomes plain white — also lighter on Remote Desktop) */
+:root.calm[data-skin="nebula"] body::before,:root.calm[data-skin="nebula"] body::after{animation:none}
+:root.calm[data-skin="nebula"] .panel,:root.calm[data-skin="nebula"] .hdr,:root.calm[data-skin="nebula"] .nav,
+:root.calm[data-skin="nebula"] .homeside,:root.calm[data-skin="nebula"] .stepgrp{
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+:root.calm[data-skin="nebula"] .panel,:root.calm[data-skin="nebula"] .stepgrp{background:rgba(255,255,255,.92)}
+:root.calm[data-skin="nebula"] #nbPill{transition:none}
+/* the loader in Nebula: a light sky, a ringed planet turning */
+:root[data-skin="nebula"] #ngLoad{--ngl-bg:radial-gradient(70vmax 50vmax at 50% 50%,#ffffff 0%,#efe8ff 38%,#ddd2ff 72%,#cdbdff 100%);
+  --ngl-fg:#6d28d9}
+:root[data-skin="nebula"] #ngLoad .burst{display:none}
+#ngLoad .planet{display:none}
+:root[data-skin="nebula"] #ngLoad .planet{display:block;width:78px;height:78px;animation:none;filter:drop-shadow(0 6px 18px rgba(124,58,237,.45))}
+:root[data-skin="nebula"] #ngLoad .planet .orb{transform-origin:39px 39px;animation:ngSpin 2.4s linear infinite}
+:root[data-skin="nebula"] #ngLoad .bar2{background:rgba(124,58,237,.15)}
+:root[data-skin="nebula"] #ngLoad .bar2 i{background:var(--nb-grad)}
 </style>
+
 
 <!-- desktop program: the loader is up from the first paint (html.ngboot), before the app script runs -->
 <script>
@@ -853,7 +996,13 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 })();
 </script>
 <div id="ngLoad" aria-hidden="true">
-  <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round">
+  <svg class="planet" viewBox="0 0 78 78">
+    <defs><linearGradient id="nbPl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4b5fd"/><stop offset=".55" stop-color="#8b5cf6"/><stop offset="1" stop-color="#d946ef"/></linearGradient></defs>
+    <circle cx="39" cy="39" r="17" fill="url(#nbPl)"/>
+    <ellipse cx="39" cy="39" rx="33" ry="9" fill="none" stroke="#a78bfa" stroke-width="2" opacity=".75" transform="rotate(-18 39 39)"/>
+    <g class="orb"><circle cx="39" cy="5" r="3.4" fill="#ec4899"/><circle cx="73" cy="39" r="2.2" fill="#6366f1"/></g>
+  </svg>
+  <svg class="burst" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round">
     <g stroke-width="2.2">
       <path d="M32 4v14M32 46v14M4 32h14M46 32h14"/>
       <path d="M12.2 12.2l9.9 9.9M41.9 41.9l9.9 9.9M51.8 12.2l-9.9 9.9M22.1 41.9l-9.9 9.9" opacity=".75"/>
@@ -871,6 +1020,7 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
   <header class="hdr">
     <div class="brand">
       <svg width="30" height="30" viewBox="0 0 32 32" aria-label="NextGen-Amplicon logo" role="img">
+        <defs><linearGradient id="nbLogo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#d946ef"/></linearGradient></defs>
         <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)"/>
         <!-- paired-end reads meeting at an overlap: what the pipeline actually does -->
         <path d="M6 12h12" stroke="var(--accent-ink)" stroke-width="2" stroke-linecap="round" opacity=".55"/>
@@ -902,6 +1052,7 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 
   <div class="body">
     <nav class="nav">
+      <div id="nbPill" aria-hidden="true"></div>
       <button class="navbtn homebtn" id="homeBtn" hidden>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
         Home
@@ -9703,7 +9854,8 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
   var SKINS = [
     {key:"original", name:"Original", desc:"The console as it has always been: light or dark, teal."},
     {key:"orbit",    name:"Orbit",    desc:"Dark, thin lines, orange glow — pipelines around a core, steps as a ring."},
-    {key:"indigo",   name:"Classic indigo", desc:"The colours of the classic UI: indigo rail, white pages, cyan accents."}
+    {key:"indigo",   name:"Classic indigo", desc:"The colours of the classic UI: indigo rail, white pages, cyan accents."},
+    {key:"nebula",   name:"Nebula", desc:"Light purple space — frosted glass over a lilac sky, a lit pill that glides through the menu."}
   ];
   var homeKey = "";
 
@@ -9723,12 +9875,13 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
       if(tb) tb.hidden = false;
     } else {
       r.setAttribute("data-skin", name);
-      r.setAttribute("data-theme", name === "indigo" ? "light" : "dark");   /* charts follow the skin */
+      r.setAttribute("data-theme", (name === "indigo" || name === "nebula") ? "light" : "dark");   /* charts follow the skin */
       if(tb) tb.hidden = true;                        /* a skin fixes light / dark */
     }
     try{ localStorage.setItem("nga-skin", name); }catch(e){}
     homeKey = "";
     if(rerender && STATE.view) go(STATE.view);
+    requestAnimationFrame(nbPill);
   }
   /* ── desktop motion (see the CSS block "desktop motion") ──────────────────────────────────────
      A page change watches #work for ~1.4 s: what the page draws in that time (panels, KPI cards,
@@ -9797,8 +9950,29 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
     var nums = root.querySelectorAll ? root.querySelectorAll(".kpi b,.kpi .v,[data-count]") : [];
     Array.prototype.forEach.call(nums, ngCount);
   }
+  /* Nebula: the lit pill glides to the item that is current in the menu */
+  function nbPill(){
+    var pill = document.getElementById("nbPill"), nav = document.querySelector(".nav");
+    if(!pill || !nav) return;
+    if(skinName() !== "nebula"){ pill.classList.remove("on"); return; }
+    var cur = nav.querySelector('.pipe[aria-current="true"],.navbtn[aria-current="true"]');
+    if(!cur || !cur.offsetParent){ pill.classList.remove("on"); return; }
+    var nr = nav.getBoundingClientRect(), cr = cur.getBoundingClientRect();
+    var x = cr.left - nr.left + nav.scrollLeft, y = cr.top - nr.top + nav.scrollTop;
+    if(!pill.classList.contains("on")) pill.style.transition = "none";   /* first time: no flight from 0,0 */
+    pill.style.width = cr.width + "px"; pill.style.height = cr.height + "px";
+    pill.style.transform = "translate(" + x + "px," + y + "px)";
+    if(pill.style.transition === "none"){ void pill.offsetWidth; pill.style.transition = ""; }
+    pill.classList.add("on");
+  }
+  window.addEventListener("resize", function(){ nbPill(); });
   function ngNav(){
+    requestAnimationFrame(nbPill);
     if(!ngOn()) return;
+    if(skinName() === "nebula"){
+      work.classList.remove("nb-fold"); void work.offsetWidth; work.classList.add("nb-fold");
+      setTimeout(function(){ work.classList.remove("nb-fold"); }, 700);
+    }
     if(!NG.obs){
       NG.obs = new MutationObserver(function(muts){
         if(performance.now() > NG.until) return;
@@ -10131,6 +10305,7 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
   }).then(function(){
     renderLicenceBox();
     renderNavPipes();
+    requestAnimationFrame(nbPill);
   });
 
   api("/databases").then(function(d){ STATE.databases = d; }).catch(function(){});
