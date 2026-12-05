@@ -292,6 +292,14 @@ def s_assembly(S, res, root, used) -> str:
              f"The N50 length, which is defined as the shortest sequence length at 50% of the genome is "
              f"{st['N50']:,} bp. The L50 count which is defined as the smallest number of contigs whose length sum "
              f"produces N50 is {st['L50']} (Table 1).</p>")
+    npct = a.get("n_pct")
+    if npct is None and res.get("input_type") == "assembly":
+        import wgs_report as WR
+        npct, _g = WR._n_content(fa)
+    if npct is not None and npct >= 1:
+        o.append(f"<p><b>Note:</b> {npct:.1f}% of this sequence is N (unresolved bases), as in a reference-"
+                 "mapping consensus; genes inside those stretches are missing, so 16S, completeness and "
+                 "AMR / virulence results may be incomplete.</p>")
     o.append(_tbl(["Statistics without reference", f"{esc(S)}_assembly"],
                   [[esc(k), f"{v:,}" if isinstance(v, int) else f"{v:.2f}"] for k, v in WP.assembly_stats(fa)],
                   "t narrow"))

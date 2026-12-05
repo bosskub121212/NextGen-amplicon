@@ -736,7 +736,27 @@ def _asm_text(r, a, asm_in) -> str:
                   "<b>The chromosome did not close</b> — the genome is in pieces; gene "
                   "content is still reliable, synteny and copy number less so.")
                + "</p>")
+    npct = a.get("n_pct")
+    if npct is not None and npct >= 1:
+        out.append(f'<div class="note"><b>{npct:.1f} % of the sequence is N</b> '
+                   f'({fmt(a.get("n_gaps") or 0)} unresolved stretches). Such gaps are typical of a '
+                   'reference-mapping consensus rather than a de novo assembly: genes inside them are '
+                   'missing, so a 16S gene, the aligned share in ANI, CheckM2 completeness and AMR / '
+                   'virulence genes can be under-reported, and genes the isolate has but the reference '
+                   'lacks are absent altogether.</div>')
     return "".join(out)
+
+
+def _n_content(fa: Path):
+    """(% N, gaps of ≥ 10 N) of an assembly FASTA — for results made before the pipeline stored it."""
+    import re
+    try:
+        seq = "".join(l.strip() for l in open(fa) if not l.startswith(">")).upper()
+    except OSError:
+        return None, None
+    if not seq:
+        return None, None
+    return round(100 * seq.count("N") / len(seq), 2), len(re.findall(r"N{10,}", seq))
 
 
 def section_sample(r: dict, out_dir=None) -> str:
@@ -755,6 +775,10 @@ def section_sample(r: dict, out_dir=None) -> str:
     if r.get("folder"):
         src.append(f"folder <span class='mono'>{esc(r['folder'])}</span>")
     asm_in = r.get("input_type") == "assembly"
+    if asm_in and a.get("n_pct") is None and out_dir:
+        npct, ngaps = _n_content(Path(out_dir) / "samples" / S / f"{S}_assembly.fasta")
+        if npct is not None:
+            a = dict(a, n_pct=npct, n_gaps=ngaps)
     src.append(f"assembly supplied: <span class='mono'>{esc(r.get('input_file', ''))}</span>"
                if asm_in else f"{r.get('n_files', 0)} FASTQ file(s) merged")
     out.append(f'<p class="sub">{" · ".join(src)}</p>')
@@ -792,7 +816,7 @@ def section_sample(r: dict, out_dir=None) -> str:
                      "yes" if c.get("circular") else "no", esc(c.get("replicons", "")) or
                      "—"])
     out.append(tbl(["Contig", "Type", "Length", "GC", "Depth", "Circular", "Replicons"],
-                   crow, left=(1, 6), nowrap=(0,), caption=("Type: chromosome = largest replicon ≥ 1 Mb; plasmid = MOB-suite "
+                   crow, left=(1, 6), nowrap=(0,), caption=("Type: chromosome = largest replicon ≥ 1 Mb that is circular or holds at least half of the genome (in a fragmented draft the largest piece is just a contig); plasmid = MOB-suite "
                            "call or a circular contig carrying a PlasmidFinder replicon; "
                            "plasmid (putative) = circular replicon < 1 Mb with no MOB-suite / "
                            "PlasmidFinder support (common for Bacillales megaplasmids, which "
@@ -1007,7 +1031,8 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
             f'flow cell {esc(ri.get("flow_cell_id") or "—")}') + '</p>']
     closed = sum(1 for r in ok if r["assembly"].get("chromosome_closed"))
     sp_ok = sum(1 for r in ok if str(r["identification"].get("call", "")).startswith("species"))
-    body.append(kpis([(f"{len(ok)}/{len(results)}", "samples assembled"),
+    body.append(kpis([(f"{len(ok)}/{len(results)}", "samples analysed" if summ.get("input") == "assembly"
+                       else "samples assembled"),
                       (str(closed), "closed chromosomes"),
                       (str(sp_ok), "species-level IDs (ANI ≥ 95 %)"),
                       (f"{sum(len([x for x in r.get('amrfinder', []) if x.get('type') == 'AMR']) for r in ok)}",
@@ -1055,11 +1080,8 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
     def tv(t):
         return f" {esc(v[t])}" if t in v else " (not installed)"
     body.append('<h2 class="pbreak">Methods</h2>')
-    if summ.get("input") == "assembly":
-        body.append("<p>Genome assemblies were supplied (one FASTA per sample); contigs ≥ 200 bp "
-                    "were analysed as given — the read-based steps below (merging, read QC, Flye, "
-                    "Medaka, read mapping) did not run.</p>")
-    body.append(
+    asm_run = summ.get("input") == "assembly"
+    reads_part = (
         "<p>MinKNOW chunk files were merged per sample (file list in "
         "<span class='mono'>sample_map.csv</span>). Reads were profiled and filtered with "
         f"seqkit{tv('seqkit')} (length ≥ {esc(st.get('min_read_len'))} bp, mean "
@@ -1068,7 +1090,13 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
         + (f" using the longest {esc(st.get('asm_coverage'))}x of reads for the initial "
            f"disjointigs" if st.get("asm_coverage") else "")
         + f", and polished with Medaka{tv('medaka')} "
-        "(bacterial methylation-aware model where compatible with the basecaller). "
+        "(bacterial methylation-aware model where compatible with the basecaller). ")
+    if asm_run:
+        reads_part = ("<p>Genome assemblies were supplied (one FASTA per sample) and analysed as "
+                      "given: contigs shorter than 200 bp were left out; no reads were analysed, so "
+                      "read QC, assembly, polishing, read mapping and read-based taxonomy did not run. ")
+    body.append(
+        reads_part +
         f"Completeness and contamination: CheckM2{tv('checkm2')}. Species: sourmash"
         f"{tv('sourmash')} gather against GTDB species representatives, with ANI to the "
         f"closest reference genome confirmed by skani{tv('skani')} when the reference "
@@ -1153,15 +1181,19 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
         "<h3>Files delivered</h3><ul>"
         "<li><span class='mono'>wgs_summary.csv</span> — one row per sample</li>"
         "<li><span class='mono'>samples/&lt;sample&gt;/&lt;sample&gt;_assembly.fasta</span>"
-        " — polished genome; <span class='mono'>_16S.fasta</span> — 16S copies; "
+        + (" — the supplied genome (contigs ≥ 200 bp, renamed); " if asm_run else " — polished genome; ")
+        + "<span class='mono'>_16S.fasta</span> — 16S copies; "
         "<span class='mono'>bakta/</span> — annotation (GenBank, GFF3, proteins)</li>"
         "<li><span class='mono'>assembly_contigs.csv, species_id_gtdb.csv, "
         "rrna_16S_hits.csv, mlst.csv, amr_stress_virulence_amrfinder.csv, "
-        "virulence_vfdb.csv, plasmids_mobsuite.csv, read_qc.csv, sample_map.csv, "
-        "type_strain_comparison.csv, reference_mapping.csv</span></li>"
+        "virulence_vfdb.csv, plasmids_mobsuite.csv, "
+        + ("" if asm_run else "read_qc.csv, sample_map.csv, ")
+        + "type_strain_comparison.csv" + ("" if asm_run else ", reference_mapping.csv")
+        + "</span></li>"
         "<li><span class='mono'>samples/&lt;sample&gt;/taxonomy/</span> — ANI tables, "
-        "trees (Newick), 16S alignment; <span class='mono'>mapping/</span> — coverage, "
-        "absent and isolate-specific regions, assembly-vs-reference PAF</li>"
+        "trees (Newick), 16S alignment"
+        + ("" if asm_run else "; <span class='mono'>mapping/</span> — coverage, "
+           "absent and isolate-specific regions, assembly-vs-reference PAF") + "</li>"
         + ("<li><span class='mono'>amr_card.csv</span> — CARD hits</li>"
            if any("card" in r for r in ok) else "")
         + ("<li><span class='mono'>mlst_tree/&lt;scheme&gt;/</span> — MLST tree (Newick), "

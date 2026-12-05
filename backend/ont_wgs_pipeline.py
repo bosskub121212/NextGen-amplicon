@@ -442,10 +442,10 @@ def tool_version(name: str) -> str:
     if not t:
         return ""
     flags = {"medaka_consensus": None, "seqkit": ["version"], "blastn": ["-version"],
-             "nucmer": ["-version"]}
+             "nucmer": ["-version"], "prodigal": ["-v"], "hmmsearch": ["-h"], "cgview": None}
     f = flags.get(name, ["--version"])
     if f is None:
-        return ""
+        return _conda_version(t, name)
     try:
         p = subprocess.run([str(t.path)] + f, capture_output=True, text=True,
                            timeout=60, env=t.env())
@@ -462,9 +462,28 @@ def tool_version(name: str) -> str:
             m = re.search(r"(?<![\w./])v?(\d{1,3}\.\d+(?:\.\d+){0,2}(?:-b\d+)?)(?![\d./])", line)
             if m:
                 return m.group(1)
-        return ""
+        return _conda_version(t, name)
     except Exception:
+        return _conda_version(t, name)
+
+
+_CONDA_PKG = {"hmmsearch": "hmmer", "iqtree3": "iqtree", "iqtree2": "iqtree", "mob_recon": "mob_suite",
+              "amrfinder": "ncbi-amrfinderplus", "medaka_consensus": "medaka", "blastn": "blast",
+              "nucmer": "mummer4", "makeblastdb": "blast"}
+
+
+def _conda_version(t: "Tool", name: str) -> str:
+    """The version conda installed, read off conda-meta — for tools that print none
+    (CGView) or print it in a form the parser above does not recognise."""
+    meta = t.bindir.parent / "conda-meta"
+    pkg = _CONDA_PKG.get(name, name)
+    if not meta.is_dir():
         return ""
+    for f in sorted(meta.glob(f"{pkg}-*.json")):
+        m = re.match(rf"^{re.escape(pkg)}-(\d[^-]*)-[^-]+\.json$", f.name)
+        if m:
+            return m.group(1)
+    return ""
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -832,8 +851,11 @@ def classify_contigs(contigs: list[dict]) -> None:
     if not contigs:
         return
     big = max(contigs, key=lambda c: c["length"])
+    tot = sum(c["length"] for c in contigs) or 1
     for c in contigs:
-        if c is big and c["length"] >= 1_000_000:
+        # the largest replicon, ≥ 1 Mb, and either closed or holding most of the genome — in a
+        # fragmented draft the largest piece is just a piece
+        if c is big and c["length"] >= 1_000_000 and (c["circular"] or c["length"] >= 0.5 * tot):
             c["type"] = "chromosome"
         elif c["circular"] and c["length"] < 1_000_000:
             c["type"] = "plasmid?"
@@ -1385,7 +1407,11 @@ def supplied_assembly(g: dict, input_dir: Path, wdir: Path, res: dict, P):
             raise StepFailed(f"{src.name}: no sequence of ≥ {MIN_INPUT_CONTIG} bp — "
                              "not a nucleotide FASTA assembly?")
         write_fasta(draft, recs)
-        infof.write_text(json.dumps({"contigs": info, "dropped_short": short}))
+        nn = sum(s_.count("N") for _, s_ in recs)
+        tot = sum(len(s_) for _, s_ in recs) or 1
+        gaps = sum(len(re.findall(r"N{10,}", s_)) for _, s_ in recs)
+        infof.write_text(json.dumps({"contigs": info, "dropped_short": short,
+                                     "n_pct": round(100 * nn / tot, 2), "n_gaps": gaps}))
         mark_done(wdir, "asm_in", sig)
     meta = json.loads(infof.read_text())
     if meta.get("dropped_short"):
@@ -1393,6 +1419,13 @@ def supplied_assembly(g: dict, input_dir: Path, wdir: Path, res: dict, P):
              f"{MIN_INPUT_CONTIG} bp left out of the supplied assembly")
     total = sum(len(s_) for _, s_ in read_fasta(draft))
     n = len(meta["contigs"])
+    if (meta.get("n_pct") or 0) >= 1:
+        warn(f"[{g['sample']}] {meta['n_pct']:.1f} % of the supplied assembly is N ({meta.get('n_gaps', 0)} "
+             "gaps) — unresolved stretches, typical of a reference-mapping consensus: genes there are "
+             "missing, so 16S, the aligned share in ANI, completeness and AMR / virulence calls can be "
+             "incomplete")
+    res["input_n_pct"] = meta.get("n_pct")
+    res["input_n_gaps"] = meta.get("n_gaps")
     if n > 500:
         warn(f"[{g['sample']}] the supplied assembly has {n} contigs — a short-read or "
              "fragmented assembly; gene content is fine, plasmid / chromosome calls are not")
@@ -1589,6 +1622,9 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                             / tot, 1) if any(fnum(c["depth"]) for c in contigs) else None,
         "polish": res.get("polish", ""),
     }
+    if res.get("input_n_pct") is not None:
+        res["assembly"]["n_pct"] = res["input_n_pct"]
+        res["assembly"]["n_gaps"] = res.get("input_n_gaps")
     res["contigs"] = contigs
     seqs_by_contig = {f"{S}_c{i}": s for i, (_, s) in enumerate(recs, 1)}
     res["gc_windows"] = {c["contig"]: gc_windows(seqs_by_contig[c["contig"]])

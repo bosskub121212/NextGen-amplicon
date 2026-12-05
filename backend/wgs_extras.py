@@ -689,6 +689,55 @@ def read_gff_features(gff: Path) -> list[dict]:
     return out
 
 
+def _find_cog(d) -> str:
+    """The COG functional category (a letter) anywhere in a Bakta feature: Bakta keeps it in the
+    JSON (psc / pscc → cog_category), not in the GFF, which carries only the COG id."""
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if "cog" in k.lower() and "categor" in k.lower():
+                if isinstance(v, list):
+                    v = "".join(str(x) for x in v)
+                v = str(v or "").strip()
+                if v and v[0].isalpha() and v[0].isupper():
+                    return v[0]
+        for v in d.values():
+            if isinstance(v, (dict, list)):
+                c = _find_cog(v)
+                if c:
+                    return c
+    elif isinstance(d, list):
+        for v in d:
+            c = _find_cog(v)
+            if c:
+                return c
+    return ""
+
+
+def add_bakta_cogs(feats: list[dict], bakta_json: Path) -> int:
+    """Fill feats[i]["cog"] from Bakta's JSON (matched by contig, start, stop). Returns how many."""
+    if not feats or not bakta_json or not Path(bakta_json).exists():
+        return 0
+    try:
+        data = json.loads(Path(bakta_json).read_text())
+    except Exception:
+        return 0
+    by = {}
+    for f in data.get("features", []) if isinstance(data, dict) else []:
+        if not isinstance(f, dict):
+            continue
+        c = _find_cog(f)
+        if c:
+            by[(str(f.get("contig") or f.get("sequence") or ""), int(f.get("start") or 0),
+                int(f.get("stop") or f.get("end") or 0))] = c
+    n = 0
+    for f in feats:
+        c = by.get((f["contig"], f["start"], f["end"]))
+        if c and not f["cog"]:
+            f["cog"] = c
+            n += 1
+    return n
+
+
 def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
                marks: list[tuple[str, str, int, int, str, str]], title: str,
                size: int = 3000) -> tuple[str, dict]:
@@ -832,6 +881,12 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path) -> dict:
     if gff is None and (sdir / "bakta").is_dir():
         gff = next(iter(sorted((sdir / "bakta").glob("*.gff3"))), None)
     feats = read_gff_features(gff) if gff else []
+    if feats and not any(f["cog"] for f in feats):
+        bj = (r.get("bakta") or {}).get("files", {}).get("json")
+        if not (bj and Path(bj).exists()) and (sdir / "bakta").is_dir():
+            bj = next(iter(sorted((sdir / "bakta").glob("*.json"))), None)
+        if bj:
+            add_bakta_cogs(feats, Path(bj))
     marks = []
     for h in r.get("card") or []:
         marks.append(("card", h.get("contig", ""), int(float(h.get("start") or 0)),
