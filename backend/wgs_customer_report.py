@@ -48,6 +48,13 @@ REFS = {
     "centrifuger": "Song L, Langmead B. (2024). Centrifuger: lossless compression of microbial genomes for efficient and accurate metagenomic sequence classification. Genome Biology 25:106.",
     "gottcha": "Freitas TAK, Li PE, Scholz MB, Chain PSG. (2015). Accurate read-based metagenome characterization using a hierarchical suite of unique signatures. Nucleic Acids Research 43:e69.",
     "tygs": "Meier-Kolthoff JP, Göker M. (2019). TYGS is an automated high-throughput platform for state-of-the-art genome-based taxonomy. Nature Communications 10:2182.",
+    "automlst": "Alanjary M, Steinke K, Ziemert N. (2019). AutoMLST: an automated web server for generating multi-locus species trees highlighting natural product potential. Nucleic Acids Research 47:W276–W282.",
+    "busco": "Manni M, Berkeley MR, Seppey M, Simão FA, Zdobnov EM. (2021). BUSCO update: novel and streamlined workflows along with broader and deeper phylogenetic coverage for scoring of eukaryotic, prokaryotic, and viral genomes. Molecular Biology and Evolution 38:4647–4654.",
+    "prodigal": "Hyatt D, Chen GL, LoCascio PF, et al. (2010). Prodigal: prokaryotic gene recognition and translation initiation site identification. BMC Bioinformatics 11:119.",
+    "hmmer": "Eddy SR. (2011). Accelerated profile HMM searches. PLoS Computational Biology 7:e1002195.",
+    "card": "Alcock BP, Huynh W, Chalil R, et al. (2023). CARD 2023: expanded curation, support for machine learning, and resistome prediction at the Comprehensive Antibiotic Resistance Database. Nucleic Acids Research 51:D690–D699.",
+    "abricate": "Seemann T. ABRicate: mass screening of contigs for antimicrobial and virulence genes (software).",
+    "cgview": "Stothard P, Wishart DS. (2005). Circular genome visualization and exploration using CGView. Bioinformatics 21:537–539.",
     "gbdp": "Meier-Kolthoff JP, Auch AF, Klenk HP, Göker M. (2013). Genome sequence-based species delimitation with confidence intervals and improved distance functions. BMC Bioinformatics 14:60.",
 }
 
@@ -214,6 +221,21 @@ def save_png(svg: str, dest: Path) -> bool:
         return False
 
 
+def _png_svg(png: Path, w: int = 640) -> str:
+    """A PNG as an inline SVG <image>: the PDF and the Word export both take inline SVG."""
+    import base64
+    try:
+        from PIL import Image
+        W, H = Image.open(png).size
+    except Exception:
+        W = H = 1400
+    b64 = base64.b64encode(Path(png).read_bytes()).decode()
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'width="{w}" height="{round(w * H / W)}" viewBox="0 0 {W} {H}"><image x="0" y="0" '
+            f'width="{W}" height="{H}" xlink:href="data:image/png;base64,{b64}" '
+            f'href="data:image/png;base64,{b64}"/></svg>')
+
+
 def _fig(svg: str, cap: str = "") -> str:
     if not svg:
         return ""
@@ -225,6 +247,9 @@ def s_qc(S, res, rp, root, used) -> str:
     raw, flt = res.get("reads_raw") or {}, res.get("reads_filtered") or {}
     o = ['<h2 class="first">1.QC</h2>']
     if not raw:
+        if res.get("input_type") == "assembly":
+            return "".join(o) + (f"<p>This genome was supplied as an assembly "
+                                 f"({esc(res.get('input_file', ''))}); no sequencing reads were analysed.</p>")
         return "".join(o) + "<p>Read statistics were not recorded for this sample.</p>" + results("1.QcReads")
     used.add("seqkit")
     pc = lambda a, b: f" ({100 * a / b:.2f} %)" if a and b else ""
@@ -257,7 +282,12 @@ def s_assembly(S, res, root, used) -> str:
     pol = a.get("polish") or ""
     pol_t = (f" and polished with {esc(pol[0].upper() + pol[1:])}" if pol and not pol.lower().startswith("no")
              else "")
-    o.append(f"<p>{esc(S)} was assembled using Flye{pol_t}. There were {st['# contigs']} contigs, an estimated "
+    how = (f"was supplied as an assembly ({esc(res.get('input_file', ''))}) and analysed as given"
+           if res.get("input_type") == "assembly" else f"was assembled using Flye{pol_t}")
+    if res.get("input_type") == "assembly":
+        used.discard("flye")
+        used.discard("medaka")
+    o.append(f"<p>{esc(S)} {how}. There were {st['# contigs']} contigs, an estimated "
              f"genome length of {st['Total length']:,} bp, and an average G+C content of {st['GC (%)']:.2f}%. "
              f"The N50 length, which is defined as the shortest sequence length at 50% of the genome is "
              f"{st['N50']:,} bp. The L50 count which is defined as the smallest number of contigs whose length sum "
@@ -350,6 +380,13 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
                 save_png(sv, root / "4.Taxonomy" / "Phylogeny" / f"{key.replace('rrna', '16S')}.png")
                 o.append(_fig(sv, f"{lab} of the isolate and its closest type strains — {esc(ts.get(mkey, ''))}."))
                 shown = True
+    ct = res.get("core_tree") or {}
+    if ct.get("status") == "ok":
+        used.update({"automlst", "busco", "prodigal", "hmmer", "mafft", "iqtree"})
+        sv = svg_tree(ct["newick"], S + " ", w=640, highlight=set(ct.get("isolates") or []))
+        save_png(sv, root / "4.Taxonomy" / "Phylogeny" / "Core-gene tree" / "core_gene_tree.png")
+        o.append(_fig(sv, f"Core-gene (multi-locus species) tree after autoMLST — {esc(ct.get('method', ''))}."))
+        shown = True
     if not shown:
         o.append("<p>Phylogenetic trees were not built for this sample.</p>")
     o.append(results("4.Taxonomy/TYGS" if trees else "4.Taxonomy/Phylogeny"))
@@ -402,6 +439,13 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
         o.append(_tbl(["Scheme", "Sequence type (ST)", "Alleles"],
                       [[esc(ml.get("scheme", "")), esc(str(ml.get("st", ""))), esc(ml.get("alleles", ""))]]))
         o.append("<p class='m'>mlst against PubMLST schemes; ST '-' = new or incomplete allele combination.</p>")
+        mt = res.get("mlst_tree") or {}
+        if mt.get("status") == "ok":
+            used.update({"mafft", "iqtree"})
+            sv = svg_tree(mt["newick"], S + " ", w=640, highlight=set(mt.get("isolates") or []), plain=True)
+            save_png(sv, root / "4.Taxonomy" / "MLST" / "mlst_tree.png")
+            o.append(_fig(sv, f"MLST tree of the seven housekeeping genes with the closest sequence types of the "
+                              f"PubMLST profile table — {esc(mt.get('method', ''))}."))
     else:
         o.append("<p>No MLST scheme matched this genome.</p>")
     return "".join(o) + results("4.Taxonomy/MLST")
@@ -442,7 +486,8 @@ def s_annotation(S, res, sd, root, used) -> str:
     bj = sd / "bakta" / f"{S}.json"
     summ = (res.get("bakta") or {}).get("summary") or {}
     if not summ and not bj.exists():
-        return "".join(o) + "<p>Genome annotation was not run for this sample.</p>" + results("6.Annotation")
+        return ("".join(o) + "<p>Genome annotation was not run for this sample.</p>" + _cgview(S, res, sd, used)
+                + results("6.Annotation"))
     used.add("bakta")
     ver, dbv, tt = "", "", ""
     try:
@@ -469,7 +514,24 @@ def s_annotation(S, res, sd, root, used) -> str:
     o.append(f'<div class="fig2">{sv1}{sv2}</div>')
     keep = ["CDSs", "hypotheticals", "pseudogenes", "rRNAs", "tRNAs", "tmRNAs", "ncRNAs", "CRISPR arrays", "oriCs"]
     o.append(_tbl(["Feature", "Count"], [[esc(k), esc(str(summ[k]))] for k in keep if k in summ], "t narrow"))
+    o.append(_cgview(S, res, sd, used))
     return "".join(o) + results("6.Annotation")
+
+
+def _cgview(S, res, sd, used) -> str:
+    cg = res.get("cgview") or {}
+    if cg.get("status") != "ok":
+        return ""
+    png = sd / "cgview" / f"{S}_cgview_small.png"
+    if not png.exists():
+        png = sd / "cgview" / f"{S}_cgview.png"
+    if not png.exists():
+        return ""
+    used.add("cgview")
+    return ("<h3>Genome map</h3>" + _fig(_png_svg(png, 600),
+            "Circular genome map (CGView). From the outside in: resistance genes (CARD, AMRFinderPlus) and "
+            "virulence factors, coding sequences on the forward and reverse strand (coloured by COG category), "
+            "tRNA / rRNA genes, GC content and GC skew. Full size: 6.Annotation/Genome map/."))
 
 
 def s_amr(S, res, root, used) -> str:
@@ -490,6 +552,18 @@ def s_amr(S, res, root, used) -> str:
                            for g in am], "t tiny"))
         else:
             o.append("<p>No AMR genes were found.</p>")
+    card = res.get("card")
+    if card is not None:
+        used.update({"card", "abricate"})
+        o.append("<h3>CARD resistance genes</h3>")
+        o.append(_tbl(["Gene", "Drug class", "Identity %", "Coverage %", "Contig", "Position"],
+                      [[esc(g.get("gene", "")), esc(g.get("drug_class", "")), esc(str(g.get("identity", ""))),
+                        esc(str(g.get("coverage", ""))), esc(g.get("contig", "")),
+                        f"{esc(str(g.get('start', '')))}–{esc(str(g.get('end', '')))}"] for g in card], "t tiny")
+                 if card else "<p>No CARD resistance gene was found (≥ 80 % identity and coverage).</p>")
+        if card:
+            o.append("<p class='m'>abricate against CARD. The list includes intrinsic efflux pumps and regulators "
+                     "found in every strain of a species; genotype predicts but does not prove resistance.</p>")
     vf = res.get("vfdb")
     if vf is not None:
         used.add("vfdb")

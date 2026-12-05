@@ -11,8 +11,8 @@ result files, plus tables the app derives from them:
     4.Taxonomy           identification.tsv, Contig-based Taxonomy/, 16S/, MLST/, Phylogeny/,
                          Read-based Taxonomy/ (readtax.py), TYGS/ (tygs.py) when present
     5.ANI                type-strain ANIb / ANIm / TETRA, skani to the closest genome, ANI matrix
-    6.Annotation         Bakta outputs
-    7.AMR                AMRFinderPlus, VFDB, PlasmidFinder, MOB-suite
+    6.Annotation         Bakta outputs, Genome map/ (CGView PNG / SVG)
+    7.AMR                AMRFinderPlus, CARD, VFDB, PlasmidFinder, MOB-suite
     8.readsMappingToRef  reads / assembly vs the closest reference genome
 
 Tool logs and pipeline internals never go in. A folder whose step produced nothing gets
@@ -177,6 +177,19 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     take("mlst.tsv", "4.Taxonomy", "MLST/mlst.tsv")
     for f in sorted((sd / "taxonomy").glob("*_tree.nwk")) + sorted((sd / "taxonomy").glob("*_alignment.fasta")):
         _put(f, F["4.Taxonomy"] / "Phylogeny" / f.name)
+    # MLST tree / core-gene tree (run-level folders, one tree per scheme / genus)
+    for key, base, dest in (("mlst_tree", "mlst_tree", "MLST"),
+                            ("core_tree", "core_gene_tree", "Phylogeny/Core-gene tree")):
+        tr = res.get(key) or {}
+        if tr.get("status") != "ok":
+            continue
+        d = Path((tr.get("files") or {}).get("tree", "")).parent
+        if not d.is_dir():
+            d = result_dir / base / (tr.get("scheme") or re.sub(r"[^\w.-]+", "_", tr.get("group", "")))
+        if d.is_dir():
+            for f in sorted(d.iterdir()):
+                if f.is_file():
+                    _put(f, F["4.Taxonomy"] / dest / f.name)
     for sub, dest in (("readtax", "Read-based Taxonomy"), ("tygs", "TYGS")):
         if (sd / sub).is_dir():
             _copy_tree(sd / sub, F["4.Taxonomy"] / dest)
@@ -187,8 +200,13 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     # 6. annotation
     if (sd / "bakta").is_dir():
         _copy_tree(sd / "bakta", F["6.Annotation"])
+    if (sd / "cgview").is_dir():
+        for f in sorted((sd / "cgview").iterdir()):
+            if f.is_file() and not f.name.endswith("_small.png"):
+                _put(f, F["6.Annotation"] / "Genome map" / f.name)
     # 7. AMR
     take("amrfinder.tsv", "7.AMR", "amrfinderplus.tsv")
+    take("abricate_card.tsv", "7.AMR", "card_abricate.tsv")
     take("abricate_vfdb.tsv", "7.AMR", "virulence_vfdb.tsv")
     take("abricate_plasmidfinder.tsv", "7.AMR", "plasmidfinder.tsv")
     if (sd / "mob_recon").is_dir():

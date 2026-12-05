@@ -310,6 +310,14 @@ def main():
     import test_upgrade_fast                 # upgrade.sh: bring an older install up to the current release
     test_upgrade_fast.main()
     FAILS.extend(test_upgrade_fast.FAILS)
+
+    import test_mm_areas_fast                # multi-marker report: dominant taxa and differences between areas
+    test_mm_areas_fast.main()
+    FAILS.extend(test_mm_areas_fast.FAILS)
+
+    import test_wgs_extras_fast              # ONT-WGS: assembly FASTA input, CARD, MLST / core-gene trees, CGView
+    test_wgs_extras_fast.main()
+    FAILS.extend(test_wgs_extras_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")

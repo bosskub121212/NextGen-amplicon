@@ -270,8 +270,11 @@ def _cs(strain) -> str:
     return WT.clean_strain(strain or "")
 
 
-def svg_tree(newick: str, isolate: str, w: int = 640, title: str = "") -> str:
-    """Rectangular phylogram; the isolate in accent colour, type strains with ᵀ."""
+def svg_tree(newick: str, isolate: str, w: int = 640, title: str = "",
+             highlight=(), plain: bool = False) -> str:
+    """Rectangular phylogram; the isolate in accent colour, type strains with ᵀ.
+    highlight: further leaf names drawn like the isolate (other isolates of the run);
+    plain: labels are not binomials (MLST sequence types)."""
     if not newick:
         return ""
     import wgs_taxonomy as WT
@@ -282,7 +285,7 @@ def svg_tree(newick: str, isolate: str, w: int = 640, title: str = "") -> str:
     lay = WT.tree_layout(root)
     rows, mx = lay["rows"], lay["max_x"] or 1.0
     rh, top, left = 13, 16, 8
-    lab_w = 330
+    lab_w = 170 if plain else 330
     tw = w - lab_w - left - 10
     h = top + rows * rh + 26
 
@@ -309,10 +312,13 @@ def svg_tree(newick: str, isolate: str, w: int = 640, title: str = "") -> str:
     for lf in lay["leaves"]:
         x, y = X(lf["x"]) + 3, Y(lf["y"]) + 2.6
         nm = lf["name"]
-        if nm.startswith(isolate):
+        if nm.startswith(isolate) or nm in highlight:
             o.append(f'<circle cx="{X(lf["x"]):.1f}" cy="{Y(lf["y"]):.1f}" r="2.4" fill="{ACC}"/>'
                      f'<text x="{x + 2:.1f}" y="{y:.1f}" fill="{ACC}" font-weight="bold">'
                      f'{esc(nm)}</text>')
+            continue
+        if plain:
+            o.append(f'<text x="{x:.1f}" y="{y:.1f}" fill="{INK}">{esc(nm)}</text>')
             continue
         sp, strain, is_t, acc = _split_label(nm)
         t = (f'<tspan font-style="italic">{esc(sp)}</tspan>'
@@ -516,6 +522,119 @@ def section_typestrain(r: dict) -> str:
     return "".join(out)
 
 
+def _rel(out_dir, p) -> str:
+    """A result path as the customer sees it (relative to the result folder)."""
+    try:
+        return str(Path(p).resolve().relative_to(Path(out_dir).resolve()))
+    except Exception:
+        return Path(p).name if p else ""
+
+
+def section_mlst_tree(r: dict) -> str:
+    m = r.get("mlst_tree") or {}
+    if not m:
+        return ""
+    if m.get("status") != "ok":
+        return (f"<p class='dim'>MLST tree: {esc(m.get('status', 'not built'))}.</p>")
+    others = [x for x in m.get("isolates", []) if not x.startswith(r["sample"] + " ")]
+    out = [f'<figure>{svg_tree(m["newick"], r["sample"] + " ", highlight=set(m.get("isolates", [])), plain=True)}'
+           f'<figcaption>MLST tree (MLSA, the 7 housekeeping genes) — {esc(m.get("method", ""))}. '
+           f'The isolate{"s of this run" if others else ""} in colour, with the '
+           f'{esc(m.get("n_sts", ""))} closest sequence types of the PubMLST profile table '
+           f'(identical, single-, double- … locus variants); CC = clonal complex. Branch '
+           f'numbers: bootstrap support ≥ 50. An MLST tree places the isolate among known '
+           f'lineages of its species — the core-gene tree below resolves deeper '
+           f'relationships.</figcaption></figure>']
+    cl = m.get("closest") or []
+    if cl:
+        rows = [[f"ST{esc(x['st'])}", esc(x.get("clonal_complex") or "—"),
+                 f"{esc(x['shared_alleles'])}/{len(m.get('genes') or []) or 7}",
+                 f"<span class='mono'>{esc(x.get('profile', ''))}</span>"] for x in cl[:6]]
+        out.append(tbl(["ST", "Clonal complex", "Shared alleles", "Allelic profile"], rows,
+                       left=(1, 3), nowrap=(0,), caption="Closest sequence types in the "
+                       "PubMLST profile table (all STs in the tree: mlst_tree/ folder of the "
+                       "results)."))
+    return "".join(out)
+
+
+def section_core_tree(r: dict) -> str:
+    c = r.get("core_tree") or {}
+    if not c:
+        return ""
+    out = ["<h3>Core-gene phylogeny (autoMLST-style)</h3>"]
+    if c.get("status") != "ok":
+        out.append(f"<p class='dim'>{esc(c.get('status', 'not built'))}.</p>")
+        return "".join(out)
+    out.append(f'<figure>{svg_tree(c["newick"], r["sample"] + " ", highlight=set(c.get("isolates", [])))}'
+               f'<figcaption>Multi-locus species tree from conserved single-copy '
+               f'housekeeping genes, after autoMLST (Alanjary et al. 2019) — '
+               f'{esc(c.get("method", ""))}. Genomes: this isolate, its closest type strains '
+               f'(<sup>T</sup>) and the GTDB species representative. Branch numbers: '
+               f'bootstrap support ≥ 50.</figcaption></figure>')
+    mk = c.get("markers") or []
+    if mk:
+        out.append(f"<p class='dim' style='font-size:7.6pt'>Markers ({len(mk)}): "
+                   + esc(", ".join(mk[:40])) + (" …" if len(mk) > 40 else "")
+                   + ". Full list: core_gene_tree/ folder of the results.</p>")
+    return "".join(out)
+
+
+def section_card(r: dict) -> str:
+    if "card" not in r:
+        return ""
+    hits = r.get("card") or []
+    out = ["<h3>Resistance genes — CARD</h3>"]
+    if not hits:
+        out.append("<p>No CARD reference gene at ≥ 80 % identity and coverage.</p>")
+        return "".join(out)
+    rows = [[f"<b>{esc(h.get('gene', ''))}</b>", esc((h.get("drug_class") or "")[:90]),
+             pct(h.get("identity")), pct(h.get("coverage")),
+             f"<span class='mono'>{esc(h.get('contig', ''))}</span>"] for h in hits[:60]]
+    out.append(tbl(["Gene (CARD)", "Drug class", "Identity", "Coverage", "Contig"], rows,
+                   left=(0, 1), nowrap=(4,), caption=f"abricate against the Comprehensive "
+                   f"Antibiotic Resistance Database (CARD; protein homolog models as "
+                   f"nucleotide sequences), ≥ 80 % identity and coverage. {len(hits)} hit(s)"
+                   + (" — first 60 shown; all in amr_card.csv." if len(hits) > 60 else ".")
+                   + " CARD also lists intrinsic efflux pumps and their regulators (acr, mdt, "
+                   "emr, mar…), present in every strain of a species; acquired genes are "
+                   "the ones that matter clinically. Point-mutation models are not screened "
+                   "here (AMRFinderPlus covers them for the species it knows)."))
+    return "".join(out)
+
+
+def figure_cgview(r: dict, out_dir=None) -> str:
+    """The CGView map as an embedded PNG (base64), or '' when it was not drawn."""
+    import base64
+    cg = r.get("cgview") or {}
+    f = (cg.get("files") or {})
+    p = f.get("png_small") or f.get("png")
+    if not p:
+        return ""
+    pp = Path(p)
+    if not pp.exists() and out_dir:
+        pp = Path(out_dir) / "samples" / r["sample"] / "cgview" / Path(p).name
+    if not pp.exists():
+        return ""
+    b64 = base64.b64encode(pp.read_bytes()).decode()
+    marks = cg.get("marks") or {}
+    bits = []
+    if marks.get("card"):
+        bits.append(f"{marks['card']} CARD gene(s) (red, labelled)")
+    if marks.get("amr"):
+        bits.append(f"{marks['amr']} AMRFinderPlus AMR gene(s)")
+    if marks.get("vf"):
+        bits.append(f"{marks['vf']} VFDB hit(s) (orange)")
+    return (f'<figure><img src="data:image/png;base64,{b64}" style="width:150mm;max-width:100%">'
+            f'<figcaption>Circular genome map drawn with CGView (Stothard &amp; Wishart 2005). '
+            f'From the outside in: {", ".join(bits) + "; " if bits else ""}'
+            + ("coding sequences on the forward and reverse strand (Bakta; coloured by COG "
+               "category where assigned); tRNA / rRNA genes; " if cg.get("annotated") else
+               "(no Bakta annotation — genes not drawn); ")
+            + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
+            + "GC content and GC skew as deviation from the genome average. Full-size PNG / "
+            f"SVG: samples/{esc(r['sample'])}/cgview/.</figcaption></figure>")
+
+
 def section_mapping(r: dict) -> str:
     m = r.get("mapping") or {}
     if not m:
@@ -580,40 +699,8 @@ def kpis(items) -> str:
         for v, l in items) + "</div>"
 
 
-def section_sample(r: dict) -> str:
-    S = r["sample"]
-    if r.get("status") != "ok":
-        return (f'<h2 class="pbreak">{esc(S)}</h2><div class="note"><b>Sample failed.</b> '
-                f'{esc(r.get("error", ""))}</div>')
-    idn, a = r.get("identification", {}), r.get("assembly", {})
-    ck, ml = r.get("checkm2", {}), r.get("mlst", {})
-    rq, fq = r.get("reads_raw", {}), r.get("reads_filtered", {})
-    ri = r.get("run_info", {})
-    out = [f'<h2 class="pbreak">{esc(S)} — {ital(idn.get("species"))}</h2>']
-    src = []
-    if r.get("barcode"):
-        src.append(f"barcode <span class='mono'>{esc(r['barcode'])}</span>")
-    if r.get("folder"):
-        src.append(f"folder <span class='mono'>{esc(r['folder'])}</span>")
-    src.append(f"{r.get('n_files', 0)} FASTQ file(s) merged")
-    out.append(f'<p class="sub">{" · ".join(src)}</p>')
-    ani = idn.get("ani")
-    out.append(kpis([
-        (bp(a.get("total_length")), "genome size"),
-        (f"{a.get('contigs', '—')} / {a.get('circular', '—')}", "contigs / circular"),
-        (f"{num(a.get('mean_depth'), 0)}x", "mean depth"),
-        (pct(ani, 2) if ani is not None else "—", "ANI to closest reference"),
-        (f"{num(ck.get('completeness'))} / {num(ck.get('contamination'))}"
-         if ck else "—", "CheckM2 complete / contam. (%)"),
-        (f"ST{esc(ml.get('st'))}" if ml.get("st") not in (None, "", "-") else "—",
-         f"MLST {ml.get('scheme', '')}"),
-    ]))
-    if r.get("warnings"):
-        out.append('<div class="note"><b>Check before reporting:</b><ul>' + "".join(
-            f"<li>{esc(w)}</li>" for w in r["warnings"]) + "</ul></div>")
-
-    # sequencing data
-    out.append("<h3>Sequencing data</h3>")
+def _seq_data(r, rq, fq, ri, a) -> str:
+    out = []
     rows = []
     for lab, d in (("raw (merged)", rq), ("after filtering", fq)):
         rows.append([lab, fmt(d.get("reads")), bp(d.get("bases")), fmt(d.get("mean_len")),
@@ -633,20 +720,75 @@ def section_sample(r: dict) -> str:
                   + ", ".join(f"{p['gc']}%" for p in peaks) + ")" if len(peaks) > 1 else
                   "; one peak here") + ".</figcaption></figure>")
 
+    return "".join(out)
+
+
+def _asm_text(r, a, asm_in) -> str:
+    out = []
     # assembly
     out.append("<h3>Assembly</h3>")
-    out.append(f"<p>Flye (<span class='mono'>--{esc(r.get('flye_mode', ''))}</span>) "
-               f"followed by {esc(a.get('polish', ''))}. N50 {bp(a.get('n50'))}, "
+    out.append((f"<p>Supplied assembly, analysed as given. " if asm_in else
+                f"<p>Flye (<span class='mono'>--{esc(r.get('flye_mode', ''))}</span>) "
+                f"followed by {esc(a.get('polish', ''))}. ") + f"N50 {bp(a.get('n50'))}, "
                f"GC {pct(a.get('gc'), 2)}. "
                + ("The chromosome closed into a single circular contig." if
                   a.get("chromosome_closed") else
                   "<b>The chromosome did not close</b> — the genome is in pieces; gene "
                   "content is still reliable, synteny and copy number less so.")
                + "</p>")
+    return "".join(out)
+
+
+def section_sample(r: dict, out_dir=None) -> str:
+    S = r["sample"]
+    if r.get("status") != "ok":
+        return (f'<h2 class="pbreak">{esc(S)}</h2><div class="note"><b>Sample failed.</b> '
+                f'{esc(r.get("error", ""))}</div>')
+    idn, a = r.get("identification", {}), r.get("assembly", {})
+    ck, ml = r.get("checkm2", {}), r.get("mlst", {})
+    rq, fq = r.get("reads_raw", {}), r.get("reads_filtered", {})
+    ri = r.get("run_info", {})
+    out = [f'<h2 class="pbreak">{esc(S)} — {ital(idn.get("species"))}</h2>']
+    src = []
+    if r.get("barcode"):
+        src.append(f"barcode <span class='mono'>{esc(r['barcode'])}</span>")
+    if r.get("folder"):
+        src.append(f"folder <span class='mono'>{esc(r['folder'])}</span>")
+    asm_in = r.get("input_type") == "assembly"
+    src.append(f"assembly supplied: <span class='mono'>{esc(r.get('input_file', ''))}</span>"
+               if asm_in else f"{r.get('n_files', 0)} FASTQ file(s) merged")
+    out.append(f'<p class="sub">{" · ".join(src)}</p>')
+    ani = idn.get("ani")
+    out.append(kpis([
+        (bp(a.get("total_length")), "genome size"),
+        (f"{a.get('contigs', '—')} / {a.get('circular', '—')}", "contigs / circular"),
+        (f"{num(a.get('mean_depth'), 0)}x" if a.get("mean_depth") is not None else "—",
+         "mean depth"),
+        (pct(ani, 2) if ani is not None else "—", "ANI to closest reference"),
+        (f"{num(ck.get('completeness'))} / {num(ck.get('contamination'))}"
+         if ck else "—", "CheckM2 complete / contam. (%)"),
+        (f"ST{esc(ml.get('st'))}" if ml.get("st") not in (None, "", "-") else "—",
+         f"MLST {ml.get('scheme', '')}"),
+    ]))
+    if r.get("warnings"):
+        out.append('<div class="note"><b>Check before reporting:</b><ul>' + "".join(
+            f"<li>{esc(w)}</li>" for w in r["warnings"]) + "</ul></div>")
+
+    # sequencing data
+    out.append("<h3>Sequencing data</h3>")
+    if asm_in:
+        out.append("<p>The genome was supplied as an assembly, so read QC, assembly, polishing, "
+                   "read mapping and read-based taxonomy were not run. Contigs shorter than 200 bp "
+                   "were left out; depth and circularity are taken from the FASTA headers where "
+                   "the assembler wrote them (Flye, Unicycler, SPAdes, NCBI 'complete genome').</p>")
+    else:
+        out.append(_seq_data(r, rq, fq, ri, a))
+    out.append(_asm_text(r, a, asm_in))
     crow = []
     for c in r.get("contigs", [])[:40]:
         crow.append([f"<span class='mono'>{esc(c['contig'])}</span>", esc(c.get("type", "")),
-                     fmt(c["length"]), pct(c.get("gc"), 2), f"{num(c.get('depth'), 0)}x",
+                     fmt(c["length"]), pct(c.get("gc"), 2),
+                     f"{num(c.get('depth'), 0)}x" if c.get("depth") not in (None, "") else "—",
                      "yes" if c.get("circular") else "no", esc(c.get("replicons", "")) or
                      "—"])
     out.append(tbl(["Contig", "Type", "Length", "GC", "Depth", "Circular", "Replicons"],
@@ -658,7 +800,10 @@ def section_sample(r: dict) -> str:
                            "circular prophage).")
                     + (f" {len(r['contigs']) - 40} more contigs in assembly_contigs.csv."
                        if len(r.get("contigs", [])) > 40 else "")))
-    gm = svg_genome_map(r)
+    cgv = figure_cgview(r, out_dir)
+    gm = "" if cgv else svg_genome_map(r)
+    if cgv:
+        out.append(cgv)
     if gm:
         out.append(f'<figure><div style="display:flex;gap:6mm;align-items:center">{gm}'
                    f'<div>{map_legend()}</div></div><figcaption>Chromosome map. Outer '
@@ -747,6 +892,8 @@ def section_sample(r: dict) -> str:
                         "'?' = partial match."))
     else:
         out.append("<p class='dim'>Not run.</p>")
+    out.append(section_mlst_tree(r))
+    out.append(section_core_tree(r))
 
     # AMR
     amr = r.get("amrfinder", [])
@@ -778,6 +925,8 @@ def section_sample(r: dict) -> str:
                             "from the AMRFinderPlus 'plus' set."))
     else:
         out.append("<p class='dim'>Not run.</p>")
+
+    out.append(section_card(r))
 
     # VFDB
     vf = r.get("vfdb", [])
@@ -852,9 +1001,10 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
     body = [f'<div class="eyebrow">{esc(job)} &middot; ONT-WGS &middot; '
             f'{esc(summ.get("timestamp", "")[:10])}</div>', f"<h1>{esc(title)}</h1>",
             f'<p class="sub">{esc(subtitle) if subtitle else ""}'
-            f'{len(results)} sample(s) · Oxford Nanopore '
+            f'{len(results)} sample(s) · ' + ('genome assemblies supplied (FASTA)' if summ.get("input") == "assembly" else
+            f'Oxford Nanopore '
             f'{esc(ri.get("chemistry", ""))} {esc(ri.get("accuracy", "").upper())} · '
-            f'flow cell {esc(ri.get("flow_cell_id") or "—")}</p>']
+            f'flow cell {esc(ri.get("flow_cell_id") or "—")}') + '</p>']
     closed = sum(1 for r in ok if r["assembly"].get("chromosome_closed"))
     sp_ok = sum(1 for r in ok if str(r["identification"].get("call", "")).startswith("species"))
     body.append(kpis([(f"{len(ok)}/{len(results)}", "samples assembled"),
@@ -876,7 +1026,8 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
                      pct(idn.get("ani"), 2) if idn.get("ani") is not None else "—",
                      bp(a.get("total_length")),
                      f"{a.get('contigs')} ({a.get('circular')} circ.)",
-                     f"{num(a.get('mean_depth'), 0)}x",
+                     (f"{num(a.get('mean_depth'), 0)}x" if a.get("mean_depth") is not None
+                      else "—"),
                      (f"{num(ck.get('completeness'))}/{num(ck.get('contamination'))}"
                       if ck else "—"),
                      f"{esc(r.get('mlst', {}).get('st') or '—')} · {nam} · "
@@ -894,7 +1045,7 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
             body.append('<div class="note"><b>Run notes:</b><ul>' + "".join(
                 f"<li>{esc(w)}</li>" for w in gen) + "</ul></div>")
     for r in results:
-        body.append(section_sample(r))
+        body.append(section_sample(r, out_dir))
 
     # methods
     v = summ.get("tool_versions", {})
@@ -904,6 +1055,10 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
     def tv(t):
         return f" {esc(v[t])}" if t in v else " (not installed)"
     body.append('<h2 class="pbreak">Methods</h2>')
+    if summ.get("input") == "assembly":
+        body.append("<p>Genome assemblies were supplied (one FASTA per sample); contigs ≥ 200 bp "
+                    "were analysed as given — the read-based steps below (merging, read QC, Flye, "
+                    "Medaka, read mapping) did not run.</p>")
     body.append(
         "<p>MinKNOW chunk files were merged per sample (file list in "
         "<span class='mono'>sample_map.csv</span>). Reads were profiled and filtered with "
@@ -953,6 +1108,30 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
             "The polished assembly was aligned to the same genome with minimap2 -cx asm20 "
             "--cs; SNPs and indels were counted from primary alignments and isolate-specific "
             "regions are assembly stretches ≥ 5 kb without an alignment.</p>")
+    ex = []
+    if any("card" in r for r in ok):
+        ex.append(f"CARD resistance genes: abricate{tv('abricate')} with the CARD database "
+                  "(≥ 80 % identity and coverage).")
+    if any((r.get("mlst_tree") or {}).get("status") == "ok" for r in ok):
+        ex.append("MLST tree: the isolate's seven alleles (novel alleles cut from the "
+                  "assembly with blastn) and the closest sequence types of the PubMLST profile "
+                  f"table, each locus aligned with MAFFT{tv('mafft')}, concatenated, IQ-TREE "
+                  "with ModelFinder and 1000 ultrafast bootstraps, midpoint-rooted.")
+    if any((r.get("core_tree") or {}).get("status") == "ok" for r in ok):
+        ex.append("Core-gene tree (after autoMLST): proteins predicted with prodigal"
+                  f"{tv('prodigal')} in every genome; the 124 single-copy marker families of "
+                  f"BUSCO bacteria_odb10 found with hmmsearch{tv('hmmsearch')} above the BUSCO "
+                  "score cut-offs (families with a second copy scoring ≥ 90 % of the best "
+                  "left out for that genome); families present in ≥ 80 % of the genomes and in "
+                  "every isolate aligned per family with MAFFT, columns with ≥ 50 % residues "
+                  "kept, concatenated; IQ-TREE LG+F+G4 with 1000 ultrafast bootstraps, "
+                  "midpoint-rooted.")
+    if any((r.get("cgview") or {}).get("status") == "ok" for r in ok):
+        ex.append(f"Genome maps: CGView{tv('cgview')} from the Bakta annotation (COG "
+                  "categories where Bakta assigns them), the CARD / AMRFinderPlus / VFDB hits, "
+                  "and GC content / skew in sliding windows.")
+    if ex:
+        body.append("<p><b>Typing trees, CARD and genome maps</b>: " + " ".join(ex) + "</p>")
     dbrows = [[esc(k), f"<span class='mono'>{esc(Path(p).name if p else ('bundled default' if k == 'amrfinder_db' else 'not configured'))}</span>"]
               for k, p in dbs.items()]
     if dbrows:
@@ -983,7 +1162,18 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
         "<li><span class='mono'>samples/&lt;sample&gt;/taxonomy/</span> — ANI tables, "
         "trees (Newick), 16S alignment; <span class='mono'>mapping/</span> — coverage, "
         "absent and isolate-specific regions, assembly-vs-reference PAF</li>"
-        "</ul>")
+        + ("<li><span class='mono'>amr_card.csv</span> — CARD hits</li>"
+           if any("card" in r for r in ok) else "")
+        + ("<li><span class='mono'>mlst_tree/&lt;scheme&gt;/</span> — MLST tree (Newick), "
+           "concatenated alleles, STs in the tree</li>"
+           if any((r.get("mlst_tree") or {}).get("status") == "ok" for r in ok) else "")
+        + ("<li><span class='mono'>core_gene_tree/&lt;genus&gt;/</span> — core-gene tree "
+           "(Newick), concatenated protein alignment, marker and genome lists</li>"
+           if any((r.get("core_tree") or {}).get("status") == "ok" for r in ok) else "")
+        + ("<li><span class='mono'>samples/&lt;sample&gt;/cgview/</span> — genome map "
+           "(PNG, SVG, CGView XML)</li>"
+           if any((r.get("cgview") or {}).get("status") == "ok" for r in ok) else "")
+        + "</ul>")
     css = _css(app, company, f"{job} · ONT-WGS")
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{esc(title)}</title>'
             f'<style>{css}\n@media screen {{ body {{ max-width: 190mm; margin: 10mm auto; '

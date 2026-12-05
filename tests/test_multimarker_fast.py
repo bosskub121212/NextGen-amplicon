@@ -98,7 +98,8 @@ def main():
                   and not MM.is_multimarker([runs[0], runs[0]]))
             h = MM.build_multimarker_html(runs)
             check("title and both sections", "Multi-marker Amplicon Comparison Report" in h
-                  and "1. Overview per marker" in h and "3. What was found at each site" in h
+                  and "1. Overview per marker" in h and "4. What was found at each site" in h
+                  and "3. Dominant taxa and differences between" in h
                   and "2. Figures side by side" in h and h.count("<table class=\"side\">") == 6)
             check("4 sites, 12 field samples + 4 controls", "4 sites" in h and "12 field samples + 4 controls" in h, "")
             check("sample missing from COI said so", h.count("not in this job") >= 1 and ">KY-W-3<" in h)

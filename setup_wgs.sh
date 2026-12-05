@@ -35,6 +35,9 @@
 #    checkm2   checkm2               (completeness / contamination)
 #    ngamp-phylo blast mummer mafft iqtree fastme minimap2 samtools
 #              (type strains: ANIb / ANIm, 16S + genome trees, reference mapping)
+#    ngamp-typing prodigal hmmer cgview
+#              (core-gene tree after autoMLST, CGView genome maps — own env: cgview
+#               brings Java and BioPerl, which must not disturb ngamp-phylo)
 #
 #  Databases → ~/r16s-app/backend/databases/wgs/, registered in db_paths.json:
 #    gtdb_sourmash   GTDB rs226 species representatives, sourmash k=31   3.6 GB
@@ -42,6 +45,7 @@
 #    bakta_db        Bakta light database                              ≈ 1.5 GB
 #    checkm2_db      CheckM2 DIAMOND database                          ≈ 3 GB
 #    ncbi_16s_type   NCBI RefSeq 16S, type material only                   8 MB
+#    busco/bacteria_odb10  124 single-copy marker HMMs (core-gene tree)     6 MB
 #    (type-strain genomes are downloaded per genus at run time and cached in
 #     ~/.ngamp_wgs_refs)
 #    (AMRFinderPlus, MOB-suite and abricate/VFDB keep their own databases
@@ -161,6 +165,19 @@ if [[ $DO_TOOLS == 1 ]]; then
     "${SOLVER[@]}" create -y -n ngamp-phylo "${CH[@]}" python=3.12 blast mummer mafft \
       iqtree fastme minimap2 samtools || fail "ngamp-phylo create failed"
     for b in "${PHY_PROBES[@]}"; do has ngamp-phylo "$b" || fail "ngamp-phylo: $b missing"; done
+  fi
+  # core-gene tree + genome maps — own env; a failure here only skips those two steps
+  TYP_PROBES=(prodigal hmmsearch cgview)
+  TMISS=0
+  for b in "${TYP_PROBES[@]}"; do has ngamp-typing "$b" || TMISS=1; done
+  if [[ $TMISS == 0 ]]; then
+    ok "ngamp-typing: all tools present"
+  else
+    [[ -d "$CONDA_BASE/envs/ngamp-typing" ]] && { info "rebuilding incomplete ngamp-typing"; \
+      "${SOLVER[@]}" env remove -y -n ngamp-typing >/dev/null 2>&1 || true; }
+    info "creating ngamp-typing (prodigal, hmmer, cgview — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-typing "${CH[@]}" prodigal hmmer cgview \
+      || warn "ngamp-typing create failed — core-gene tree and CGView maps will be skipped"
   fi
   if [[ $SKIP_BAKTA == 0 ]]; then
     # Unpinned, the solver takes the newest python (3.14) and then falls back to
@@ -429,6 +446,24 @@ if [[ $DO_DBS == 1 ]]; then
       && ok "NCBI RefSeq 16S ready" || fail "NCBI 16S download failed"
   fi
   [[ -s "$N16/bacteria.16SrRNA.fna" ]] && register ncbi_16s_type "$N16/bacteria.16SrRNA.fna"
+  # BUSCO bacteria_odb10 marker HMMs for the core-gene tree (the pipeline also fetches them
+  # on first use; downloaded here so an offline machine has them)
+  BUS="$WGS_DB/busco"
+  if [[ -s "$BUS/bacteria_odb10/bacteria_odb10.hmm" ]]; then
+    ok "BUSCO bacteria_odb10 markers present"
+  else
+    mkdir -p "$BUS"
+    BV=$(curl -fsSL https://busco-data.ezlab.org/v5/data/file_versions.tsv 2>/dev/null \
+         | awk -F'\t' '$1=="bacteria_odb10"{print $2}')
+    BV=${BV:-2024-01-08}
+    if fetch "https://busco-data.ezlab.org/v5/data/lineages/bacteria_odb10.$BV.tar.gz" \
+         "$BUS/bacteria_odb10.tar.gz" && tar -xzf "$BUS/bacteria_odb10.tar.gz" -C "$BUS" \
+         && cat "$BUS"/bacteria_odb10/hmms/*.hmm > "$BUS/bacteria_odb10/bacteria_odb10.hmm"; then
+      rm -f "$BUS/bacteria_odb10.tar.gz"; ok "BUSCO bacteria_odb10 markers ready"
+    else
+      warn "BUSCO markers download failed — the core-gene tree will try again at run time"
+    fi
+  fi
 fi
 
 # ── report ───────────────────────────────────────────────────────────────────
@@ -437,7 +472,8 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          $WENV:mlst $WENV:amrfinder $WENV:abricate $WENV:filtlong medaka:medaka_consensus \
          bakta:bakta mobsuite:mob_recon checkm2:checkm2 ngamp-phylo:blastn \
          ngamp-phylo:nucmer ngamp-phylo:mafft ngamp-phylo:iqtree ngamp-phylo:fastme \
-         ngamp-phylo:minimap2 ngamp-phylo:samtools; do
+         ngamp-phylo:minimap2 ngamp-phylo:samtools ngamp-typing:prodigal \
+         ngamp-typing:hmmsearch ngamp-typing:cgview; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then warn "$b missing ($e) — that step will be skipped"
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then

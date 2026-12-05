@@ -1,0 +1,1064 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+wgs_extras.py — analyses of an ONT-WGS isolate that need only the assembly, so they
+can be added to a finished run without assembling again:
+
+    card       CARD resistance genes                     abricate --db card
+    mlst_tree  7-gene MLST tree (MLSA)                    isolate alleles + the closest STs
+                                                          of the PubMLST profile table,
+                                                          MAFFT per locus, IQ-TREE
+    core_tree  autoMLST-style core-gene tree              ~120 single-copy housekeeping
+                                                          proteins (BUSCO bacteria_odb10
+                                                          HMMs) of the isolate, its closest
+                                                          type strains and the GTDB
+                                                          reference: prodigal + hmmsearch,
+                                                          MAFFT per gene, IQ-TREE
+    cgview     circular genome map                        CGView (Stothard lab) from the
+                                                          Bakta annotation, CARD / AMR /
+                                                          virulence hits, GC content, skew
+
+ont_wgs_pipeline.py runs them at the end of every run. On a finished run:
+
+    python wgs_extras.py --results RESULTS_DIR [--work_dir UPLOAD/_wgs_work]
+                         [--tools card,mlst_tree,core_tree,cgview] [--samples A,B]
+                         [--db_paths db_paths.json] [--threads 8]
+
+which updates wgs_results.json, the per-sample result.json, the CSV tables and
+wgs_report.html in place. Every step is skipped with a warning when its tool is
+missing; none of them can fail the run.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from collections import Counter, defaultdict
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+ALL_TOOLS = ("card", "mlst_tree", "core_tree", "cgview")
+H = SimpleNamespace()     # find_tool, run, log, warn, progress, read_fasta, write_fasta,
+#                           fetch_genome, run_abricate, tool_version  (bound by the caller)
+
+BUSCO_SET = "bacteria_odb10"
+BUSCO_BASE = "https://busco-data.ezlab.org/v5/data"
+BUSCO_FALLBACK = "bacteria_odb10.2024-01-08.tar.gz"
+EXTRAS_VERSION = 1
+
+
+def bind(**kw):
+    for k, v in kw.items():
+        setattr(H, k, v)
+
+
+def _iqtree():
+    return H.find_tool("iqtree3") or H.find_tool("iqtree2") or H.find_tool("iqtree")
+
+
+def _plain(src: Path, dest: Path) -> Path:
+    """An uncompressed copy (prodigal and CGView read plain FASTA only)."""
+    if not str(src).endswith(".gz"):
+        return src
+    if not dest.exists() or dest.stat().st_size == 0:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(src, "rb") as a, open(dest, "wb") as b:
+            shutil.copyfileobj(a, b, 8 << 20)
+    return dest
+
+
+_COMP = str.maketrans("ACGTNacgtnRYKMrykmSWsw", "TGCANtgcanYRMKyrmkSWsw")
+
+
+def revcomp(s: str) -> str:
+    return s.translate(_COMP)[::-1]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  CARD
+# ══════════════════════════════════════════════════════════════════════════════
+def card_screen(asm: Path, sdir: Path, threads: int, logf: Path) -> list[dict] | None:
+    """CARD nucleotide homolog models through abricate (≥ 80 % identity / coverage).
+    Variant (point-mutation) models need RGI; AMRFinderPlus covers those for the
+    species it knows."""
+    hits = H.run_abricate(asm, sdir, "card", threads, logf, minid=80, mincov=80)
+    if hits is None:
+        return None
+    for h in hits:
+        # RESISTANCE holds "drug_class;drug_class"; CARD names species-specific
+        # alleles "Escherichia_coli_acrA" → acrA (E. coli)
+        h["drug_class"] = (h.get("resistance") or "").replace("_", " ").replace(";", "; ")
+        h["card_name"] = h.get("gene", "")
+        m = re.match(r"^([A-Z][a-z]+)_([a-z]+)_(.+)$", h["card_name"])
+        if m:
+            h["gene"] = f"{m.group(3)} ({m.group(1)[0]}. {m.group(2)})"
+    return hits
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  7-gene MLST tree
+# ══════════════════════════════════════════════════════════════════════════════
+def mlst_datadir() -> Path | None:
+    t = H.find_tool("mlst")
+    if not t:
+        return None
+    d = t.bindir.parent / "db" / "pubmlst"
+    if d.is_dir():
+        return d
+    try:
+        p = subprocess.run([str(t.path), "--help"], capture_output=True, text=True,
+                           timeout=60, env=t.env())
+        m = re.search(r"--datadir.*?default '([^']+)'", (p.stdout or "") + (p.stderr or ""))
+        if m and Path(m.group(1)).is_dir():
+            return Path(m.group(1))
+    except Exception:
+        pass
+    return None
+
+
+def read_profiles(scheme_dir: Path) -> tuple[list[str], list[dict]]:
+    f = scheme_dir / f"{scheme_dir.name}.txt"
+    if not f.exists():
+        return [], []
+    with open(f, newline="") as fh:
+        rows = list(csv.reader(fh, delimiter="\t"))
+    if not rows:
+        return [], []
+    head = rows[0]
+    genes = [h for h in head[1:] if h and h.lower() not in ("clonal_complex", "cc", "lineage",
+                                                             "species", "mlst_clade")]
+    gi = [head.index(g) for g in genes]
+    cci = next((i for i, h in enumerate(head) if h.lower() in ("clonal_complex", "cc")), None)
+    out = []
+    for r in rows[1:]:
+        if not r or not r[0].strip().isdigit():
+            continue
+        al = []
+        for i in gi:
+            v = r[i].strip() if i < len(r) else ""
+            al.append(int(v) if v.isdigit() else None)
+        out.append({"st": int(r[0]), "alleles": al,
+                    "cc": (r[cci].strip() if cci is not None and cci < len(r) else "")})
+    return genes, out
+
+
+def read_alleles(tfa: Path, want: set[int]) -> dict[int, str]:
+    out = {}
+    if not tfa.exists():
+        return out
+    for name, seq in H.read_fasta(tfa):
+        m = re.search(r"[_-](\d+)$", name.split()[0])
+        if m and int(m.group(1)) in want:
+            out[int(m.group(1))] = seq.upper()
+    return out
+
+
+def parse_mlst_alleles(txt: str) -> dict[str, str]:
+    """'adk(10) fumC(~11) gyrB(4?) icd(-)' → {gene: token}."""
+    return {m.group(1): m.group(2) for m in re.finditer(r"(\S+?)\(([^)]*)\)", txt or "")}
+
+
+def allele_number(tok: str) -> int | None:
+    m = re.match(r"^[~]?(\d+)\??", (tok or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def extract_locus(asm: Path, query: str, work: Path, logf: Path, tag: str) -> str:
+    """The isolate's own copy of a locus: blastn of the closest known allele against
+    the assembly, the hit stretched to the allele's full length."""
+    bn = H.find_tool("blastn")
+    if not bn or not query:
+        return ""
+    work.mkdir(parents=True, exist_ok=True)
+    q = work / f"{tag}.fa"
+    H.write_fasta(q, [(tag, query)])
+    outp = work / f"{tag}.tsv"
+    if H.run(bn, ["-query", q, "-subject", asm, "-outfmt",
+                  "6 sseqid sstart send qstart qend qlen bitscore", "-max_hsps", "1",
+                  "-evalue", "1e-20"], logf, stdout_to=outp, quiet_ok=True) != 0:
+        return ""
+    best = None
+    for line in outp.read_text().splitlines():
+        v = line.split("\t")
+        if len(v) >= 7 and (best is None or float(v[6]) > float(best[6])):
+            best = v
+    if not best:
+        return ""
+    sid, ss, se, qs, qe, ql = best[0], int(best[1]), int(best[2]), int(best[3]), \
+        int(best[4]), int(best[5])
+    seq = next((s for n, s in H.read_fasta(asm) if n.split()[0] == sid), "")
+    if not seq:
+        return ""
+    if ss <= se:
+        a, b = ss - (qs - 1), se + (ql - qe)
+        return seq[max(0, a - 1): b].upper()
+    a, b = se - (ql - qe), ss + (qs - 1)
+    return revcomp(seq[max(0, a - 1): b]).upper()
+
+
+def closest_sts(iso: list[int | None], profiles: list[dict], n: int) -> list[dict]:
+    """Closest STs by shared alleles, spread over levels (identical, single-locus
+    variants, double …) so the tree shows the neighbourhood, not a star of SLVs."""
+    by = defaultdict(list)
+    for p in profiles:
+        sh = sum(1 for a, b in zip(iso, p["alleles"]) if a is not None and a == b)
+        if sh:
+            by[sh].append(dict(p, shared=sh))
+    cap = max(4, n // 3)
+    out = []
+    for lvl in sorted(by, reverse=True):
+        take = sorted(by[lvl], key=lambda p: p["st"])
+        out += take[: (n - len(out)) if lvl == len(iso) else min(cap, n - len(out))]
+        if len(out) >= n:
+            break
+    return out
+
+
+def _mafft_concat(blocks: dict[str, dict[str, str]], order: list[str], names: list[str],
+                  work: Path, threads: int, logf: Path, amino: bool = False,
+                  min_frac: float = 0.5) -> tuple[list[tuple[str, str]], list[dict]]:
+    """Align each locus with MAFFT, drop gappy columns, concatenate (missing = gaps)."""
+    mafft = H.find_tool("mafft")
+    cat = {nm: [] for nm in names}
+    parts = []
+    work.mkdir(parents=True, exist_ok=True)
+    for li, locus in enumerate(order):
+        recs = [(nm, blocks[locus][nm]) for nm in names if blocks[locus].get(nm)]
+        if len(recs) < 3:
+            continue
+        ids = {f"t{i}": nm for i, (nm, _) in enumerate(recs)}
+        fa = work / f"l{li}.fa"
+        H.write_fasta(fa, [(f"t{i}", s) for i, (_, s) in enumerate(recs)])
+        aln = work / f"l{li}.aln"
+        if mafft:
+            args = ["--auto", "--thread", max(1, int(threads)), "--quiet"]
+            if amino:
+                args += ["--amino"]
+            if H.run(mafft, args + [fa], logf, stdout_to=aln, quiet_ok=True) != 0:
+                continue
+            al = {ids[n]: s.upper() for n, s in H.read_fasta(aln)}
+        else:                                            # equal-length loci only
+            if len({len(s) for _, s in recs}) != 1:
+                continue
+            al = dict(recs)
+        if not al:
+            continue
+        L = len(next(iter(al.values())))
+        keep = [j for j in range(L) if sum(1 for s in al.values() if s[j] not in "-X?")
+                >= min_frac * len(al)]
+        if not keep:
+            continue
+        for nm in names:
+            s = al.get(nm)
+            cat[nm].append("".join(s[j] for j in keep) if s else "-" * len(keep))
+        parts.append({"locus": locus, "length": len(keep), "taxa": len(al)})
+    return [(nm, "".join(cat[nm])) for nm in names], parts
+
+
+def _iqtree_run(aln: Path, pre: Path, model: list, threads: int, logf: Path,
+                timeout: int = 4 * 3600) -> tuple[str, str]:
+    iq = _iqtree()
+    if not iq:
+        return "", ""
+    import os
+    nt = max(1, min(8, int(threads), os.cpu_count() or 1))
+    if H.run(iq, ["-s", aln] + model + ["-B", "1000", "-T", nt,
+                                        "--prefix", pre, "-redo", "-quiet", "--seed", "12345"],
+             logf, timeout=timeout, quiet_ok=True) != 0:
+        return "", ""
+    tf = Path(str(pre) + ".treefile")
+    if not tf.exists():
+        return "", ""
+    best = ""
+    iqf = Path(str(pre) + ".iqtree")
+    if iqf.exists():
+        m = re.search(r"Best-fit model according to BIC:\s*(\S+)", iqf.read_text())
+        if not m:
+            m = re.search(r"Model of substitution:\s*(\S+)", iqf.read_text())
+        best = m.group(1) if m else ""
+    return tf.read_text().strip(), best
+
+
+def _root_and_name(nwk: str, ids: dict[str, str]) -> str:
+    import wgs_taxonomy as WT
+    t = WT.midpoint_root(WT.parse_newick(nwk))
+    for lf in WT.leaves(t):
+        lf.name = ids.get(lf.name, lf.name)
+    return WT.to_newick(t)
+
+
+def mlst_tree(samples: list[dict], out_dir: Path, threads: int, logf: Path,
+              n_sts: int = 30) -> dict[str, dict]:
+    """samples: [{"sample", "asm", "mlst"}]. One tree per scheme with every isolate
+    of the run typed by it. Returns {sample: result dict}."""
+    res: dict[str, dict] = {}
+    ddir = mlst_datadir()
+    if not ddir:
+        H.warn("mlst (or its PubMLST data folder) not found — MLST tree skipped")
+        return res
+    if not (H.find_tool("mafft") and _iqtree()):
+        H.warn("MAFFT / IQ-TREE not installed (setup_wgs.sh: ngamp-phylo) — MLST tree skipped")
+        return res
+    by_scheme = defaultdict(list)
+    for s in samples:
+        sc = (s.get("mlst") or {}).get("scheme", "")
+        if sc and sc != "-":
+            by_scheme[sc].append(s)
+        else:
+            res[s["sample"]] = {"status": "no MLST scheme matched this genome"}
+    for scheme, group in by_scheme.items():
+        sdir = ddir / scheme
+        genes, profiles = read_profiles(sdir)
+        if not genes:
+            for s in group:
+                res[s["sample"]] = {"status": f"scheme {scheme}: profile table not found"}
+            continue
+        H.log(f"  MLST tree — scheme {scheme}: {len(group)} isolate(s), "
+              f"{len(profiles)} STs in the profile table")
+        tw = out_dir / "_work" / scheme
+        blocks = {g: {} for g in genes}
+        names, ids, isolates = [], {}, []
+        picked: dict[int, dict] = {}
+        for s in group:
+            toks = parse_mlst_alleles(s["mlst"].get("alleles", ""))
+            nums = [allele_number(toks.get(g, "")) for g in genes]
+            exact = [bool(re.fullmatch(r"\d+", toks.get(g, "").strip())) for g in genes]
+            st = str(s["mlst"].get("st") or "-")
+            lab = f"{s['sample']} (ST{st})" if st not in ("-", "") else f"{s['sample']} (new ST)"
+            tid = f"i{len(isolates)}"
+            names.append(tid)
+            ids[tid] = lab
+            isolates.append(lab)
+            for gi, g in enumerate(genes):
+                ref_n = nums[gi] if nums[gi] is not None else 1
+                al = read_alleles(sdir / f"{g}.tfa", {ref_n})
+                seq = al.get(ref_n, "")
+                if not exact[gi]:                    # novel / partial / missing allele
+                    seq = extract_locus(Path(s["asm"]), seq, tw / "loci", logf,
+                                        f"{s['sample']}_{g}") or ""
+                blocks[g][tid] = seq
+            for p in closest_sts([n if e else None for n, e in zip(nums, exact)], profiles,
+                                 n_sts if len(group) == 1 else max(10, n_sts // len(group))):
+                picked.setdefault(p["st"], p)
+        picked_l = sorted(picked.values(), key=lambda p: (-p["shared"], p["st"]))[:max(n_sts, 40)]
+        want = defaultdict(set)
+        for p in picked_l:
+            for g, a in zip(genes, p["alleles"]):
+                if a is not None:
+                    want[g].add(a)
+        seqs = {g: read_alleles(sdir / f"{g}.tfa", want[g]) for g in genes}
+        st_rows = []
+        for p in picked_l:
+            tid = f"st{p['st']}"
+            names.append(tid)
+            ids[tid] = f"ST{p['st']}" + (f" ({p['cc']})" if p.get("cc") else "")
+            for g, a in zip(genes, p["alleles"]):
+                blocks[g][tid] = seqs[g].get(a, "") if a is not None else ""
+            st_rows.append({"st": p["st"], "clonal_complex": p.get("cc", ""),
+                            "shared_alleles": p["shared"], "profile": " ".join(
+                                f"{g}({a if a is not None else '-'})"
+                                for g, a in zip(genes, p["alleles"]))})
+        if len(names) < 4:
+            for s in group:
+                res[s["sample"]] = {"status": "fewer than 4 sequences — no tree"}
+            continue
+        cat, parts = _mafft_concat(blocks, genes, names, tw / "aln", threads, logf, min_frac=0.0)
+        odir = out_dir / scheme
+        odir.mkdir(parents=True, exist_ok=True)
+        aln = odir / f"mlst_{scheme}_concatenated.fasta"
+        H.write_fasta(aln, cat)
+        nwk, model = _iqtree_run(aln, tw / "iq", ["-m", "MFP"], threads, logf, timeout=3600)
+        if not nwk:
+            for s in group:
+                res[s["sample"]] = {"status": "IQ-TREE failed — see the log"}
+            continue
+        nwk = _root_and_name(nwk, ids)
+        (odir / f"mlst_{scheme}_tree.nwk").write_text(nwk + "\n")
+        H.write_fasta(aln, [(ids[n], s) for n, s in cat])
+        with open(odir / f"mlst_{scheme}_sts_in_tree.csv", "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=["st", "clonal_complex", "shared_alleles", "profile"])
+            w.writeheader()
+            w.writerows(st_rows)
+        shutil.rmtree(tw, ignore_errors=True)
+        meth = (f"{len(genes)} housekeeping loci of the PubMLST {scheme} scheme "
+                f"({sum(p['length'] for p in parts)} bp concatenated), MAFFT per locus, "
+                f"IQ-TREE ML ({model or 'ModelFinder'}; 1000 ultrafast bootstraps), "
+                "midpoint-rooted")
+        for s in group:
+            res[s["sample"]] = {"status": "ok", "scheme": scheme, "genes": genes,
+                                "newick": nwk, "method": meth, "isolates": isolates,
+                                "n_sts": len(picked_l),
+                                "closest": st_rows[:8],
+                                "files": {"tree": str(odir / f"mlst_{scheme}_tree.nwk"),
+                                          "alignment": str(aln)}}
+    return res
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  autoMLST-style core-gene tree
+# ══════════════════════════════════════════════════════════════════════════════
+def ensure_busco(db_root: Path) -> Path | None:
+    """BUSCO bacteria_odb10 (124 single-copy markers, 6 MB), downloaded once."""
+    d = db_root / "busco" / BUSCO_SET
+    hmm = d / f"{BUSCO_SET}.hmm"
+    if hmm.exists() and (d / "scores_cutoff").exists():
+        return d
+    name = BUSCO_FALLBACK
+    try:
+        with urllib.request.urlopen(f"{BUSCO_BASE}/file_versions.tsv", timeout=60) as r:
+            for line in r.read().decode().splitlines():
+                v = line.split("\t")
+                if v and v[0] == BUSCO_SET and len(v) > 1:
+                    name = f"{BUSCO_SET}.{v[1]}.tar.gz"
+    except Exception:
+        pass
+    try:
+        (db_root / "busco").mkdir(parents=True, exist_ok=True)
+        tgz = db_root / "busco" / name
+        H.log(f"  downloading BUSCO {BUSCO_SET} marker HMMs ({name})")
+        req = urllib.request.Request(f"{BUSCO_BASE}/lineages/{name}",
+                                     headers={"User-Agent": "NextGen-Amplicon"})
+        with urllib.request.urlopen(req, timeout=600) as r, open(tgz, "wb") as fh:
+            shutil.copyfileobj(r, fh)
+        with tarfile.open(tgz) as tf:
+            for m in tf.getmembers():
+                if m.name.startswith(BUSCO_SET + "/") and (m.isfile() or m.isdir()) and \
+                        ".." not in m.name and not m.name.startswith("/"):
+                    tf.extract(m, db_root / "busco")
+        tgz.unlink()
+    except Exception as e:
+        H.warn(f"BUSCO {BUSCO_SET} markers could not be downloaded ({e}) — core-gene tree skipped")
+        return None
+    return build_busco_hmm(d)
+
+
+def build_busco_hmm(d: Path) -> Path | None:
+    hmm = d / f"{BUSCO_SET}.hmm"
+    files = sorted((d / "hmms").glob("*.hmm"))
+    if not files:
+        return None
+    with open(hmm, "w") as out:
+        for f in files:
+            out.write(f.read_text())
+    return d
+
+
+def busco_info(d: Path) -> tuple[dict[str, float], dict[str, str]]:
+    cut, desc = {}, {}
+    for line in (d / "scores_cutoff").read_text().splitlines():
+        v = line.split()
+        if len(v) >= 2:
+            cut[v[0]] = float(v[1])
+    lf = d / "links_to_ODB10.txt"
+    if lf.exists():
+        for line in lf.read_text().splitlines():
+            v = line.split("\t")
+            if len(v) >= 2:
+                desc[v[0]] = v[1]
+    return cut, desc
+
+
+def proteins(genome: Path, cache_faa: Path, tmp: Path, logf: Path) -> Path | None:
+    if cache_faa.exists() and cache_faa.stat().st_size > 1000:
+        return cache_faa
+    pr = H.find_tool("prodigal")
+    if not pr:
+        return None
+    cache_faa.parent.mkdir(parents=True, exist_ok=True)
+    fa = _plain(genome, tmp / (genome.name.replace(".gz", "")))
+    total = sum(len(s) for _, s in H.read_fasta(fa))
+    part = cache_faa.with_suffix(".part")
+    args = ["-i", fa, "-a", part, "-o", tmp / "prodigal.gff", "-f", "gff", "-q"]
+    if total < 200_000:                          # too short to train: anonymous mode
+        args += ["-p", "meta"]
+    rc = H.run(pr, args, logf, timeout=3600, quiet_ok=True)
+    if fa != genome:
+        fa.unlink(missing_ok=True)
+    if rc != 0 or not part.exists():
+        return None
+    part.replace(cache_faa)
+    return cache_faa
+
+
+def marker_hits(faa: Path, busco: Path, cut: dict[str, float], threads: int, logf: Path,
+                cache_tbl: Path) -> dict[str, str]:
+    """{marker: protein id} for markers found once above the BUSCO score cut-off;
+    markers found more than once (paralogues) are left out for this genome."""
+    hs = H.find_tool("hmmsearch")
+    if not hs:
+        return {}
+    if not (cache_tbl.exists() and cache_tbl.stat().st_mtime >= faa.stat().st_mtime):
+        cache_tbl.parent.mkdir(parents=True, exist_ok=True)
+        part = cache_tbl.with_suffix(".part")
+        if H.run(hs, ["--cpu", max(1, min(8, int(threads))), "--noali", "-E", "1e-10",
+                      "--tblout", part, busco / f"{BUSCO_SET}.hmm", faa], logf,
+                 stdout_to=cache_tbl.with_suffix(".out"), quiet_ok=True) != 0:
+            return {}
+        part.replace(cache_tbl)
+        cache_tbl.with_suffix(".out").unlink(missing_ok=True)
+    hits = defaultdict(list)
+    for line in cache_tbl.read_text().splitlines():
+        if line.startswith("#"):
+            continue
+        v = line.split()
+        if len(v) < 6:
+            continue
+        prot, marker, score = v[0], v[2], float(v[5])
+        if score >= cut.get(marker, 0) * 0.9:
+            hits[marker].append((score, prot))
+    out = {}
+    for m, h in hits.items():
+        h.sort(reverse=True)
+        # a second copy scoring within 90 % of the best = a real paralogue
+        if len(h) > 1 and h[1][0] >= 0.9 * h[0][0]:
+            continue
+        out[m] = h[0][1]
+    return out
+
+
+def core_tree(groups: list[dict], out_dir: Path, cache: Path, db_root: Path, threads: int,
+              logf: Path, min_presence: float = 0.8) -> dict[str, dict]:
+    """groups: [{"name", "isolates": [(sample, asm)], "refs": [(label, accession)]}].
+    Returns {sample: result dict}."""
+    res: dict[str, dict] = {}
+    need = [t for t in ("prodigal", "hmmsearch", "mafft") if not H.find_tool(t)]
+    if need or not _iqtree():
+        H.warn(f"{', '.join(need + ([] if _iqtree() else ['iqtree']))} not installed "
+               "(setup_wgs.sh: ngamp-phylo) — core-gene tree skipped")
+        return res
+    busco = ensure_busco(db_root)
+    if not busco:
+        return res
+    cut, desc = busco_info(busco)
+    for gr in groups:
+        gname = re.sub(r"[^\w.-]+", "_", gr["name"]) or "group"
+        tw = out_dir / "_work" / gname
+        tw.mkdir(parents=True, exist_ok=True)
+        genomes = []                                   # (tid, label, faa, kind)
+        for S, asm in gr["isolates"]:
+            faa = proteins(Path(asm), tw / f"{S}.faa", tw, logf)
+            if faa:
+                genomes.append((f"g{len(genomes)}", f"{S} (this isolate)", faa, "isolate", S))
+        for lab, acc in gr["refs"]:
+            gp = H.fetch_genome(acc, cache)
+            if not gp:
+                continue
+            faa = proteins(Path(gp), cache / "proteins" / f"{acc}.faa", tw, logf)
+            if faa:
+                genomes.append((f"g{len(genomes)}", lab, faa, "reference", acc))
+        iso_ids = [g for g in genomes if g[3] == "isolate"]
+        if not iso_ids or len(genomes) < 4:
+            for S, _ in gr["isolates"]:
+                res[S] = {"status": "fewer than 4 genomes with predicted proteins — no tree"}
+            continue
+        H.log(f"  Core-gene tree — {gr['name']}: {len(genomes)} genomes, "
+              f"{len(cut)} BUSCO markers")
+        found = {}
+        for tid, lab, faa, kind, key in genomes:
+            ctbl = (tw / f"{key}.tbl") if kind == "isolate" else \
+                (cache / "proteins" / f"{key}.{BUSCO_SET}.tbl")
+            found[tid] = marker_hits(faa, busco, cut, threads, logf, ctbl)
+        n = len(genomes)
+        cnt = Counter(m for f in found.values() for m in f)
+        markers = sorted(m for m, c in cnt.items() if c >= min_presence * n
+                         and all(m in found[g[0]] for g in iso_ids))
+        if len(markers) < 20:
+            for S, _ in gr["isolates"]:
+                res[S] = {"status": f"only {len(markers)} shared single-copy markers — no tree"}
+            continue
+        seqs = {}
+        for tid, lab, faa, kind, key in genomes:
+            want = {found[tid][m]: m for m in markers if m in found[tid]}
+            for name, s in H.read_fasta(faa):
+                pid = name.split()[0]
+                if pid in want:
+                    seqs.setdefault(want[pid], {})[tid] = s.rstrip("*").upper()
+        names = [g[0] for g in genomes]
+        cat, parts = _mafft_concat({m: seqs.get(m, {}) for m in markers}, markers, names,
+                                   tw / "aln", threads, logf, amino=True, min_frac=0.5)
+        if len(parts) < 20:
+            for S, _ in gr["isolates"]:
+                res[S] = {"status": "too few markers aligned — no tree"}
+            continue
+        ids = {g[0]: g[1] for g in genomes}
+        odir = out_dir / gname
+        odir.mkdir(parents=True, exist_ok=True)
+        aln = tw / "core_concatenated.faa"
+        H.write_fasta(aln, cat)
+        nwk, model = _iqtree_run(aln, tw / "iq", ["-m", "LG+F+G4"], threads, logf)
+        if not nwk:
+            for S, _ in gr["isolates"]:
+                res[S] = {"status": "IQ-TREE failed — see the log"}
+            continue
+        nwk = _root_and_name(nwk, ids)
+        (odir / f"core_genes_{gname}_tree.nwk").write_text(nwk + "\n")
+        H.write_fasta(odir / f"core_genes_{gname}_concatenated.faa",
+                      [(ids[n_], s) for n_, s in cat])
+        with open(odir / f"core_genes_{gname}_markers.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["busco_id", "protein", "aligned_columns", "genomes"])
+            for p in parts:
+                w.writerow([p["locus"], desc.get(p["locus"], ""), p["length"], p["taxa"]])
+        with open(odir / f"core_genes_{gname}_genomes.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["genome", "kind", "accession_or_sample", "markers_found"])
+            for tid, lab, faa, kind, key in genomes:
+                w.writerow([lab, kind, key, sum(1 for m in markers if m in found[tid])])
+        if not getattr(H, "keep_intermediate", False):
+            shutil.rmtree(tw, ignore_errors=True)
+        L = sum(p["length"] for p in parts)
+        meth = (f"{len(parts)} single-copy housekeeping proteins (BUSCO {BUSCO_SET}; "
+                f"{L:,} aligned amino acids) from {n} genomes — prodigal, hmmsearch "
+                f"above the BUSCO score cut-offs, MAFFT per protein, columns with ≥ 50 % "
+                f"residues kept, IQ-TREE ML ({model or 'LG+F+G4'}; 1000 ultrafast "
+                "bootstraps), midpoint-rooted")
+        isolates = [g[1] for g in iso_ids]
+        for S, _ in gr["isolates"]:
+            res[S] = {"status": "ok", "group": gr["name"], "newick": nwk, "method": meth,
+                      "isolates": isolates, "n_genomes": n, "n_markers": len(parts),
+                      "aligned_aa": L, "markers": [desc.get(p["locus"], p["locus"])
+                                                  for p in parts],
+                      "files": {"tree": str(odir / f"core_genes_{gname}_tree.nwk")}}
+    return res
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  CGView circular map
+# ══════════════════════════════════════════════════════════════════════════════
+COG_COLORS = {"J": "rgb(128,0,0)", "K": "rgb(0,0,128)", "L": "rgb(128,0,128)",
+              "D": "rgb(185,148,101)", "O": "rgb(0,170,170)", "M": "rgb(0,128,128)",
+              "N": "rgb(0,0,255)", "P": "rgb(234,165,42)", "T": "rgb(190,152,253)",
+              "C": "rgb(128,128,0)", "G": "rgb(0,200,0)", "E": "rgb(0,128,0)",
+              "F": "rgb(255,0,255)", "H": "rgb(241,199,200)", "I": "rgb(255,0,0)",
+              "Q": "rgb(205,205,0)", "R": "rgb(128,128,128)", "S": "rgb(192,192,192)",
+              "V": "rgb(230,100,60)", "U": "rgb(100,60,30)", "W": "rgb(60,140,200)",
+              "X": "rgb(255,140,0)"}
+COG_NAMES = {"J": "translation", "K": "transcription", "L": "replication, repair",
+             "D": "cell cycle", "O": "chaperones, PTM", "M": "cell wall / membrane",
+             "N": "motility", "P": "inorganic ion transport", "T": "signal transduction",
+             "C": "energy production", "G": "carbohydrates", "E": "amino acids",
+             "F": "nucleotides", "H": "coenzymes", "I": "lipids", "Q": "secondary metabolites",
+             "R": "general function", "S": "function unknown", "V": "defence",
+             "U": "secretion", "W": "extracellular structures", "X": "mobilome"}
+CDS_FWD, CDS_REV = "rgb(40,90,170)", "rgb(90,150,210)"
+TRNA, RRNA = "rgb(153,0,0)", "rgb(153,0,153)"
+CARD_COL, AMR_COL, VF_COL = "rgb(210,30,30)", "rgb(140,0,60)", "rgb(230,140,0)"
+CONTIG_COLS = ("rgb(110,110,110)", "rgb(185,185,185)")
+GC_POS, GC_NEG = "rgb(0,0,0)", "rgb(0,0,0)"
+SK_POS, SK_NEG = "rgb(0,153,0)", "rgb(153,0,153)"
+
+
+def _x(s) -> str:
+    # CGView reads ISO-8859-1: keep the text ASCII
+    s = (str(s).replace("—", "-").replace("–", "-").replace("−", "-").replace("·", "|")
+         .replace("≥", ">=").replace("’", "'"))
+    s = s.encode("ascii", "replace").decode()
+    return (str(s).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def read_gff_features(gff: Path) -> list[dict]:
+    out = []
+    if not gff or not gff.exists():
+        return out
+    for line in gff.read_text(errors="replace").splitlines():
+        if line.startswith("##FASTA"):
+            break
+        if line.startswith("#"):
+            continue
+        v = line.split("\t")
+        if len(v) < 9 or v[2] not in ("CDS", "tRNA", "rRNA", "tmRNA"):
+            continue
+        attrs = dict(kv.split("=", 1) for kv in v[8].split(";") if "=" in kv)
+        cog = ""
+        for x in attrs.get("Dbxref", "").split(","):
+            if re.fullmatch(r"COG:[A-Z]+", x):            # COG:J (functional category)
+                cog = x[4]
+        out.append({"contig": v[0], "start": int(v[3]), "end": int(v[4]), "strand": v[6],
+                    "type": v[2], "gene": attrs.get("gene", ""), "cog": cog})
+    return out
+
+
+def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
+               marks: list[tuple[str, str, int, int, str, str]], title: str,
+               size: int = 3000) -> tuple[str, dict]:
+    """CGView XML. contigs: [(name, seq)] drawn end to end; feats: Bakta GFF features;
+    marks: [(ring, contig, start, end, strand, label)] for CARD / AMR / VF hits."""
+    off, pos = {}, 0
+    for n, s in contigs:
+        off[n] = pos
+        pos += len(s)
+    L = pos
+    R = int(size * 0.31)
+    head = (f'<?xml version="1.0" encoding="ISO-8859-1"?>\n<cgview backboneRadius="{R}" '
+            f'backboneColor="rgb(102,102,102)" backboneThickness="8" featureSlotSpacing="4" '
+            f'labelLineLength="120" labelPlacementQuality="better" labelLineThickness="3" '
+            f'rulerPadding="30" tickThickness="4" arrowheadLength="5" '
+            f'rulerFont="SansSerif, plain, 26" rulerFontColor="rgb(0,0,0)" '
+            f'labelFont="SansSerif, bold, 26" isLinear="false" minimumFeatureLength="0.5" '
+            f'sequenceLength="{L}" height="{size}" width="{size}" globalLabel="true" '
+            f'moveInnerLabelsToOuter="true" featureThickness="34" tickLength="16" '
+            f'useInnerLabels="false" shortTickColor="rgb(0,51,0)" longTickColor="rgb(0,51,0)" '
+            f'zeroTickColor="rgb(0,51,0)" showBorder="false" backgroundColor="white" '
+            f'tickDensity="0.5">\n')
+    o = [head]
+
+    def slot(strand, items, thick=None):
+        if not items:
+            return
+        o.append(f'<featureSlot strand="{strand}" showShading="false"'
+                 + (f' featureThickness="{thick}"' if thick else "") + ">\n")
+        o.extend(items)
+        o.append("</featureSlot>\n")
+
+    def feat(color, a, b, deco, label=""):
+        lab = f' label="{_x(label)}" showLabel="true"' if label else ""
+        return (f'<feature color="{color}" decoration="{deco}"{lab}>'
+                f'<featureRange start="{max(1, a)}" stop="{max(1, min(L, b))}"/></feature>\n')
+
+    # outer: marked genes (CARD / AMR / VF) with labels
+    for ring, col in (("card", CARD_COL), ("amr", AMR_COL), ("vf", VF_COL)):
+        items = []
+        for r, c, a, b, st, lab in marks:
+            if r == ring and c in off:
+                items.append(feat(col, off[c] + a, off[c] + b,
+                                  "clockwise-arrow" if st == "+" else
+                                  "counterclockwise-arrow" if st == "-" else "arc", lab))
+        slot("direct", items)
+    # CDS forward / reverse, coloured by COG category where Bakta gives one
+    cats = Counter()
+    for strand, sgn, base in (("direct", "+", CDS_FWD), ("reverse", "-", CDS_REV)):
+        items = []
+        for f in feats:
+            if f["type"] != "CDS" or f["strand"] != sgn or f["contig"] not in off:
+                continue
+            col = COG_COLORS.get(f["cog"], base)
+            if f["cog"] in COG_COLORS:
+                cats[f["cog"]] += 1
+            items.append(feat(col, off[f["contig"]] + f["start"], off[f["contig"]] + f["end"],
+                              "clockwise-arrow" if sgn == "+" else "counterclockwise-arrow"))
+        slot(strand, items)
+    # RNA genes
+    items = [feat(TRNA if f["type"] in ("tRNA", "tmRNA") else RRNA, off[f["contig"]] + f["start"],
+                  off[f["contig"]] + f["end"], "arc") for f in feats
+             if f["type"] != "CDS" and f["contig"] in off]
+    slot("reverse", items)
+    # contigs
+    if len(contigs) > 1:
+        items = [feat(CONTIG_COLS[i % 2], off[n] + 1, off[n] + len(s), "arc",
+                      n if len(s) >= L * 0.03 else "") for i, (n, s) in enumerate(contigs)]
+        slot("reverse", items, thick=14)
+    # GC content and GC skew (deviation from the genome average, CGView style)
+    seq = "".join(s for _, s in contigs).upper()
+    win = 10000 if L > 1_000_000 else 1000 if L > 100_000 else 200
+    step = max(1, win // 4) if L < 1_000_000 else max(1, L // 2000)
+    vals_gc, vals_sk = [], []
+    for i in range(0, L, step):
+        w = seq[max(0, i - win // 2): i + win // 2]
+        g, c = w.count("G"), w.count("C")
+        at = w.count("A") + w.count("T")
+        vals_gc.append((i, (g + c) / (g + c + at) if g + c + at else 0))
+        vals_sk.append((i, (g - c) / (g + c) if g + c else 0))
+    for vals, pos_c, neg_c in ((vals_gc, GC_POS, GC_NEG), (vals_sk, SK_POS, SK_NEG)):
+        if not vals:
+            continue
+        avg = sum(v for _, v in vals) / len(vals)
+        dev = max(1e-9, max(abs(v - avg) for _, v in vals))
+        rng = []
+        for i, v in vals:
+            h = abs(v - avg) * 0.5 / dev
+            up = v >= avg
+            rng.append(f'<featureRange start="{i + 1}" stop="{min(L, i + step)}" '
+                       f'color="{pos_c if up else neg_c}" proportionOfThickness="{max(h, .02):.4f}" '
+                       f'radiusAdjustment="{(0.5 + h / 2) if up else (0.5 - h / 2):.4f}"/>\n')
+        o.append('<featureSlot strand="reverse" showShading="false" featureThickness="70">\n'
+                 '<feature decoration="arc" opacity="1.0">\n' + "".join(rng) +
+                 "</feature>\n</featureSlot>\n")
+    # legends
+    o.append(f'<legend position="lower-center" backgroundOpacity="0.8"><legendItem '
+             f'textAlignment="center" font="SansSerif, bold, 56" text="{_x(title)}"/></legend>\n')
+    li = []
+    seen = {r for r, *_ in marks}
+    for key, col, txt in (("card", CARD_COL, "CARD resistance gene"),
+                          ("amr", AMR_COL, "AMRFinderPlus AMR gene"),
+                          ("vf", VF_COL, "Virulence factor (VFDB)")):
+        if key in seen:
+            li.append((col, txt))
+    if cats:
+        li += [(COG_COLORS[k], f"COG {k}: {COG_NAMES.get(k, '')}") for k in sorted(cats)]
+        li.append((CDS_FWD, "CDS, no COG category"))
+    else:
+        li += [(CDS_FWD, "CDS forward"), (CDS_REV, "CDS reverse")]
+    li += [(TRNA, "tRNA / tmRNA"), (RRNA, "rRNA"), (GC_POS, "GC content"),
+           (SK_POS, "GC skew +"), (SK_NEG, "GC skew -")]
+    if len(contigs) > 1:
+        li.append((CONTIG_COLS[0], "contigs (alternating)"))
+    o.append('<legend position="upper-right" textAlignment="left" backgroundOpacity="0.8" '
+             'font="SansSerif, plain, 30">\n' + "".join(
+                 f'<legendItem text="{_x(t)}" drawSwatch="true" swatchColor="{c}"/>\n'
+                 for c, t in li) + "</legend>\n")
+    o.append(f'<legend position="upper-left" backgroundOpacity="0.8" font="SansSerif, plain, 32">'
+             f'<legendItem text="{_x(S)}"/><legendItem text="{L:,} bp, {len(contigs)} '
+             f'contig(s)"/><legendItem text="{len([f for f in feats if f["type"] == "CDS"]):,} '
+             f'CDS"/></legend>\n')
+    o.append("</cgview>\n")
+    return "".join(o), {"length": L, "cog_categories": dict(cats)}
+
+
+def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path) -> dict:
+    cg = H.find_tool("cgview")
+    if not cg:
+        H.warn("CGView not installed (setup_wgs.sh: ngamp-phylo cgview) — the report keeps "
+               "its built-in genome map")
+        return {"status": "CGView not installed"}
+    contigs = [(n.split()[0], s) for n, s in H.read_fasta(asm)]
+    if not contigs:
+        return {"status": "empty assembly"}
+    gff = None
+    for k in ("gff3",):
+        p = (r.get("bakta") or {}).get("files", {}).get(k)
+        if p and Path(p).exists():
+            gff = Path(p)
+    if gff is None and (sdir / "bakta").is_dir():
+        gff = next(iter(sorted((sdir / "bakta").glob("*.gff3"))), None)
+    feats = read_gff_features(gff) if gff else []
+    marks = []
+    for h in r.get("card") or []:
+        marks.append(("card", h.get("contig", ""), int(float(h.get("start") or 0)),
+                      int(float(h.get("end") or 0)), h.get("strand", ""), h.get("gene", "")))
+    for h in r.get("amrfinder") or []:
+        if h.get("type") == "AMR":
+            marks.append(("amr", h.get("contig", ""), int(float(h.get("start") or 0)),
+                          int(float(h.get("stop") or 0)), h.get("strand", ""), h.get("gene", "")))
+    for h in r.get("vfdb") or []:
+        marks.append(("vf", h.get("contig", ""), int(float(h.get("start") or 0)),
+                      int(float(h.get("end") or 0)), h.get("strand", ""), ""))
+    sp = (r.get("identification") or {}).get("species", "")
+    title = f"{S}" + (f" - {sp}" if sp else "")
+    xml, info = cgview_xml(S, contigs, feats, marks, title)
+    od = sdir / "cgview"
+    od.mkdir(parents=True, exist_ok=True)
+    xf = od / f"{S}_cgview.xml"
+    xf.write_text(xml, encoding="latin-1", errors="replace")
+    out = {"status": "ok", "files": {"xml": str(xf)}, "n_cds": sum(1 for f in feats if f["type"] == "CDS"),
+           "annotated": bool(feats), "marks": Counter(m[0] for m in marks), **info}
+    for fmt_ in ("png", "svg"):
+        f = od / f"{S}_cgview.{fmt_}"
+        if H.run(cg, ["-i", xf, "-o", f, "-f", fmt_], logf, timeout=1800, quiet_ok=True) == 0 \
+                and f.exists() and f.stat().st_size > 1000:
+            out["files"][fmt_] = str(f)
+    if "png" not in out["files"]:
+        out["status"] = "CGView did not draw the map — see the log"
+    # small copy for the report (the full PNG is 3000 px)
+    png = out["files"].get("png")
+    if png:
+        try:
+            from PIL import Image
+            im = Image.open(png)
+            im.thumbnail((1400, 1400))
+            im.save(od / f"{S}_cgview_small.png", optimize=True)
+            out["files"]["png_small"] = str(od / f"{S}_cgview_small.png")
+        except Exception:
+            pass
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Driver — used by the pipeline and the command line
+# ══════════════════════════════════════════════════════════════════════════════
+def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, cache: Path,
+               db_root: Path, logf: Path, ts_max: int = 10, progress=None) -> dict:
+    """Adds res["card"], res["mlst_tree"], res["core_tree"], res["cgview"] to every
+    sample that assembled. Returns {tool: n samples done}."""
+    P = progress or (lambda pct, lab: None)
+    ok = [r for r in results if r.get("status") == "ok"]
+    done = Counter()
+
+    def asm_of(r):
+        p = out / "samples" / r["sample"] / f"{r['sample']}_assembly.fasta"
+        return p if p.exists() else None
+
+    if "card" in tools:
+        for i, r in enumerate(ok):
+            a = asm_of(r)
+            if not a:
+                continue
+            P(0, f"[{r['sample']}] CARD resistance genes")
+            hits = card_screen(a, out / "samples" / r["sample"], threads, logf)
+            if hits is None:
+                H.warn("abricate (or its CARD database) not available — CARD screen skipped")
+                break
+            r["card"] = hits
+            done["card"] += 1
+    if "mlst_tree" in tools:
+        P(0, "MLST tree")
+        sm = [{"sample": r["sample"], "asm": str(asm_of(r)), "mlst": r.get("mlst") or {}}
+              for r in ok if asm_of(r)]
+        try:
+            mt = mlst_tree(sm, out / "mlst_tree", threads, logf)
+        except Exception as e:
+            import traceback
+            logf.parent.mkdir(parents=True, exist_ok=True)
+            with open(logf, "a") as fh:
+                fh.write(traceback.format_exc())
+            H.warn(f"MLST tree failed: {e}")
+            mt = {}
+        for r in ok:
+            if r["sample"] in mt:
+                r["mlst_tree"] = mt[r["sample"]]
+                done["mlst_tree"] += mt[r["sample"]].get("status") == "ok"
+    if "core_tree" in tools:
+        P(0, "Core-gene tree")
+        by_genus = defaultdict(list)
+        for r in ok:
+            idn = r.get("identification") or {}
+            g = (idn.get("genus") or (idn.get("species") or "").split(" ")[0] or "unknown")
+            g = re.sub(r"_[A-Z]+$", "", g)
+            by_genus[g].append(r)
+        groups = []
+        for g, rs in by_genus.items():
+            refs, seen = [], set()
+            import wgs_taxonomy as WT
+            for r in rs:
+                for t in (r.get("typestrain") or {}).get("type_strains", [])[:max(3, ts_max)]:
+                    acc = t.get("accession", "")
+                    if acc and acc not in seen:
+                        seen.add(acc)
+                        refs.append((WT.ts_label(t.get("organism", ""), t.get("strain", ""), acc),
+                                     acc))
+                sm = (r.get("sourmash") or [{}])[0] if r.get("sourmash") else {}
+                acc = re.sub(r"^(RS_|GB_)", "", sm.get("accession", "") or "")
+                if acc and acc not in seen and acc.split(".")[0][4:] not in \
+                        {a.split(".")[0][4:] for a in seen}:
+                    seen.add(acc)
+                    refs.append((f"{sm.get('gtdb_species') or sm.get('reference_name', '')} "
+                                 f"{acc}".strip(), acc))
+            groups.append({"name": g, "isolates": [(r["sample"], str(asm_of(r))) for r in rs
+                                                   if asm_of(r)], "refs": refs[:30]})
+        try:
+            ct = core_tree(groups, out / "core_gene_tree", cache, db_root, threads, logf)
+        except Exception as e:
+            import traceback
+            with open(logf, "a") as fh:
+                fh.write(traceback.format_exc())
+            H.warn(f"core-gene tree failed: {e}")
+            ct = {}
+        for r in ok:
+            if r["sample"] in ct:
+                r["core_tree"] = ct[r["sample"]]
+                done["core_tree"] += ct[r["sample"]].get("status") == "ok"
+    if "cgview" in tools:
+        for r in ok:
+            a = asm_of(r)
+            if not a:
+                continue
+            P(0, f"[{r['sample']}] CGView genome map")
+            try:
+                r["cgview"] = cgview_map(r["sample"], a, r, out / "samples" / r["sample"], logf)
+            except Exception as e:
+                H.warn(f"[{r['sample']}] CGView map failed: {e}")
+                r["cgview"] = {"status": f"failed: {e}"}
+            done["cgview"] += r["cgview"].get("status") == "ok"
+    for r in ok:
+        (r.setdefault("extras", {}))["version"] = EXTRAS_VERSION
+        for t in tools:
+            r["extras"][t] = True
+    return dict(done)
+
+
+def write_extra_tables(results: list[dict], out: Path, write_csv) -> None:
+    card = []
+    for r in results:
+        for h in r.get("card") or []:
+            card.append({"sample": r["sample"], **h})
+    if card or any("card" in r for r in results):
+        write_csv(out / "amr_card.csv", card, ["sample", "gene", "card_name", "drug_class", "product",
+                                               "identity", "coverage", "contig", "start",
+                                               "end", "strand", "accession"])
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Add assembly-only analyses to a finished ONT-WGS run")
+    ap.add_argument("--results", required=True)
+    ap.add_argument("--work_dir", default="")
+    ap.add_argument("--db_paths", default="")
+    ap.add_argument("--tools", default=",".join(ALL_TOOLS))
+    ap.add_argument("--samples", default="", help="comma-separated; default: every sample")
+    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--ref_cache", default=str(Path.home() / ".ngamp_wgs_refs"))
+    a = ap.parse_args(argv)
+    import ont_wgs_pipeline as OW
+    import wgs_taxonomy as WT
+    WT.bind(find_tool=OW.find_tool, run=OW.run, log=OW.log, warn=OW.warn,
+            fetch_genome=OW.fetch_ncbi_genome, read_fasta=OW.read_fasta,
+            write_fasta=OW.write_fasta)
+    bind(find_tool=OW.find_tool, run=OW.run, log=OW.log, warn=OW.warn,
+         read_fasta=OW.read_fasta, write_fasta=OW.write_fasta,
+         fetch_genome=OW.fetch_ncbi_genome, run_abricate=OW.run_abricate)
+    out = Path(a.results)
+    rj = out / "wgs_results.json"
+    if not rj.exists():
+        OW.log("ERROR: not a finished ONT-WGS result folder (wgs_results.json missing)")
+        return 2
+    results = json.loads(rj.read_text())
+    tools = [t.strip() for t in a.tools.split(",") if t.strip() in ALL_TOOLS]
+    if not tools:
+        OW.log(f"ERROR: --tools must name one or more of {', '.join(ALL_TOOLS)}")
+        return 2
+    want = {s.strip() for s in a.samples.split(",") if s.strip()}
+    sel = [r for r in results if not want or r["sample"] in want]
+    db_root = (Path(a.db_paths).resolve().parent if a.db_paths else
+               Path(__file__).resolve().parent / "databases") / "wgs"
+    logf = out / "logs_extras.log"
+    OW.log(f"  Adding {', '.join(tools)} to {len(sel)} sample(s) of {out.name}")
+
+    def prog(_p, lab):
+        OW.progress(50, lab)
+    OW.progress(2, "Starting")
+    done = run_extras(sel, out, tools, a.threads, Path(a.ref_cache), db_root, logf,
+                      progress=prog)
+    for r in sel:
+        sp = out / "samples" / r["sample"] / "result.json"
+        if sp.parent.is_dir():
+            sp.write_text(json.dumps(r, indent=1, default=str))
+    rj.write_text(json.dumps(results, indent=1, default=str))
+    OW.progress(92, "Writing tables")
+    OW.write_tables(results, out)
+    write_extra_tables(results, out, OW.write_csv)
+    try:
+        summ = json.loads((out / "summary.json").read_text())
+        tv = summ.setdefault("tool_versions", {})
+        for t in ("abricate", "mlst", "mafft", "iqtree3", "iqtree2", "iqtree", "prodigal",
+                  "hmmsearch", "cgview"):
+            v = OW.tool_version(t)
+            if v:
+                tv[t] = v
+        summ.setdefault("extras", [])
+        summ["extras"] = sorted(set(summ["extras"]) | set(tools))
+        summ["warnings"] = list(dict.fromkeys(summ.get("warnings", []) + OW.WARNINGS))
+        (out / "summary.json").write_text(json.dumps(summ, indent=2, default=str))
+    except Exception as e:
+        OW.warn(f"summary.json not updated: {e}")
+    OW.progress(96, "Rebuilding the report")
+    try:
+        import wgs_report
+        (out / "wgs_report.html").write_text(wgs_report.build_html(out), encoding="utf-8")
+    except Exception as e:
+        OW.warn(f"report not rebuilt: {e}")
+    OW.log("  done: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "nothing"))
+    OW.progress(100, "Complete")
+    return 0 if done else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

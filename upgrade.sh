@@ -182,7 +182,8 @@ if [[ $SKIP_WGS == 0 ]]; then
   env_has mobsuite mob_recon || W+=(mobsuite)
   env_has checkm2 checkm2 || W+=(checkm2)
   env_has ngamp-phylo iqtree || W+=(ngamp-phylo)
-  if [[ ${#W[@]} -eq 0 ]]; then ok "ONT WGS — Flye, Medaka, Bakta, MOB-suite, CheckM2, phylogeny"
+  env_has ngamp-typing cgview && env_has ngamp-typing prodigal || W+=(ngamp-typing)
+  if [[ ${#W[@]} -eq 0 ]]; then ok "ONT WGS — Flye, Medaka, Bakta, MOB-suite, CheckM2, phylogeny, core-gene tree / CGView"
   else miss "ONT WGS — missing: ${W[*]}"; add wgstools; fi
 fi
 
@@ -232,6 +233,7 @@ if [[ $SKIP_DBS == 0 ]]; then
   if [[ $SKIP_WGS == 0 ]]; then
     WM=()
     for k in gtdb_sourmash gtdb_lineages bakta_db checkm2_db ncbi_16s_type; do [[ -n "$(dbkey $k)" ]] || WM+=("$k"); done
+    [[ -s "$(dirname "$DBP")/wgs/busco/bacteria_odb10/bacteria_odb10.hmm" ]] || WM+=("busco_bacteria_odb10")
     if [[ ${#WM[@]} -eq 0 ]]; then ok "ONT WGS databases (GTDB, Bakta, CheckM2, NCBI 16S type)"
     else miss "ONT WGS databases — missing: ${WM[*]}"; add wgsdbs; fi
     if [[ $READTAX == 1 ]]; then

@@ -8522,15 +8522,24 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
          ["wgs_run_annotation", "Bakta annotation", "bool", "true", ""],
          ["wgs_keep_intermediate", "Keep Flye / Medaka working files", "bool", "false", ""]
        ]},
-      {n:7, title:"Resources", why:"Samples run one after another; each step uses this many cores.",
+      {n:7, title:"Typing trees, CARD and genome map", why:"Need only the assembly — they can also be added later to a finished run from its job page, without assembling again.",
+       fields:[
+         ["wgs_run_card",      "CARD resistance genes (abricate)", "bool", "true", "next to AMRFinderPlus; includes intrinsic efflux genes"],
+         ["wgs_run_mlst_tree", "MLST tree (7 housekeeping genes)", "bool", "true", "the isolate among the closest STs of its PubMLST scheme — MAFFT + IQ-TREE"],
+         ["wgs_run_core_tree", "Core-gene tree (autoMLST-style)", "bool", "true", "~120 single-copy housekeeping proteins (BUSCO) of the isolate and its type strains — a few minutes per genus"],
+         ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, CARD / AMR / VF hits, GC content and skew"]
+       ]},
+      {n:8, title:"Resources", why:"Samples run one after another; each step uses this many cores.",
        fields:[
          ["nThreads", "CPU threads", "int", "10", "Flye, Medaka alignment, Bakta"]
        ]}
     ];
   }
 
+  var ASMEXT = /\.(fasta|fa|fna|fas)(\.gz)?$/i;
+  function wgExt(){ return WG.input === "assembly" ? ASMEXT : EXT; }
   function renderWgsForm(it){
-    WG = {jobId:null, groups:[], files:[], busy:false, err:"", source:""};
+    WG = {jobId:null, groups:[], files:[], busy:false, err:"", source:"", input:"reads"};
     work.innerHTML =
         '<div class="crumb">New job · ' + esc(it.label) + '</div>'
       + '<h2 class="ttl">New ' + esc(it.label) + ' job</h2>'
@@ -8539,10 +8548,13 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       + 'Not for 16S amplicon kits: use ONT 16S for those.</p>'
 
       + '<div class="panel">'
-        + '<div class="sechdr"><h3>Input</h3><span class="hint">a MinKNOW delivery, as it came</span></div>'
+        + '<div class="sechdr"><h3>Input</h3><span class="hint" id="wgInHint">a MinKNOW delivery, as it came</span></div>'
         + '<div class="grid2" style="padding-bottom:0">'
-          + '<div class="f span2"><label for="jn">Job name</label>'
+          + '<div class="f"><label for="jn">Job name</label>'
           + '<input type="text" id="jn" placeholder="e.g. TH-BIOENTIST-00003"></div>'
+          + '<div class="f"><label for="wgKind">Input data</label>'
+          + '<select id="wgKind"><option value="reads">Reads — MinKNOW FASTQ (assemble with Flye)</option>'
+          + '<option value="assembly">Assemblies — FASTA, one genome per file (.fasta / .fa / .fna)</option></select></div>'
         + '</div>'
         + '<div class="up">'
           + '<div class="drop">'
@@ -8561,7 +8573,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
             + 'A .zip of the folder works too; loose FASTQ files are grouped by barcode. '
             + 'fastq_fail files are left out.</div>'
             + '<div class="row">'
-              + '<input type="file" id="wgIn" multiple accept=".fastq,.fq,.gz,.zip" hidden>'
+              + '<input type="file" id="wgIn" multiple accept=".fastq,.fq,.gz,.zip,.fasta,.fa,.fna,.fas" hidden>'
               + '<input type="file" id="wgDirIn" webkitdirectory directory multiple hidden>'
               + '<button class="btn pri" id="wgDir">Choose folder…</button>'
               + '<button class="btn" id="wgPick">Choose files</button>'
@@ -8635,6 +8647,18 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       if(ev.key === "Enter") wgUseFolder();
     });
     document.getElementById("runBtn").addEventListener("click", wgRun);
+    document.getElementById("wgKind").addEventListener("change", function(){
+      WG.input = this.value;
+      WG.files = []; WG.jobId = null; WG.groups = []; WG.err = "";
+      document.getElementById("wgUpState").textContent = "Nothing chosen yet";
+      document.getElementById("wgUp").disabled = true;
+      document.getElementById("wgClear").hidden = true;
+      document.getElementById("wgPathState").textContent = "";
+      document.getElementById("wgInHint").textContent = WG.input === "assembly"
+        ? "genome assemblies — read QC, Flye, Medaka and read mapping are skipped"
+        : "a MinKNOW delivery, as it came";
+      wgPaintSamples(); wgPreflight();
+    });
 
     wgDatabases();
     wgPreflight();
@@ -8649,7 +8673,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       /* a folder pick brings everything in it: keep the reads, drop fastq_fail */
       incoming = incoming.filter(function(f){
         var rel = f.webkitRelativePath || f.name;
-        var ok = EXT.test(f.name) && !rel.split("/").some(function(q){ return FAILRX.test(q); });
+        var ok = wgExt().test(f.name) && !rel.split("/").some(function(q){ return FAILRX.test(q); });
         if(!ok) skipped++;
         return ok;
       });
@@ -8700,13 +8724,14 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     WG.busy = true; WG.err = "";
     st.textContent = "Reading the folder…";
     fetch("/upload/from_path", {method:"POST", headers:{"Content-Type":"application/json"},
-                                body: JSON.stringify({path: path})})
+                                body: JSON.stringify({path: path, input_type: WG.input})})
       .then(function(r){ return r.json().then(function(j){
         if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status));
         return j; }); })
       .then(function(j){
         wgAccept(j, "folder");
-        st.textContent = (j.files || []).length + " FASTQ files · " + (j.total_mb || 0) + " MB · linked";
+        st.textContent = (j.files || []).length + (WG.input === "assembly" ? " assembly" : " FASTQ")
+          + " files · " + (j.total_mb || 0) + " MB · linked";
       })
       .catch(function(e){ WG.err = "Folder not usable — " + (e.message || e); st.textContent = ""; })
       .then(function(){ WG.busy = false; wgPreflight(); });
@@ -8739,8 +8764,10 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     if(!WG.jobId){ box.innerHTML = ""; return; }
     if(!WG.groups.length){
       box.innerHTML = '<div class="panel" style="margin-top:12px"><div class="errbox" style="border-radius:var(--r)">'
-        + '<b>No FASTQ sample could be made from these files.</b> Only .fastq / .fq (.gz) files are read; '
-        + 'files from fastq_fail folders are left out on purpose.</div></div>';
+        + (WG.input === "assembly"
+           ? '<b>No assembly found in these files.</b> Only .fasta / .fa / .fna (.gz) files are read, one genome per file.'
+           : '<b>No FASTQ sample could be made from these files.</b> Only .fastq / .fq (.gz) files are read; '
+             + 'files from fastq_fail folders are left out on purpose.') + '</div></div>';
       return;
     }
     var rows = WG.groups.map(function(g, i){
@@ -8752,7 +8779,8 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     }).join("");
     box.innerHTML = '<div class="panel" style="margin-top:12px">'
       + '<div class="sechdr"><h3>Samples</h3><span class="hint">' + WG.groups.length + ' sample'
-      + (WG.groups.length === 1 ? "" : "s") + ' · chunk files are merged per row at run time · names can be edited</span></div>'
+      + (WG.groups.length === 1 ? "" : "s") + (WG.input === "assembly" ? ' · one assembly per row' : ' · chunk files are merged per row at run time')
+      + ' · names can be edited</span></div>'
       + '<table class="parms samples"><thead><tr><th>Sample</th><th>Barcode</th><th>Source folder</th>'
       + '<th style="text-align:right">Files</th></tr></thead><tbody>' + rows + '</tbody></table>'
       + '<div id="wgDup"></div></div>';
@@ -8802,11 +8830,12 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
     if(pre) pre.innerHTML =
         pf(WG.jobId ? WG.groups.length > 0 : null,
            WG.groups.length + " sample" + (WG.groups.length === 1 ? "" : "s") + " ready",
-           "No sample found in the files", "No reads yet")
+           "No sample found in the files", WG.input === "assembly" ? "No assemblies yet" : "No reads yet")
       + pf(WG.groups.length ? !(dup.length || blank) : null,
            "Sample names unique", dup.length ? "Duplicate name: " + dup[0] : "A sample has no name",
            "Names — nothing to check yet");
-    var why = !WG.jobId ? "Choose the delivery folder, or upload the reads."
+    var why = !WG.jobId ? (WG.input === "assembly" ? "Choose the folder with the assemblies, or upload the FASTA files."
+                                                   : "Choose the delivery folder, or upload the reads.")
             : !WG.groups.length ? "No sample could be made from these files."
             : blank ? "Every sample needs a name."
             : dup.length ? "Two samples share the name " + dup[0] + " — rename one."
@@ -8821,7 +8850,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 
   function wgPayload(){
     var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "ONT-WGS",
-             sequencerType: "ont", wgs_sample_names: {},
+             sequencerType: "ont", wgs_sample_names: {}, wgs_input_type: WG.input || "reads",
              metadata: WG.groups.map(function(g){
                return {sampleId: g.sample.trim(), group: "", description: g.barcode || ""}; })};
     WG.groups.forEach(function(g){ p.wgs_sample_names[g.key] = g.sample.trim(); });
@@ -9365,12 +9394,13 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
         + '<iframe src="/results/' + enc + '/wgs_report" title="Genome report" '
         + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe>'
       + '</div>'
-      + '<div id="wgTy"></div><div id="wgRt"></div>'
+      + '<div id="wgTy"></div><div id="wgRt"></div><div id="wgEx"></div>'
       + '<div id="wgFiles"><div class="panel" style="margin-top:14px"><div class="skel">Listing files…</div></div></div>';
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
     document.getElementById("wgDl").addEventListener("click", function(){ openDownloadDialog(id, "wgDlBox"); });
     wgsTygsPanel(id, document.getElementById("wgTy"));
     wgsReadtaxPanel(id, document.getElementById("wgRt"));
+    wgsExtrasPanel(id, document.getElementById("wgEx"));
     var re = document.getElementById("wgRe");
     re.addEventListener("click", function(){ wgsReanalyse(id, re); });
     var pdf = document.getElementById("wgPdf");
@@ -9459,6 +9489,61 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
       });
     }
     function load(){ api("/wgs/" + enc + "/tygs").then(function(D){ paint(D); })
+                       .catch(function(e){ paint(null, e.message || String(e)); }); }
+    load();
+  }
+
+  /* CARD / MLST tree / core-gene tree / CGView on a finished ONT-WGS job: GET/POST /wgs/{id}/extras.
+     They need only the assemblies, so nothing is assembled again; the report is rebuilt. */
+  function wgsExtrasPanel(id, box){
+    var enc = encodeURIComponent(id), poll = null, pick = null;
+    function paint(D, err){
+      if(!box.isConnected){ if(poll) clearInterval(poll); return; }
+      var t = D && D.task, busy = t && (t.status === "queued" || t.status === "running");
+      var tools = (D && D.tools) || {};
+      var keys = Object.keys(tools);
+      if(!pick && D){
+        pick = {};
+        keys.forEach(function(k){
+          pick[k] = !(D.samples || []).length || (D.samples || []).some(function(r){ return !r[k]; });
+        });
+      }
+      var rows = (D && D.samples || []).map(function(r){
+        return "<tr><td>" + esc(r.sample) + "</td>" + keys.map(function(k){
+          return "<td>" + (r[k] ? esc(r[k]) : '<span class="hint">—</span>') + "</td>"; }).join("") + "</tr>";
+      }).join("");
+      box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="sechdr"><h3>Typing trees, CARD and genome map</h3>'
+        + '<span class="hint">from the assemblies of this run — no re-assembly; the report is rebuilt</span></div>'
+        + '<div style="padding:10px 14px">'
+        + (t ? '<div class="what">' + esc(t.status === "error" ? (t.error || "failed") : (t.step_label || t.status))
+             + (busy && t.progress ? " · " + t.progress + " %" : "") + '</div>' : "")
+        + (rows ? '<table class="dtab"><thead><tr><th>Sample</th>' + keys.map(function(k){ return "<th>" + esc(tools[k]) + "</th>"; }).join("")
+             + '</tr></thead><tbody>' + rows + '</tbody></table>' : "")
+        + '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0">' + keys.map(function(k){
+            return '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-wgx="' + esc(k) + '"'
+              + (pick && pick[k] ? " checked" : "") + (busy ? " disabled" : "") + '>' + esc(tools[k]) + '</label>'; }).join("") + '</div>'
+        + '<button class="btn" id="wgExGo"' + (busy ? " disabled" : "") + '>'
+        + (busy ? "Queued / running…" : "Add the ticked analyses (all samples)") + '</button>'
+        + (err ? '<div class="err">' + esc(err) + '</div>' : "")
+        + '</div></div>';
+      Array.prototype.forEach.call(box.querySelectorAll("[data-wgx]"), function(el){
+        el.addEventListener("change", function(){ pick[el.dataset.wgx] = el.checked; });
+      });
+      var go_ = document.getElementById("wgExGo");
+      if(go_) go_.addEventListener("click", function(){
+        var want = keys.filter(function(k){ return pick && pick[k]; });
+        if(!want.length){ paint(D, "tick at least one analysis"); return; }
+        go_.disabled = true;
+        fetch("/wgs/" + enc + "/extras", {method:"POST", headers:{"Content-Type":"application/json"},
+              body: JSON.stringify({tools: want})})
+          .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || ("HTTP " + r.status)); return d; }); })
+          .then(function(){ load(); })
+          .catch(function(e){ paint(D, e.message || String(e)); });
+      });
+      if(busy && !poll) poll = setInterval(load, 4000);
+      if(!busy && poll){ clearInterval(poll); poll = null; }
+    }
+    function load(){ api("/wgs/" + enc + "/extras").then(function(D){ paint(D); })
                        .catch(function(e){ paint(null, e.message || String(e)); }); }
     load();
   }

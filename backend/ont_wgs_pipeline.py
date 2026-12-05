@@ -34,7 +34,13 @@ with the same settings, so a failure at hour four does not cost four hours):
   10  virulence factors         abricate + VFDB
   11  plasmids                  MOB-suite (mob_recon / mob_typer) + PlasmidFinder
   12  annotation                Bakta
+  14  extras (wgs_extras.py)    CARD (abricate), 7-gene MLST tree, autoMLST-style
+                                core-gene tree (BUSCO markers + IQ-TREE), CGView map
   13  report                    wgs_report.py → wgs_report.html (+ PDF from the app)
+
+An assembly (.fasta / .fa / .fna, optionally .gz — one genome per file) can be given
+instead of reads (--input_type assembly, or auto when the upload holds no FASTQ):
+steps 1-4, the read mapping and read-based taxonomy are then skipped.
 
 Every tool after Flye is optional: when it is not installed, or its database is
 missing, the step is skipped with a warning that also lands in the report, and the
@@ -69,8 +75,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wgs_taxonomy as WT  # noqa: E402
+import wgs_extras as WX  # noqa: E402
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Logging / progress (same wire format as the other pipelines: main.py parses
@@ -98,6 +105,9 @@ def warn(msg: str):
 FASTQ_RE = re.compile(r"\.(fastq|fq)(\.gz)?$", re.I)
 BARCODE_RE = re.compile(r"(?<![A-Za-z0-9])(barcode\d+|unclassified)(?![0-9])", re.I)
 CHUNK_RE = re.compile(r"[_.-]\d+$")
+FASTA_RE = re.compile(r"\.(fasta|fa|fna|fas|fsa|contigs)(\.gz)?$", re.I)
+# trailing words of an assembler's file name that are not part of the sample name
+ASM_SUFFIX_RE = re.compile(r"([_.-](assembly|contigs|scaffolds|genomic|consensus|polished|final|medaka|flye|unicycler|spades))+$", re.I)
 FAIL_RE = re.compile(r"(^|[_\-.])fail([_\-.]|$)", re.I)
 # MinKNOW chunk names: <flowcell>_<pass|fail>_[barcodeNN_]<run id>_..._<n>.fastq.gz
 MINKNOW_RE = re.compile(r"^[A-Z]{3}\d{4,6}_(pass|fail|skip)_", re.I)
@@ -189,10 +199,47 @@ def group_fastqs(files: list[str], folders: dict | None = None,
     return groups
 
 
-def load_groups(input_dir: Path, overrides: dict) -> list[dict]:
-    files = sorted([p.name for p in input_dir.iterdir()
-                    if p.is_file() or p.is_symlink()], key=natural_key)
-    files = [f for f in files if FASTQ_RE.search(f)]
+def group_assemblies(files: list[str], folders: dict | None = None,
+                     overrides: dict | None = None) -> list[dict]:
+    """One sample per assembly FASTA; the name is the file name without the
+    assembler's suffixes (OP-SCN5_assembly.fasta → OP-SCN5), or the folder name
+    when the files all have the same generic name (assembly.fasta per folder)."""
+    folders = folders or {}
+    overrides = overrides or {}
+    stems = Counter(ASM_SUFFIX_RE.sub("", FASTA_RE.sub("", Path(f).name)) or "sample"
+                    for f in files)
+    groups, used = [], set()
+    for f in sorted(files, key=natural_key):
+        base = Path(f).name
+        stem = ASM_SUFFIX_RE.sub("", FASTA_RE.sub("", base)) or "sample"
+        folder = folders.get(f, "") or ""
+        dname = Path(folder).name if folder else ""
+        if stems[stem] > 1 and dname and not GENERIC_DIR_RE.match(dname):
+            name = _clean_name(dname)
+        else:
+            name = _clean_name(stem)
+        key = f"asm|{folder}|{base}"
+        if key in overrides and str(overrides[key]).strip():
+            name = _clean_name(str(overrides[key]))
+        b, i = name, 2
+        while name in used:
+            name = f"{b}_{i}"
+            i += 1
+        used.add(name)
+        groups.append({"key": key, "folder": folder, "barcode": "", "unit": stem,
+                       "files": [f], "assembly": True, "sample": name})
+    return groups
+
+
+def load_groups(input_dir: Path, overrides: dict, input_type: str = "auto") -> list[dict]:
+    allf = sorted([p.name for p in input_dir.iterdir()
+                   if p.is_file() or p.is_symlink()], key=natural_key)
+    files = [f for f in allf if FASTQ_RE.search(f)]
+    fastas = [f for f in allf if FASTA_RE.search(f)]
+    use_asm = input_type == "assembly" or (input_type == "auto" and not files and fastas)
+    if input_type == "auto" and files and fastas:
+        warn(f"{len(fastas)} FASTA file(s) in the upload ignored — the run uses the reads "
+             "(choose 'Assembly' as input to annotate FASTA files instead)")
 
     # Manual sample↔file table from the UI wins over everything else.
     man = input_dir / "sample_manifest.json"
@@ -203,9 +250,16 @@ def load_groups(input_dir: Path, overrides: dict) -> list[dict]:
             for r in rows:
                 s, f1 = str(r.get("sample", "")).strip(), str(r.get("file1", "")).strip()
                 if s and f1 and (input_dir / f1).exists():
+                    is_asm = bool(FASTA_RE.search(f1))
+                    if is_asm != use_asm:
+                        continue
                     g = by.setdefault(s, {"key": f"manifest|{s}", "folder": "",
                                           "barcode": "", "unit": s,
                                           "sample": _clean_name(s), "files": []})
+                    if is_asm:
+                        g["assembly"] = True
+                        g["files"] = [f1]           # one genome per sample
+                        continue
                     g["files"].append(f1)
                     m = BARCODE_RE.search(f1)
                     if m and not g["barcode"]:
@@ -223,6 +277,8 @@ def load_groups(input_dir: Path, overrides: dict) -> list[dict]:
             folders = json.loads(fmap.read_text())
         except Exception:
             folders = {}
+    if use_asm:
+        return group_assemblies(fastas, folders, overrides)
     return group_fastqs(files, folders, overrides)
 
 
@@ -275,6 +331,8 @@ TOOL_ENVS = {
     "kraken2": ["ngamp-readtax", "ngamp-meta"],
     "bracken": ["ngamp-readtax", "ngamp-meta"],
     **{t: ["ngamp-readtax"] for t in ("centrifuger", "centrifuger-quant", "centrifuge", "gottcha2")},
+    # core-gene tree / genome maps (setup_wgs.sh: ngamp-typing)
+    **{t: ["ngamp-typing", "ngamp-phylo", "phylo"] for t in ("prodigal", "hmmsearch", "cgview")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
     "samtools": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
 }
@@ -1287,6 +1345,65 @@ def gc_windows(seq: str, n: int = 360) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  Assembly supplied instead of reads
+# ══════════════════════════════════════════════════════════════════════════════
+MIN_INPUT_CONTIG = 200
+
+
+def header_info(h: str) -> dict:
+    """Depth and topology from the header conventions of the common assemblers:
+    Flye/this pipeline (depth=45x topology=circular), Unicycler (depth=1.02x
+    circular=true), SPAdes (NODE_1_length_5000_cov_45.2), NCBI (complete genome)."""
+    low = h.lower()
+    d = re.search(r"(?:depth|cov|coverage)[=_:]([\d.]+)x?", low)
+    circ = bool(re.search(r"topology=circular|circular=(true|yes|y)\b|\[topology=circular\]",
+                          low)) or ("complete genome" in low or "complete sequence" in low)
+    return {"cov": float(d.group(1)) if d else "", "circular": circ, "repeat": False}
+
+
+def supplied_assembly(g: dict, input_dir: Path, wdir: Path, res: dict, P):
+    """The customer's assembly as the draft: contigs < 200 bp dropped, sequence
+    upper-cased; depth / circularity taken from the headers where they say so."""
+    src = input_dir / g["files"][0]
+    P(0.0, f"Reading the supplied assembly ({src.name})")
+    st = src.stat()
+    sig = _sig([g["files"], st.st_size, int(st.st_mtime)])
+    draft = wdir / "input_assembly.fasta"
+    infof = wdir / "input_assembly_info.json"
+    if not is_done(wdir, "asm_in", sig) or not draft.exists() or not infof.exists():
+        clear_done(wdir, "post")
+        recs, info, short = [], {}, 0
+        for i, (name, seq) in enumerate(read_fasta(src), 1):
+            seq = re.sub(r"[^A-Za-z]", "", seq).upper()
+            if len(seq) < MIN_INPUT_CONTIG:
+                short += 1
+                continue
+            nm = re.sub(r"[^\w.|-]", "_", name.split()[0]) or f"contig{i}"
+            info[nm] = header_info(name)
+            recs.append((nm, seq))
+        if not recs:
+            raise StepFailed(f"{src.name}: no sequence of ≥ {MIN_INPUT_CONTIG} bp — "
+                             "not a nucleotide FASTA assembly?")
+        write_fasta(draft, recs)
+        infof.write_text(json.dumps({"contigs": info, "dropped_short": short}))
+        mark_done(wdir, "asm_in", sig)
+    meta = json.loads(infof.read_text())
+    if meta.get("dropped_short"):
+        warn(f"[{g['sample']}] {meta['dropped_short']} contig(s) shorter than "
+             f"{MIN_INPUT_CONTIG} bp left out of the supplied assembly")
+    total = sum(len(s_) for _, s_ in read_fasta(draft))
+    n = len(meta["contigs"])
+    if n > 500:
+        warn(f"[{g['sample']}] the supplied assembly has {n} contigs — a short-read or "
+             "fragmented assembly; gene content is fine, plasmid / chromosome calls are not")
+    log(f"  [{g['sample']}] supplied assembly {src.name}: {n} contig(s), {human_bp(total)}")
+    res.update({"input_type": "assembly", "input_file": g["files"][0], "run_info": {},
+                "reads_raw": {}, "reads_filtered": {}, "flye_mode": "",
+                "polish": "supplied assembly (not re-polished)", "n_files": 1})
+    return draft, meta["contigs"], sig
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  Per-sample driver
 # ══════════════════════════════════════════════════════════════════════════════
 def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
@@ -1307,128 +1424,135 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                  "n_files": len(g["files"]), "status": "ok", "warnings": []}
     w0 = len(WARNINGS)
 
-    seqkit = find_tool("seqkit")
-    flye = find_tool("flye")
-    if not seqkit or not flye:
-        raise StepFailed("seqkit and flye are required — run setup_wgs.sh")
-
-    # ── 1. merge ─────────────────────────────────────────────────────────────
-    P(0.00, "Merging chunk files")
-    reads = wdir / "reads.fastq.gz"
-    sig = _sig(sorted(g["files"]))
-    if not is_done(wdir, "merge", sig) or not (reads.exists() or reads.is_symlink()):
-        clear_done(wdir, "qc", "flye", "medaka", "post")
-        merge_group(input_dir, g, reads)
-        mark_done(wdir, "merge", sig)
-    log(f"  [{S}] {len(g['files'])} file(s) → {reads.name}")
-    res["run_info"] = read_run_info(reads)
-
-    # ── 2. read QC + filter ──────────────────────────────────────────────────
-    P(0.03, "Read QC")
-    raw_prof = read_profile(seqkit, reads, wdir / "reads_profile.tsv", args.threads,
-                            logs / "seqkit.log")
-    res["reads_raw"] = raw_prof
-    filt = wdir / "reads.filtered.fastq.gz"
-    qsig = _sig([sig, args.min_read_len, args.min_read_q])
-    if not is_done(wdir, "qc", qsig) or not filt.exists():
-        clear_done(wdir, "flye", "medaka", "post")
-        P(0.05, f"Filtering reads (≥{args.min_read_len} bp, ≥Q{args.min_read_q})")
-        rc = run(seqkit, ["seq", "-m", args.min_read_len, "-Q", args.min_read_q,
-                          "-j", args.threads, reads, "-o", filt], logs / "seqkit.log")
-        if rc != 0:
-            raise StepFailed("read filtering failed")
-        mark_done(wdir, "qc", qsig)
-        ftsv = wdir / "filtered_profile.tsv"
-        if ftsv.exists():
-            ftsv.unlink()
-    filt_prof = read_profile(seqkit, filt, wdir / "filtered_profile.tsv", args.threads,
-                             logs / "seqkit.log")
-    res["reads_filtered"] = {k: v for k, v in filt_prof.items()
-                             if k in ("reads", "bases", "mean_len", "median_len", "n50",
-                                      "max_len", "mean_q", "pct_q20", "gc")}
-    if len(raw_prof["gc_peaks"]) > 1:
-        pk = ", ".join(f"{p['gc']}% ({p['mass']*100:.0f}% of bases)"
-                       for p in raw_prof["gc_peaks"])
-        warn(f"[{S}] read GC has more than one peak ({pk}) — the culture may be mixed "
-             "or contaminated; check species ID and CheckM2 contamination")
-
-    # ── 3. Flye ──────────────────────────────────────────────────────────────
-    gsize_txt = args.genome_size if args.genome_size != "auto" else "5m"
-    gsize = parse_size(gsize_txt) or 5_000_000
-    cov_est = filt_prof["bases"] / gsize
-    if cov_est < 20:
-        warn(f"[{S}] only ~{cov_est:.0f}x coverage of a {human_bp(gsize)} genome after "
-             "filtering — expect a fragmented assembly")
-    ri = res["run_info"]
-    read_type = args.read_type
-    if read_type == "auto":
-        hq = ri.get("chemistry", "").startswith("R10") or ri.get("accuracy") == "sup" \
-            or raw_prof["mean_q"] >= 15
-        read_type = "nano-hq" if hq else "nano-raw"
-    flye_dir = wdir / "flye"
-    fsig = _sig([qsig, read_type, gsize_txt, args.asm_coverage, args.flye_meta])
-    res["flye_mode"] = read_type
-    if not is_done(wdir, "flye", fsig) or not (flye_dir / "assembly.fasta").exists():
-        clear_done(wdir, "medaka", "post")
-        P(0.08, f"Assembling with Flye (--{read_type}, ~{cov_est:.0f}x)")
-        if flye_dir.exists():
-            shutil.rmtree(flye_dir, ignore_errors=True)
-        fargs = [f"--{read_type}", filt, "--out-dir", flye_dir, "--threads", args.threads]
-        if args.asm_coverage > 0 and cov_est > args.asm_coverage * 1.5:
-            fargs += ["--genome-size", gsize_txt, "--asm-coverage", args.asm_coverage]
-        if args.flye_meta:
-            fargs += ["--meta"]
-        rc = run(flye, fargs, logs / "flye.log", timeout=12 * 3600)
-        if rc != 0 or not (flye_dir / "assembly.fasta").exists():
-            raise StepFailed("Flye assembly failed — see logs/flye.log in the work folder")
-        mark_done(wdir, "flye", fsig)
-    flye_info = parse_flye_info(flye_dir / "assembly_info.txt")
-
-    # ── 4. Medaka ────────────────────────────────────────────────────────────
-    med_dir = wdir / "medaka"
-    msig = _sig([fsig, args.medaka_model, args.medaka_bacteria, args.skip_medaka,
-                 args.medaka_max_cov])
-    polished = med_dir / "consensus.fasta"
-    if args.skip_medaka:
-        res["polish"] = "skipped (by setting)"
-        draft_final = flye_dir / "assembly.fasta"
-    elif is_done(wdir, "medaka", msig) and polished.exists():
-        res["polish"] = (wdir / ".medaka_label").read_text() if \
-            (wdir / ".medaka_label").exists() else "medaka"
-        draft_final = polished
+    asm_input = bool(g.get("assembly"))
+    if asm_input:
+        draft_final, flye_info, sig = supplied_assembly(g, input_dir, wdir, res, P)
+        qsig = msig = sig
+        filt = None
+        flye_dir, med_dir = wdir / "flye", wdir / "medaka"
     else:
-        clear_done(wdir, "post")
-        draft_len = sum(len(s) for _, s in read_fasta(flye_dir / "assembly.fasta"))
-        med_reads = filt
-        cov = filt_prof["bases"] / max(1, draft_len)
-        fl = find_tool("filtlong")
-        if fl and args.medaka_max_cov > 0 and cov > args.medaka_max_cov * 1.2:
-            P(0.45, f"Sub-sampling reads to {args.medaka_max_cov}x for polishing")
-            med_reads = wdir / "reads.medaka.fastq.gz"
-            tmpfq = wdir / "reads.medaka.fastq"
-            rc = run(fl, ["--target_bases", int(draft_len * args.medaka_max_cov),
-                          "--min_length", args.min_read_len, filt], logs / "filtlong.log",
-                     stdout_to=tmpfq)
-            if rc == 0 and tmpfq.exists() and tmpfq.stat().st_size > 0:
-                with open(tmpfq, "rb") as src, gzip.open(med_reads, "wb", 1) as dst:
-                    shutil.copyfileobj(src, dst, 8 << 20)
-                tmpfq.unlink()
-            else:
-                med_reads = filt
-        P(0.48, "Polishing with Medaka")
-        cons, label = run_medaka(med_reads, flye_dir / "assembly.fasta", med_dir,
-                                 args.threads, args.medaka_model, args.medaka_bacteria,
-                                 logs / "medaka.log")
-        if med_reads != filt and med_reads.exists():
-            med_reads.unlink()
-        if cons:
-            res["polish"] = f"medaka ({label})"
-            draft_final = cons
-            (wdir / ".medaka_label").write_text(res["polish"])
-            mark_done(wdir, "medaka", msig)
-        else:
-            res["polish"] = f"none — medaka {label}"
+        seqkit = find_tool("seqkit")
+        flye = find_tool("flye")
+        if not seqkit or not flye:
+            raise StepFailed("seqkit and flye are required — run setup_wgs.sh")
+
+        # ── 1. merge ─────────────────────────────────────────────────────────────
+        P(0.00, "Merging chunk files")
+        reads = wdir / "reads.fastq.gz"
+        sig = _sig(sorted(g["files"]))
+        if not is_done(wdir, "merge", sig) or not (reads.exists() or reads.is_symlink()):
+            clear_done(wdir, "qc", "flye", "medaka", "post")
+            merge_group(input_dir, g, reads)
+            mark_done(wdir, "merge", sig)
+        log(f"  [{S}] {len(g['files'])} file(s) → {reads.name}")
+        res["run_info"] = read_run_info(reads)
+
+        # ── 2. read QC + filter ──────────────────────────────────────────────────
+        P(0.03, "Read QC")
+        raw_prof = read_profile(seqkit, reads, wdir / "reads_profile.tsv", args.threads,
+                                logs / "seqkit.log")
+        res["reads_raw"] = raw_prof
+        filt = wdir / "reads.filtered.fastq.gz"
+        qsig = _sig([sig, args.min_read_len, args.min_read_q])
+        if not is_done(wdir, "qc", qsig) or not filt.exists():
+            clear_done(wdir, "flye", "medaka", "post")
+            P(0.05, f"Filtering reads (≥{args.min_read_len} bp, ≥Q{args.min_read_q})")
+            rc = run(seqkit, ["seq", "-m", args.min_read_len, "-Q", args.min_read_q,
+                              "-j", args.threads, reads, "-o", filt], logs / "seqkit.log")
+            if rc != 0:
+                raise StepFailed("read filtering failed")
+            mark_done(wdir, "qc", qsig)
+            ftsv = wdir / "filtered_profile.tsv"
+            if ftsv.exists():
+                ftsv.unlink()
+        filt_prof = read_profile(seqkit, filt, wdir / "filtered_profile.tsv", args.threads,
+                                 logs / "seqkit.log")
+        res["reads_filtered"] = {k: v for k, v in filt_prof.items()
+                                 if k in ("reads", "bases", "mean_len", "median_len", "n50",
+                                          "max_len", "mean_q", "pct_q20", "gc")}
+        if len(raw_prof["gc_peaks"]) > 1:
+            pk = ", ".join(f"{p['gc']}% ({p['mass']*100:.0f}% of bases)"
+                           for p in raw_prof["gc_peaks"])
+            warn(f"[{S}] read GC has more than one peak ({pk}) — the culture may be mixed "
+                 "or contaminated; check species ID and CheckM2 contamination")
+
+        # ── 3. Flye ──────────────────────────────────────────────────────────────
+        gsize_txt = args.genome_size if args.genome_size != "auto" else "5m"
+        gsize = parse_size(gsize_txt) or 5_000_000
+        cov_est = filt_prof["bases"] / gsize
+        if cov_est < 20:
+            warn(f"[{S}] only ~{cov_est:.0f}x coverage of a {human_bp(gsize)} genome after "
+                 "filtering — expect a fragmented assembly")
+        ri = res["run_info"]
+        read_type = args.read_type
+        if read_type == "auto":
+            hq = ri.get("chemistry", "").startswith("R10") or ri.get("accuracy") == "sup" \
+                or raw_prof["mean_q"] >= 15
+            read_type = "nano-hq" if hq else "nano-raw"
+        flye_dir = wdir / "flye"
+        fsig = _sig([qsig, read_type, gsize_txt, args.asm_coverage, args.flye_meta])
+        res["flye_mode"] = read_type
+        if not is_done(wdir, "flye", fsig) or not (flye_dir / "assembly.fasta").exists():
+            clear_done(wdir, "medaka", "post")
+            P(0.08, f"Assembling with Flye (--{read_type}, ~{cov_est:.0f}x)")
+            if flye_dir.exists():
+                shutil.rmtree(flye_dir, ignore_errors=True)
+            fargs = [f"--{read_type}", filt, "--out-dir", flye_dir, "--threads", args.threads]
+            if args.asm_coverage > 0 and cov_est > args.asm_coverage * 1.5:
+                fargs += ["--genome-size", gsize_txt, "--asm-coverage", args.asm_coverage]
+            if args.flye_meta:
+                fargs += ["--meta"]
+            rc = run(flye, fargs, logs / "flye.log", timeout=12 * 3600)
+            if rc != 0 or not (flye_dir / "assembly.fasta").exists():
+                raise StepFailed("Flye assembly failed — see logs/flye.log in the work folder")
+            mark_done(wdir, "flye", fsig)
+        flye_info = parse_flye_info(flye_dir / "assembly_info.txt")
+
+        # ── 4. Medaka ────────────────────────────────────────────────────────────
+        med_dir = wdir / "medaka"
+        msig = _sig([fsig, args.medaka_model, args.medaka_bacteria, args.skip_medaka,
+                     args.medaka_max_cov])
+        polished = med_dir / "consensus.fasta"
+        if args.skip_medaka:
+            res["polish"] = "skipped (by setting)"
             draft_final = flye_dir / "assembly.fasta"
+        elif is_done(wdir, "medaka", msig) and polished.exists():
+            res["polish"] = (wdir / ".medaka_label").read_text() if \
+                (wdir / ".medaka_label").exists() else "medaka"
+            draft_final = polished
+        else:
+            clear_done(wdir, "post")
+            draft_len = sum(len(s) for _, s in read_fasta(flye_dir / "assembly.fasta"))
+            med_reads = filt
+            cov = filt_prof["bases"] / max(1, draft_len)
+            fl = find_tool("filtlong")
+            if fl and args.medaka_max_cov > 0 and cov > args.medaka_max_cov * 1.2:
+                P(0.45, f"Sub-sampling reads to {args.medaka_max_cov}x for polishing")
+                med_reads = wdir / "reads.medaka.fastq.gz"
+                tmpfq = wdir / "reads.medaka.fastq"
+                rc = run(fl, ["--target_bases", int(draft_len * args.medaka_max_cov),
+                              "--min_length", args.min_read_len, filt], logs / "filtlong.log",
+                         stdout_to=tmpfq)
+                if rc == 0 and tmpfq.exists() and tmpfq.stat().st_size > 0:
+                    with open(tmpfq, "rb") as src, gzip.open(med_reads, "wb", 1) as dst:
+                        shutil.copyfileobj(src, dst, 8 << 20)
+                    tmpfq.unlink()
+                else:
+                    med_reads = filt
+            P(0.48, "Polishing with Medaka")
+            cons, label = run_medaka(med_reads, flye_dir / "assembly.fasta", med_dir,
+                                     args.threads, args.medaka_model, args.medaka_bacteria,
+                                     logs / "medaka.log")
+            if med_reads != filt and med_reads.exists():
+                med_reads.unlink()
+            if cons:
+                res["polish"] = f"medaka ({label})"
+                draft_final = cons
+                (wdir / ".medaka_label").write_text(res["polish"])
+                mark_done(wdir, "medaka", msig)
+            else:
+                res["polish"] = f"none — medaka {label}"
+                draft_final = flye_dir / "assembly.fasta"
 
     # ── 5. final assembly + contig table ─────────────────────────────────────
     P(0.70, "Assembly QC")
@@ -1448,8 +1572,9 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     classify_contigs(contigs)
     asm = sdir / f"{S}_assembly.fasta"
     write_fasta(asm, final_recs)
-    shutil.copy(flye_dir / "assembly_info.txt", sdir / "flye_assembly_info.txt")
-    if (flye_dir / "assembly_graph.gfa").exists():
+    if (flye_dir / "assembly_info.txt").exists() and not asm_input:
+        shutil.copy(flye_dir / "assembly_info.txt", sdir / "flye_assembly_info.txt")
+    if (flye_dir / "assembly_graph.gfa").exists() and not asm_input:
         shutil.copy(flye_dir / "assembly_graph.gfa", sdir / f"{S}_assembly_graph.gfa")
     lens = [c["length"] for c in contigs]
     chrom = next((c for c in contigs if c["type"] == "chromosome"), None)
@@ -1461,7 +1586,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         "circular": sum(1 for c in contigs if c["circular"]),
         "chromosome_closed": bool(chrom and chrom["circular"]),
         "mean_depth": round(sum((fnum(c["depth"], 0) or 0) * c["length"] for c in contigs)
-                            / tot, 1),
+                            / tot, 1) if any(fnum(c["depth"]) for c in contigs) else None,
         "polish": res.get("polish", ""),
     }
     res["contigs"] = contigs
@@ -1656,7 +1781,9 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     res["typestrain"] = ts_res
 
     # ── 7c. mapping to the closest reference genome ──────────────────────────
-    if not args.skip_mapping:
+    if asm_input and not args.skip_mapping:
+        log(f"  [{S}] assembly supplied without reads — read mapping skipped")
+    if not args.skip_mapping and not asm_input:
         if not map_ref and gtdb_ref:
             map_ref = {"accession": ident.get("accession", ""), "organism":
                        ident.get("gtdb_species") or ident.get("reference", ""),
@@ -1766,7 +1893,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         res["bakta"] = {}
 
     # ── 13. read-based taxonomy (Kraken2+Bracken / Centrifuger / GOTTCHA2) ──
-    if not args.skip_readtax:
+    if not args.skip_readtax and not asm_input:
         P(0.95, "Read-based taxonomy")
         try:
             import readtax
@@ -1938,6 +2065,14 @@ def parse_args(argv=None):
     p.add_argument("--ts_download_max", type=int, default=30,
                    help="type-strain genomes downloaded per sample for the ANI screen")
     p.add_argument("--keep_bam", action="store_true")
+    p.add_argument("--input_type", default="auto", choices=["auto", "reads", "assembly"],
+                   help="assembly = one genome FASTA per sample (.fasta/.fa/.fna[.gz]); "
+                        "auto = assemblies only when the upload holds no FASTQ")
+    # assembly-only extras (wgs_extras.py) — also addable to a finished run
+    p.add_argument("--skip_card", action="store_true")
+    p.add_argument("--skip_mlst_tree", action="store_true")
+    p.add_argument("--skip_core_tree", action="store_true")
+    p.add_argument("--skip_cgview", action="store_true")
     p.add_argument("--app_version", default="")
     return p.parse_args(argv)
 
@@ -1947,6 +2082,9 @@ def main(argv=None) -> int:
     t0 = time.time()
     WT.bind(find_tool=find_tool, run=run, log=log, warn=warn, fetch_genome=fetch_ncbi_genome,
             read_fasta=read_fasta, write_fasta=write_fasta)
+    WX.bind(find_tool=find_tool, run=run, log=log, warn=warn, read_fasta=read_fasta,
+            write_fasta=write_fasta, fetch_genome=fetch_ncbi_genome, run_abricate=run_abricate,
+            keep_intermediate=args.keep_intermediate)
     inp, out = Path(args.input), Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     work = Path(args.work_dir) if args.work_dir else inp / "_wgs_work"
@@ -2007,10 +2145,15 @@ def main(argv=None) -> int:
     log(f"  conda base: {_BASE or '(none — using PATH)'}")
     log("=" * 70)
     progress(1, "Grouping chunk files into samples")
-    groups = load_groups(inp, overrides)
+    groups = load_groups(inp, overrides, args.input_type)
     if not groups:
-        log("ERROR: no FASTQ files found in the upload")
+        log("ERROR: no " + ("assembly FASTA" if args.input_type == "assembly" else
+                            "FASTQ" if args.input_type == "reads" else
+                            "FASTQ or assembly FASTA") + " files found in the upload")
         return 2
+    asm_mode = all(g.get("assembly") for g in groups)
+    if asm_mode:
+        log(f"  input: {len(groups)} assembly FASTA file(s) — assembly steps skipped")
     if groups[0].get("skipped_fail"):
         warn(f"{groups[0]['skipped_fail']} file(s) from MinKNOW 'fail' folders were left "
              "out (below the run's quality threshold)")
@@ -2030,12 +2173,12 @@ def main(argv=None) -> int:
     for t in ("seqkit", "flye", "medaka", "sourmash", "skani", "barrnap", "vsearch", "mlst",
               "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "filtlong",
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
-              "minimap2", "samtools"):
+              "minimap2", "samtools", "prodigal", "hmmsearch", "cgview"):
         v = tool_version(t)
         if v:
             versions[t] = v
     log("  tools: " + ", ".join(f"{k} {v}" for k, v in versions.items()))
-    if "flye" not in versions:
+    if "flye" not in versions and not asm_mode:
         log("ERROR: Flye not found — run setup_wgs.sh to install the WGS tools")
         return 3
 
@@ -2058,8 +2201,29 @@ def main(argv=None) -> int:
             results.append({"sample": g["sample"], "barcode": g.get("barcode", ""),
                             "status": "failed", "error": f"{type(e).__name__}: {e}"})
 
+    extras = [t for t, skip in (("card", args.skip_card), ("mlst_tree", args.skip_mlst_tree),
+                                ("core_tree", args.skip_core_tree), ("cgview", args.skip_cgview))
+              if not skip]
+    if extras and any(r.get("status") == "ok" for r in results):
+        progress(93, "CARD, typing trees and genome maps")
+        log("")
+        log("── Run-level extras: " + ", ".join(extras) + " " + "─" * 30)
+        try:
+            WX.run_extras(results, out, extras, args.threads, Path(args.ref_cache), wgs_db,
+                          work / "logs_extras.log", ts_max=args.ts_max,
+                          progress=lambda _p, lab: progress(93, lab))
+        except Exception as e:                       # never lose the run over these
+            import traceback
+            traceback.print_exc()
+            warn(f"extras (CARD / trees / CGView) failed: {e}")
+        for r in results:
+            sp = out / "samples" / r["sample"] / "result.json"
+            if r.get("status") == "ok" and sp.parent.is_dir():
+                sp.write_text(json.dumps(r, indent=1, default=str))
+
     progress(94, "Writing tables")
     write_tables(results, out)
+    WX.write_extra_tables(results, out, write_csv)
     ok = [r for r in results if r.get("status") == "ok"]
     summary = {
         "job_name": args.job_name or out.name, "marker": "ONT-WGS", "platform": "ONT",
@@ -2072,7 +2236,10 @@ def main(argv=None) -> int:
             "medaka_model", "medaka_bacteria", "medaka_max_cov", "skip_medaka",
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
             "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
-            "ts_max", "ts_download_max", "keep_bam")},
+            "ts_max", "ts_download_max", "keep_bam", "input_type", "skip_card",
+            "skip_mlst_tree", "skip_core_tree", "skip_cgview")},
+        "input": "assembly" if asm_mode else "reads",
+        "extras": extras,
         "databases": {k: dbp.get(k, "") for k in ("gtdb_sourmash", "gtdb_lineages",
                                                   "ncbi_16s_type", "bakta_db", "checkm2_db",
                                                   "amrfinder_db")},
@@ -2097,7 +2264,8 @@ def main(argv=None) -> int:
         warn(f"report not built: {e}")
 
     log("")
-    log(f"  {len(ok)}/{len(results)} sample(s) assembled in {summary['runtime_min']} min")
+    log(f"  {len(ok)}/{len(results)} sample(s) {'analysed' if asm_mode else 'assembled'} in "
+        f"{summary['runtime_min']} min")
     for r in results:
         if r.get("status") == "ok":
             idn = r["identification"]

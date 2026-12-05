@@ -184,6 +184,10 @@ class MarkerData:
     def sample(self, key):
         return self.by_fold.get(rb._skey(key))
 
+    def taxa_profile(self, s):
+        """{taxon: % of the sample's reads} of one sample (every taxon, named or not)."""
+        return {t: d[s] for t, d in self.taxa.items() if d.get(s, 0) > 0}
+
     def site_stats(self, t, reps):
         """(mean %, found in, of) of taxon t over the samples (keys) of one site."""
         ss = [self.sample(k) for k in reps]
@@ -289,6 +293,233 @@ def _figure_pages(md) -> list:
         out.append(f'<section class="wide side">{first}<h3>2{"ABCDEF"[k]}. {title}</h3><p class="dim">{note}</p>'
                    f'<table class="side"><tr>{"".join(cells)}</tr></table></section>')
     return out
+
+
+# ── areas (islands, regions): dominant taxa and what differs between them ───────
+AREA_COLS = ("island", "area", "region", "location", "zone", "province", "habitat", "locality")
+META_SKIP = {"sampleid", "sample", "sample_id", "#sampleid", "description", "group", "tube_id", "tube",
+             "sample_type", "type", "replicate", "rep"}
+TOP_AREA = 5          # dominant taxa listed per area
+TOP_SITE = 3          # dominant taxa listed per site
+PERMS = 999
+
+
+def _meta(md) -> dict:
+    """{folded sample key: {column: value}} from every marker's metadata (metadata.csv of the job, else the
+    metadata given with the run)."""
+    out = {}
+    for d in md:
+        rows = d.run._rows("metadata.csv") or list(d.run.params.get("metadata") or [])
+        for r in rows:
+            sid = str(r.get("sampleId") or r.get("sample") or next(iter(r.values()), "") or "").strip()
+            k = d.keys.get(sid)
+            if k is None:                    # metadata written with the sample key itself
+                k = sid
+            e = out.setdefault(rb._skey(k), {})
+            for c, v in r.items():
+                v = str(v or "").strip()
+                if c and v and c not in e:
+                    e[c] = v
+    return out
+
+
+def areas_of(sites, meta):
+    """(label, {area: [site, ...]}) — the coarser grouping of the sites: a metadata column that gives every
+    site one value (island, region, …), else the first part of the site names (KY-E, KY-W → KY), else
+    nothing (one area per site makes no comparison)."""
+    field = {s: v for s, v in sites.items() if v["reps"]}
+    if len(field) < 3:
+        return "", {}
+    cols = OrderedDict()
+    for f, e in meta.items():
+        for c in e:
+            cols.setdefault(c, None)
+    order = [c for a in AREA_COLS for c in cols if c.lower() == a] + \
+            [c for c in cols if c.lower() not in META_SKIP and c.lower() not in AREA_COLS]
+    for c in order:
+        m = {}
+        ok = True
+        for site, v in field.items():
+            vals = {meta.get(rb._skey(k), {}).get(c, "") for k in v["reps"]} - {""}
+            if len(vals) != 1:
+                ok = False
+                break
+            m[site] = vals.pop()
+        if ok and 2 <= len(set(m.values())) < len(field):
+            g = OrderedDict()
+            for site in field:
+                g.setdefault(m[site], []).append(site)
+            return c, g
+    pre = {site: re.split(r"[-_. ]+", site)[0] for site in field}
+    if 2 <= len(set(pre.values())) < len(field):
+        g = OrderedDict()
+        for site in field:
+            g.setdefault(pre[site], []).append(site)
+        return "the first part of the site names", g
+    return "", {}
+
+
+def _bc(a, b, taxa):
+    num = sum(abs(a.get(t, 0.0) - b.get(t, 0.0)) for t in taxa)
+    den = sum(a.get(t, 0.0) + b.get(t, 0.0) for t in taxa)
+    return num / den if den else 0.0
+
+
+def permanova(dist, labels, perms=PERMS, seed=1):
+    """(pseudo-F, R², p) of one grouping on a distance matrix (Anderson 2001), labels permuted."""
+    import random
+    n = len(labels)
+    groups = sorted(set(labels))
+    if n < 4 or len(groups) < 2 or len(groups) >= n:
+        return None
+    d2 = [[dist[i][j] ** 2 for j in range(n)] for i in range(n)]
+    sst = sum(d2[i][j] for i in range(n) for j in range(i + 1, n)) / n
+
+    def ssw(lab):
+        t = 0.0
+        for g in groups:
+            ix = [i for i in range(n) if lab[i] == g]
+            if ix:
+                t += sum(d2[i][j] for a, i in enumerate(ix) for j in ix[a + 1:]) / len(ix)
+        return t
+
+    def fstat(lab):
+        w = ssw(lab)
+        a = sst - w
+        return (a / (len(groups) - 1)) / (w / (n - len(groups))) if w > 0 else float("inf"), a / sst if sst else 0.0
+
+    f0, r2 = fstat(labels)
+    rnd = random.Random(seed)
+    lab = list(labels)
+    ge = 0
+    for _ in range(perms):
+        rnd.shuffle(lab)
+        if fstat(lab)[0] >= f0 - 1e-12:
+            ge += 1
+    return f0, r2, (ge + 1) / (perms + 1)
+
+
+def _area_section(md, sites, controls, meta, T):
+    """'Dominant taxa and differences between areas': per marker, the dominant taxa of each area and site,
+    the taxa shared by the areas and found in one only, and how different the communities are."""
+    label, areas = areas_of(sites, meta)
+    out = []
+    if not areas:
+        return out, ""
+    an = list(areas)
+    out.append(f'<h2 class="pbreak">3. Dominant taxa and differences between {"areas" if len(an) > 2 else " and ".join(an)}</h2>')
+    out.append(
+        f"<p>The sites are grouped into {len(an)} areas by <i>{esc(label)}</i>: "
+        + "; ".join(f"<b>{esc(a)}</b> ({', '.join(esc(x) for x in areas[a])})" for a in an)
+        + ". For every marker this section names the <b>dominant taxa</b> of each area and site (mean share of "
+        "the replicates&rsquo; reads for that marker), the taxa <b>shared</b> by the areas and those found in "
+        "<b>one area only</b>, and tests whether the communities differ between areas and between sites "
+        "(Bray&ndash;Curtis dissimilarity, PERMANOVA with 999 permutations). Controls are left out of every "
+        "number; a name marked &dagger; was also found in a control.</p>")
+    summary = []
+    for d in md:
+        reps = {a: [k for site in areas[a] for k in sites[site]["reps"] if d.sample(k) is not None] for a in an}
+        if sum(1 for a in an if reps[a]) < 2:
+            continue
+        cts = [k for k in controls if d.sample(k) is not None]
+        in_ct = {t for t in d.taxa if any(d.taxa[t].get(d.sample(k), 0) > 0 for k in cts)}
+        named = [t for t in d.taxa if t[1]]
+
+        def nm(t, st=None):
+            x = _name_html(t[1], t[2]) + ("&dagger;" if t in in_ct else "")
+            if st:
+                x += f' <span class="dim">{st[0]:.1f}% · {st[1]}/{st[2]}</span>'
+            return x
+
+        stats = {a: {t: d.site_stats(t, reps[a]) for t in named} for a in an if reps[a]}
+        dom = {a: sorted([t for t in named if stats[a][t] and stats[a][t][1] > 0], key=lambda t: -stats[a][t][0])
+               for a in stats}
+        out.append(f'<h3>{esc(d.lab)} &mdash; {esc(d.target)}</h3>')
+        rows = []
+        for i in range(TOP_AREA):
+            rows.append([str(i + 1)] + [nm(dom[a][i], stats[a][dom[a][i]]) if a in dom and i < len(dom[a]) else "&ndash;"
+                                        for a in an])
+        out.append(T(f"{esc(d.lab)}: the {TOP_AREA} dominant taxa of each area &mdash; mean % of the area&rsquo;s "
+                     "replicate reads for this marker, and the replicates it was found in."))
+        out.append(_tbl(["#"] + [esc(a) for a in an], rows, left=tuple(range(1, len(an) + 1))))
+
+        # site level
+        sl = [(a, site) for a in an for site in areas[a]]
+        srows = []
+        sdom = {}
+        for a, site in sl:
+            rr = [k for k in sites[site]["reps"] if d.sample(k) is not None]
+            st = {t: d.site_stats(t, rr) for t in named} if rr else {}
+            sdom[site] = sorted([t for t in named if st.get(t) and st[t][1] > 0], key=lambda t: -st[t][0])[:TOP_SITE]
+            srows.append([f"<b>{esc(site)}</b> <span class=\"dim\">({esc(a)})</span>",
+                          "; ".join(nm(t, st[t]) for t in sdom[site]) if rr else '<span class="dim">no sample</span>'])
+        out.append(T(f"{esc(d.lab)}: the {TOP_SITE} dominant taxa of each site."))
+        out.append(_tbl(["Site", "Dominant taxa"], srows, left=(0, 1)))
+
+        # shared / only one area
+        found = {a: {t for t in named if stats[a].get(t) and stats[a][t][1] > 0} for a in stats}
+        allf = set.union(*found.values()) if found else set()
+        shared = set.intersection(*found.values()) if found else set()
+        top = lambda t: max((stats[a][t][0] for a in stats if stats[a].get(t)), default=0.0)
+        crow = [["Found in every area", str(len(shared)),
+                 ", ".join(nm(t) for t in sorted(shared, key=lambda t: -top(t))[:10]) or "&ndash;"]]
+        only = {}
+        for a in stats:
+            o = found[a] - set.union(set(), *(found[b] for b in stats if b != a))
+            only[a] = o
+            crow.append([f"Only in {esc(a)}", str(len(o)),
+                         ", ".join(nm(t, stats[a][t]) for t in sorted(o, key=lambda t: -stats[a][t][0])[:10]) or "&ndash;"])
+        out.append(T(f"{esc(d.lab)}: taxa found in every area and in one area only (of {len(allf)} named taxa "
+                     "found in the field samples); the 10 most abundant of each are named."))
+        out.append(_tbl(["", "Taxa", "Most abundant"], crow, left=(0, 2)))
+
+        # how different: Bray-Curtis within / between, PERMANOVA
+        ks = [k for a in an for k in reps.get(a, [])]
+        prof = {k: d.taxa_profile(d.sample(k)) for k in ks}
+        alltax = list(d.taxa)
+        n = len(ks)
+        dist = [[_bc(prof[ks[i]], prof[ks[j]], alltax) if i != j else 0.0 for j in range(n)] for i in range(n)]
+        area_of = {k: a for a in an for k in reps.get(a, [])}
+        site_of_k = {k: site for site, v in sites.items() for k in v["reps"]}
+        same_site, same_area, between = [], [], []
+        for i in range(n):
+            for j in range(i + 1, n):
+                (same_site if site_of_k.get(ks[i]) == site_of_k.get(ks[j]) else
+                 same_area if area_of[ks[i]] == area_of[ks[j]] else between).append(dist[i][j])
+        mean = lambda v: sum(v) / len(v) if v else None
+        pa = permanova(dist, [area_of[k] for k in ks])
+        ps = permanova(dist, [site_of_k.get(k, "") for k in ks])
+        prow = []
+        for lab_, v in (("Replicates of one site", same_site), ("Different sites of one area", same_area),
+                        ("Different areas", between)):
+            m = mean(v)
+            prow.append([lab_, f"{m:.2f}" if m is not None else "&ndash;", str(len(v))])
+        out.append(T(f"{esc(d.lab)}: mean Bray&ndash;Curtis dissimilarity between samples (0 = same community, "
+                     "1 = nothing in common)."))
+        out.append(_tbl(["Pairs of samples", "Mean dissimilarity", "Pairs"], prow, left=(0,)))
+        ptxt = []
+        for lab_, r in (("areas", pa), ("sites", ps)):
+            if r:
+                f0, r2, p = r
+                ptxt.append(f"between {lab_}: R&sup2; = {r2:.2f}, pseudo-F = {f0:.2f}, p = {p:.3f}")
+        if ptxt:
+            out.append(f'<p>PERMANOVA (Bray&ndash;Curtis, {PERMS} permutations) &mdash; ' + "; ".join(ptxt)
+                       + ". R&sup2; is the share of the differences between samples that the grouping explains; with "
+                       "three replicates per site the test has little power, so read p together with R&sup2; and the "
+                       "table above.</p>")
+        # one plain sentence for the summary
+        dd = []
+        for a in an:
+            if a in dom and dom[a]:
+                dd.append(f"<b>{esc(a)}</b>: " + ", ".join(_name_html(t[1], t[2]) + f" ({stats[a][t][0]:.0f}%)" for t in dom[a][:3]))
+        verdict = ""
+        if pa:
+            verdict = (" The communities differ between areas" if pa[2] < 0.05 else
+                       " The difference between areas is not significant") + f" (PERMANOVA R&sup2; {pa[1]:.2f}, p {pa[2]:.3f})."
+        summary.append(f"<li><b>{esc(d.lab)}</b> &mdash; " + "; ".join(dd) + f". {len(shared)} taxa in every area, "
+                       + ", ".join(f"{len(only[a])} only in {esc(a)}" for a in only) + "." + verdict + "</li>")
+    head = ('<div class="note"><b>In short.</b><ul>' + "".join(summary) + "</ul></div>") if summary else ""
+    return [out[0], out[1], head] + out[2:], label
 
 
 # ── report ────────────────────────────────────────────────────────────────────
@@ -425,8 +656,16 @@ def build_multimarker_html(runs, title=None, app="NextGen-Amplicon", company="",
 
     out += _figure_pages(md)
 
-    # ── 3. what was found at each site ────────────────────────────────────────
-    out.append('<h2 class="pbreak">3. What was found at each site</h2>')
+    # ── 3. dominant taxa and differences between areas (islands, regions) ─────
+    try:
+        sec, area_label = _area_section(md, sites, controls, _meta(md), T)
+    except Exception as e:                  # never lose the rest of the report over this section
+        sec, area_label = [f'<div class="note">The comparison between areas could not be made: {esc(e)}</div>'], ""
+    out += sec
+    nx = 4 if sec else 3
+
+    # ── what was found at each site ───────────────────────────────────────────
+    out.append(f'<h2 class="pbreak">{nx}. What was found at each site</h2>')
     out.append(
         "<p>A taxon counts as found at a site when at least one read of it is in one of the site&rsquo;s "
         "field replicates. Its abundance is the mean, over the site&rsquo;s replicates, of its share of each "
@@ -473,7 +712,7 @@ def build_multimarker_html(runs, title=None, app="NextGen-Amplicon", company="",
         out.append("<ul>" + "".join(items) + "</ul>")
 
     # one table per marker: taxa x sites
-    out.append('<h2 class="pbreak">4. Taxa by site, marker by marker</h2>')
+    out.append(f'<h2 class="pbreak">{nx + 1}. Taxa by site, marker by marker</h2>')
     for d in md:
         allt = [t for t in d.taxa]
         stats = {t: {site: d.site_stats(t, v["reps"]) for site, v in sites.items()} for t in allt}
@@ -509,7 +748,7 @@ def build_multimarker_html(runs, title=None, app="NextGen-Amplicon", company="",
                    + "</tr></thead><tbody>" + "".join(body) + "</tbody></table>")
 
     # ── methods and notes ─────────────────────────────────────────────────────
-    out.append("<h2>5. Methods and notes</h2>")
+    out.append(f"<h2>{nx + 2}. Methods and notes</h2>")
     notes = []
     for d in md:
         p = d.run.params
@@ -524,6 +763,11 @@ def build_multimarker_html(runs, title=None, app="NextGen-Amplicon", company="",
     notes.append("Taxa are named at the deepest rank the marker&rsquo;s classification reached, so one organism "
                  "may appear as a species under one marker and only as a genus or family under another; the "
                  "references differ (fish mitogenomes, PR2, MIDORI2) and so do their names for the same group.")
+    if area_label:
+        notes.append(f"Areas were taken from <i>{esc(area_label)}</i>. Dominant taxa: the named taxa with the highest "
+                     "mean share of the area&rsquo;s (site&rsquo;s) replicate reads. Dissimilarity: Bray&ndash;Curtis on "
+                     "each sample&rsquo;s % profile of every taxon (named or not); PERMANOVA as Anderson (2001), "
+                     f"{PERMS} label permutations, fixed seed.")
     notes.append("Relative abundance from amplicons reflects the DNA each organism shed and how well the primers "
                  "fit it, not the number or biomass of organisms.")
     out.append("<ul>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>")

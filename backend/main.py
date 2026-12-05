@@ -241,6 +241,11 @@ class RunParams(BaseModel):
     wgs_ts_max:           int   = 10       # type strains compared / shown in trees
     wgs_keep_bam:         bool  = False    # deliver the reads-vs-reference BAM
     wgs_sample_names:     dict  = {}       # {group key: sample name} from the UI
+    wgs_input_type:       str   = "auto"   # auto | reads | assembly (one genome FASTA per sample)
+    wgs_run_card:         bool  = True     # CARD resistance genes (abricate)
+    wgs_run_mlst_tree:    bool  = True     # 7-gene MLST tree (closest PubMLST STs, IQ-TREE)
+    wgs_run_core_tree:    bool  = True     # autoMLST-style core-gene tree (BUSCO markers, IQ-TREE)
+    wgs_run_cgview:       bool  = True     # CGView circular genome map
     # --- Functional prediction ---
     run_tax4fun:   bool  = False
     run_picrust2:  bool  = False
@@ -423,6 +428,8 @@ def classic_ui():
 
 # ── 1. Upload ─────────────────────────────────────────────────────────────────
 FASTQ_EXTS = (".fastq", ".fastq.gz", ".fq", ".fq.gz")
+# genome assemblies for ONT-WGS (annotation / typing without assembling again)
+ASM_EXTS = (".fasta", ".fa", ".fna", ".fas", ".fasta.gz", ".fa.gz", ".fna.gz")
 
 
 def _wgs_groups_preview(job_dir: Path, saved: list) -> list:
@@ -435,10 +442,13 @@ def _wgs_groups_preview(job_dir: Path, saved: list) -> list:
         fm = job_dir / "upload_folders.json"
         if fm.exists():
             folders = json.loads(fm.read_text())
+        fq = [f for f in saved if f.lower().endswith(FASTQ_EXTS)]
+        fa = [f for f in saved if f.lower().endswith(ASM_EXTS)]
+        groups = w.group_fastqs(fq, folders) if fq else w.group_assemblies(fa, folders)
         return [{"key": g["key"], "sample": g["sample"], "barcode": g.get("barcode", ""),
                  "folder": g.get("folder", ""), "n_files": len(g["files"]),
-                 "files": list(g["files"])}
-                for g in w.group_fastqs(saved, folders)]
+                 "files": list(g["files"]), "assembly": bool(g.get("assembly"))}
+                for g in groups]
     except Exception as e:
         print(f"[upload] group preview failed: {e}")
         return []
@@ -497,7 +507,7 @@ async def upload_files(files: list[UploadFile] = File(...)):
                 with _zf.ZipFile(tmp_zip) as zf:
                     for member in zf.namelist():
                         bname = Path(member).name
-                        if not bname or not bname.lower().endswith(FASTQ_EXTS):
+                        if not bname or not bname.lower().endswith(FASTQ_EXTS + ASM_EXTS):
                             continue
                         mdir = str(Path(member).parent)
                         mdir = "" if mdir == "." else mdir
@@ -528,6 +538,7 @@ async def upload_files(files: list[UploadFile] = File(...)):
 class PathImportBody(BaseModel):
     path: str
     recursive: bool = True
+    input_type: str = "auto"      # ONT-WGS: reads | assembly | auto (FASTQ if any, else FASTA)
 
 
 def _to_wsl_path(p: str) -> Path:
@@ -554,12 +565,16 @@ def upload_from_path(body: PathImportBody):
             "error": "folder_not_found",
             "message": f"Folder not found on the analysis machine: {src}"})
     pattern = "**/*" if body.recursive else "*"
-    found = sorted([f for f in src.glob(pattern)
-                    if f.is_file() and f.name.lower().endswith(FASTQ_EXTS)],
+    files = [f for f in src.glob(pattern) if f.is_file()]
+    fq = [f for f in files if f.name.lower().endswith(FASTQ_EXTS)]
+    fa = [f for f in files if f.name.lower().endswith(ASM_EXTS)]
+    kind = (body.input_type or "auto").lower()
+    found = sorted(fa if kind == "assembly" or (kind == "auto" and not fq) else fq,
                    key=lambda f: str(f))
     if not found:
         return JSONResponse(status_code=400, content={
-            "error": "no_fastq", "message": f"No FASTQ files under {src}"})
+            "error": "no_fastq", "message": (f"No assembly FASTA files (.fasta / .fa / .fna) under {src}"
+                                             if kind == "assembly" else f"No FASTQ files under {src}")})
     job_id = str(uuid.uuid4())[:8]
     job_dir = UPLOAD_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -1382,6 +1397,12 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--db_16s", params.wgs_db_16s]
         if params.wgs_sample_names:
             cmd += ["--sample_names", json.dumps(params.wgs_sample_names, ensure_ascii=False)]
+        if (params.wgs_input_type or "auto") in ("reads", "assembly"):
+            cmd += ["--input_type", params.wgs_input_type]
+        for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
+                           ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cgview", params.wgs_run_cgview)):
+            if not _on:
+                cmd += [_flag]
 
     elif marker == "POPGEN":
         # ── Population genomics (SNP), reference-based — popgen_pipeline.py ─────
@@ -2873,6 +2894,76 @@ def wgs_readtax_start(job_id: str, req: Optional[ReadtaxRequest] = None):
     return {"task": _task_view(t), "skipped_no_reads": gone}
 
 
+class ExtrasRequest(BaseModel):
+    tools: Optional[List[str]] = None       # card, mlst_tree, core_tree, cgview (None = all)
+    samples: Optional[List[str]] = None
+
+
+_WGS_EXTRAS = {"card": "CARD resistance genes", "mlst_tree": "MLST tree (7 genes)",
+               "core_tree": "Core-gene tree (autoMLST-style)", "cgview": "CGView genome map"}
+
+
+@app.get("/wgs/{job_id}/extras")
+def wgs_extras_status(job_id: str):
+    """Which assembly-only analyses a finished ONT-WGS job already has (wgs_extras.py)."""
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    try:
+        res = json.loads((out / "wgs_results.json").read_text())
+    except Exception:
+        res = []
+    rows = []
+    for r in res:
+        if r.get("status") != "ok":
+            continue
+        st = {}
+        st["card"] = (f"{len(r['card'])} gene(s)" if "card" in r else "")
+        for k in ("mlst_tree", "core_tree", "cgview"):
+            v = r.get(k) or {}
+            st[k] = ("done" if v.get("status") == "ok" else v.get("status", "")) if v else ""
+        rows.append({"sample": r["sample"], **st})
+    t = TASKS.get(f"{job_id}~extras")
+    return {"task": _task_view(t) if t else None, "samples": rows, "tools": _WGS_EXTRAS}
+
+
+@app.post("/wgs/{job_id}/extras")
+def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
+    """Add CARD / MLST tree / core-gene tree / CGView to a finished ONT-WGS job — from its
+    assemblies, no re-assembly (through the queue)."""
+    req = req or ExtrasRequest()
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    tools = [t for t in (req.tools or list(_WGS_EXTRAS)) if t in _WGS_EXTRAS]
+    if not tools:
+        return JSONResponse(status_code=400, content={"error": "pick at least one analysis"})
+    known = {p.name for p in (out / "samples").iterdir() if p.is_dir()} if (out / "samples").is_dir() else set()
+    want = list(dict.fromkeys(req.samples)) if req.samples else sorted(known)
+    bad = [x for x in want if x not in known]
+    if bad or not want:
+        return JSONResponse(status_code=400, content={"error": f"not in this run: {', '.join(bad)}" if bad
+                                                      else "no sample to add to"})
+    p = (jobs.get(job_id) or {}).get("params") or {}
+    dbp = p.get("db_paths_json") or str(Path.home() / "r16s-app" / "backend" / "databases" / "db_paths.json")
+    threads = int(p.get("nThreads") or 8)
+    script = Path(__file__).resolve().parent / "wgs_extras.py"
+
+    def _work(t):
+        cmd = [sys.executable, script, "--results", out, "--db_paths", dbp, "--threads", threads,
+               "--tools", ",".join(tools), "--samples", ",".join(want)]
+        rc = _run_streaming(t, cmd, out / "extras.log")
+        if rc != 0 and t["status"] == "running":
+            t.update(status="error", step_label="Failed",
+                     error="none of the analyses could run — see extras.log in the results "
+                           "(tools: setup_wgs.sh adds prodigal, hmmer, cgview to ngamp-phylo)")
+    t = _submit_task(job_id, "extras", "CARD / trees / genome map", _work,
+                     request={"tools": tools, "samples": want})
+    if isinstance(t, JSONResponse):
+        return t
+    return {"task": _task_view(t)}
+
+
 # -- "Download results": per-sample / one-zip packages, every pipeline --------
 class PackageRequest(BaseModel):
     samples: Optional[List[str]] = None      # None = every sample
@@ -2979,7 +3070,7 @@ def packages_start(job_id: str, req: Optional[PackageRequest] = None):
 
     def _work(t):
         for m in ("amp_data", "qc_tools", "amplicon_excel", "custom_report", "amp_package", "amp_combined",
-                  "report_builder", "docx_export", "wgs_package", "readtax", "tygs",
+                  "report_builder", "docx_export", "wgs_package", "readtax", "tygs", "wgs_report",
                   "wgs_customer_report", "packages"):
             try:
                 importlib.reload(importlib.import_module(m))
