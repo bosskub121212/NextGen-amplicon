@@ -1392,7 +1392,12 @@ def supplied_assembly(g: dict, input_dir: Path, wdir: Path, res: dict, P):
     sig = _sig([g["files"], st.st_size, int(st.st_mtime)])
     draft = wdir / "input_assembly.fasta"
     infof = wdir / "input_assembly_info.json"
-    if not is_done(wdir, "asm_in", sig) or not draft.exists() or not infof.exists():
+    stale = True
+    try:                    # made by an older version (no N count): read the input again
+        stale = "n_pct" not in json.loads(infof.read_text())
+    except Exception:
+        pass
+    if not is_done(wdir, "asm_in", sig) or not draft.exists() or stale:
         clear_done(wdir, "post")
         recs, info, short = [], {}, 0
         for i, (name, seq) in enumerate(read_fasta(src), 1):

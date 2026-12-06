@@ -627,8 +627,11 @@ def figure_cgview(r: dict, out_dir=None) -> str:
     return (f'<figure><img src="data:image/png;base64,{b64}" style="width:150mm;max-width:100%">'
             f'<figcaption>Circular genome map drawn with CGView (Stothard &amp; Wishart 2005). '
             f'From the outside in: {", ".join(bits) + "; " if bits else ""}'
-            + ("coding sequences on the forward and reverse strand (Bakta; coloured by COG "
-               "category where assigned); tRNA / rRNA genes; " if cg.get("annotated") else
+            + ((("coding sequences on the forward and reverse strand (Bakta; coloured by COG "
+                 "category); ") if cg.get("cog_categories") else
+                ("coding sequences on the forward (dark blue) and reverse (light blue) strand (Bakta; "
+                 "this Bakta database assigns no COG categories, so genes are not coloured by "
+                 "function); ")) + "tRNA / rRNA genes; " if cg.get("annotated") else
                "(no Bakta annotation — genes not drawn); ")
             + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
             + "GC content and GC skew as deviation from the genome average. Full-size PNG / "
