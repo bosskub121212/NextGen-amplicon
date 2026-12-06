@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel
 from concurrent.futures import ThreadPoolExecutor
 import subprocess, os, sys, uuid, json, threading, time, shutil, re
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 # Ensure backend/ directory is on sys.path so local modules (license, updater, etc.) can be imported
 sys.path.insert(0, os.path.dirname(__file__))
@@ -2414,6 +2414,7 @@ class ReportRequest(BaseModel):
     group_col: Optional[str] = None        # one run: the grouping (metadata.csv column) to analyse
     groups:    Optional[List[str]] = None  # one run: report only the samples of these groups
     archaea:   bool = True                 # False: leave the archaea section out (a Bacteria-only project)
+    samples:   Optional[Dict[str, List[str]]] = None   # {job id: samples to report}; a job not named = all
 
 
 def _report_docx(doc: str, stem: str):
@@ -3223,32 +3224,71 @@ def build_report(req: ReportRequest):
         return JSONResponse(status_code=500,
                             content={"error": f"report_builder unavailable: {e}"})
 
-    # ONT-WGS runs have their own report (genomes, not a taxonomy profile).
-    _wgs_ids = [jid for jid in req.job_ids
-                if (Path((jobs.get(jid) or {}).get("output_dir") or str(RESULTS_DIR / jid))
-                    / "wgs_results.json").exists()]
+    picks = {k: [x for x in (v or []) if str(x).strip()] for k, v in (req.samples or {}).items()}
+    empty = [((jobs.get(k) or {}).get("job_name") or k) for k, v in (req.samples or {}).items()
+             if k in req.job_ids and v is not None and not picks.get(k)]
+    if empty:
+        return JSONResponse(status_code=400, content={
+            "error": f"no sample ticked for {', '.join(empty)} — tick at least one, or leave that run out"})
+
+    def _out_of(jid):
+        return Path((jobs.get(jid) or {}).get("output_dir") or str(RESULTS_DIR / jid))
+
+    # Population genomics: its own report, one run (the statistics are of the whole population)
+    _pg_ids = [jid for jid in req.job_ids
+               if str((jobs.get(jid) or {}).get("marker") or "").upper() == "POPGEN"
+               or any(_out_of(jid).glob("Report_*_PopGen_report.html"))]
+    if _pg_ids:
+        if len(_pg_ids) != len(req.job_ids) or len(_pg_ids) > 1:
+            return JSONResponse(status_code=400, content={
+                "error": "A population-genomics report covers one run on its own"})
+        jid = _pg_ids[0]
+        try:
+            pr = importlib.reload(importlib.import_module("popgen_report"))
+            doc = pr.build_html(_out_of(jid), (jobs.get(jid) or {}).get("job_name") or jid,
+                                title=req.title, subtitle=req.subtitle)
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"error": f"population-genomics report failed: {e}"})
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "", "popgen_report_" + ((jobs.get(jid) or {}).get("job_name") or jid).replace(" ", "_"))[:70]
+        if (req.format or "pdf").lower() in ("docx", "word"):
+            return _report_docx(doc, stem)
+        try:
+            from weasyprint import HTML as _WH
+            pdf_path = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{stem}.pdf"
+            pdf_path.parent.mkdir(exist_ok=True)
+            _WH(string=doc, base_url=str(_out_of(jid))).write_pdf(str(pdf_path))
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"error": f"PDF build failed: {e}"})
+        return FileResponse(str(pdf_path), media_type="application/pdf", filename=pdf_path.name)
+
+    # ONT-WGS runs have their own report (genomes, not a taxonomy profile); several runs and a
+    # choice of samples go into one report.
+    _wgs_ids = [jid for jid in req.job_ids if (_out_of(jid) / "wgs_results.json").exists()]
     if _wgs_ids:
         if len(_wgs_ids) != len(req.job_ids):
             return JSONResponse(status_code=400, content={
                 "error": "ONT-WGS runs cannot be combined with amplicon runs in one report"})
-        if len(_wgs_ids) > 1:
-            return JSONResponse(status_code=400, content={
-                "error": "Pick one ONT-WGS run — it already reports every sample it holds"})
         try:
             wr = importlib.import_module("wgs_report")
             importlib.reload(wr)
             jid = _wgs_ids[0]
-            out = Path((jobs.get(jid) or {}).get("output_dir") or str(RESULTS_DIR / jid))
+            out = _out_of(jid)
             app_name = "NextGen-Amplicon"
             try:
                 app_name += " v" + json.loads((BASE_DIR.parent / "version.json").read_text())["version"]
             except Exception:
                 pass
+            more = [(_out_of(k), picks.get(k) or None, (jobs.get(k) or {}).get("job_name") or k)
+                    for k in _wgs_ids[1:]]
             doc = wr.build_html(out, title=req.title, company=req.company or "",
-                                app=app_name, subtitle=req.subtitle)
+                                app=app_name, subtitle=req.subtitle,
+                                samples=picks.get(jid) or None, more=more)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
         except Exception as e:
             return JSONResponse(status_code=500, content={"error": f"WGS report failed: {e}"})
-        stem = re.sub(r"[^A-Za-z0-9_.-]", "", "wgs_report_" + ((jobs.get(jid) or {}).get("job_name") or jid).replace(" ", "_"))[:70]
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "", "wgs_report_" + "_".join(
+            ((jobs.get(k) or {}).get("job_name") or k) for k in _wgs_ids).replace(" ", "_"))[:70]
         if (req.format or "pdf").lower() in ("docx", "word"):
             return _report_docx(doc, stem)
         out_dir = Path(tempfile.gettempdir()) / "amplicon_reports"
@@ -3280,8 +3320,15 @@ def build_report(req: ReportRequest):
             label = j.get("job_name") or jid
         try:
             only = None
+            if picks.get(jid):
+                only = list(picks[jid])
             if len(req.job_ids) == 1 and req.group_col and req.groups:
-                only = rb.samples_in_groups(Path(out), req.group_col, req.groups)
+                in_groups = rb.samples_in_groups(Path(out), req.group_col, req.groups)
+                if only:
+                    ko = {rb._skey(x) for x in only}
+                    only = [x for x in in_groups if rb._skey(x) in ko]
+                else:
+                    only = in_groups
                 if not only:
                     return JSONResponse(status_code=400, content={
                         "error": f"No sample of the job is in the groups {', '.join(req.groups)} of "

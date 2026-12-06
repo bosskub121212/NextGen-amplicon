@@ -762,13 +762,13 @@ def _n_content(fa: Path):
 def section_sample(r: dict, out_dir=None) -> str:
     S = r["sample"]
     if r.get("status") != "ok":
-        return (f'<h2 class="pbreak">{esc(S)}</h2><div class="note"><b>Sample failed.</b> '
+        return (f'<h2 class="pbreak">{esc(r.get("_disp", S))}</h2><div class="note"><b>Sample failed.</b> '
                 f'{esc(r.get("error", ""))}</div>')
     idn, a = r.get("identification", {}), r.get("assembly", {})
     ck, ml = r.get("checkm2", {}), r.get("mlst", {})
     rq, fq = r.get("reads_raw", {}), r.get("reads_filtered", {})
     ri = r.get("run_info", {})
-    out = [f'<h2 class="pbreak">{esc(S)} — {ital(idn.get("species"))}</h2>']
+    out = [f'<h2 class="pbreak">{esc(r.get("_disp", S))} — {ital(idn.get("species"))}</h2>']
     src = []
     if r.get("barcode"):
         src.append(f"barcode <span class='mono'>{esc(r['barcode'])}</span>")
@@ -1011,11 +1011,53 @@ def section_sample(r: dict, out_dir=None) -> str:
     return "\n".join(out)
 
 
-def build_html(out_dir: Path, title: str | None = None, company: str = "",
-               app: str = "NextGen-Amplicon", subtitle: str | None = None) -> str:
+def load_runs(runs) -> tuple[dict, list[dict]]:
+    """runs: [(result dir, samples or None, label)] → (merged summary, results).
+    The samples of each run are kept in the order the run lists them; a sample name used by
+    two runs gets its run's label in the headings (files stay where each run wrote them)."""
+    summ, results, jobs_ = {}, [], []
+    for i, (d, want, label) in enumerate(runs):
+        d = Path(d)
+        sm = json.loads((d / "summary.json").read_text())
+        rs = json.loads((d / "wgs_results.json").read_text())
+        if want:
+            keep = set(want)
+            rs = [r for r in rs if r.get("sample") in keep]
+        for r in rs:
+            r["_out"] = str(d)
+            r["_job"] = label or sm.get("job_name") or d.name
+        results += rs
+        jobs_.append(label or sm.get("job_name") or d.name)
+        if i == 0:
+            summ = dict(sm)
+            summ["tool_versions"] = dict(sm.get("tool_versions") or {})
+            summ["warnings"] = list(sm.get("warnings") or [])
+            summ["extras"] = list(sm.get("extras") or [])
+        else:
+            for k, v in (sm.get("tool_versions") or {}).items():
+                summ["tool_versions"].setdefault(k, v)
+            summ["warnings"] += [w for w in sm.get("warnings") or [] if w not in summ["warnings"]]
+            summ["extras"] = sorted(set(summ["extras"]) | set(sm.get("extras") or []))
+            if sm.get("input") != summ.get("input"):
+                summ["input"] = "mixed"
+            summ["timestamp"] = max(str(summ.get("timestamp", "")), str(sm.get("timestamp", "")))
+    if len(runs) > 1:
+        summ["job_name"] = " + ".join(jobs_)
+    names = [r["sample"] for r in results]
+    for r in results:
+        r["_disp"] = f'{r["sample"]} ({r["_job"]})' if names.count(r["sample"]) > 1 else r["sample"]
+    return summ, results
+
+
+def build_html(out_dir, title: str | None = None, company: str = "",
+               app: str = "NextGen-Amplicon", subtitle: str | None = None,
+               samples=None, more=None) -> str:
+    """out_dir: a WGS result folder; samples: report only these of its samples; more: further
+    runs in the same report, [(result dir, samples or None, label)]."""
     out_dir = Path(out_dir)
-    summ = json.loads((out_dir / "summary.json").read_text())
-    results = json.loads((out_dir / "wgs_results.json").read_text())
+    summ, results = load_runs([(out_dir, samples, None)] + list(more or []))
+    if not results:
+        raise ValueError("none of the chosen samples is in these runs")
     ok = [r for r in results if r.get("status") == "ok"]
     job = summ.get("job_name", out_dir.name)
     if summ.get("app_version") and "v" not in app:
@@ -1040,12 +1082,12 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
     rows = []
     for r in results:
         if r.get("status") != "ok":
-            rows.append([f"<b>{esc(r['sample'])}</b>", esc(r.get("barcode", "")),
+            rows.append([f"<b>{esc(r.get('_disp', r['sample']))}</b>", esc(r.get("barcode", "")),
                          f"<span style='color:{STOP}'>failed</span>"] + ["—"] * 6)
             continue
         idn, a, ck = r["identification"], r["assembly"], r.get("checkm2", {})
         nam = len([x for x in r.get("amrfinder", []) if x.get("type") == "AMR"])
-        rows.append([f"<b>{esc(r['sample'])}</b>", esc(r.get("barcode", "")),
+        rows.append([f"<b>{esc(r.get('_disp', r['sample']))}</b>", esc(r.get("barcode", "")),
                      ital(idn.get("species")) + f"<br><span class='dim' style='font-size:7pt'>"
                      f"{esc(idn.get('call', ''))}</span>",
                      pct(idn.get("ani"), 2) if idn.get("ani") is not None else "—",
@@ -1070,7 +1112,7 @@ def build_html(out_dir: Path, title: str | None = None, company: str = "",
             body.append('<div class="note"><b>Run notes:</b><ul>' + "".join(
                 f"<li>{esc(w)}</li>" for w in gen) + "</ul></div>")
     for r in results:
-        body.append(section_sample(r, out_dir))
+        body.append(section_sample(r, r.get("_out") or out_dir))
 
     # methods
     v = summ.get("tool_versions", {})

@@ -68,6 +68,23 @@ def _fmt(n) -> str:
 
 
 def build(out: Path, job: str) -> Path:
+    """Writes Report_<job>_PopGen_report.html (+ .pdf) into the result folder."""
+    out = Path(out)
+    page = build_html(out, job)
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in job)
+    hp = out / f"Report_{safe}_PopGen_report.html"
+    hp.write_text(page, encoding="utf-8")
+    try:
+        from weasyprint import HTML
+        HTML(string=page, base_url=str(out)).write_pdf(str(hp.with_suffix(".pdf")))
+    except Exception:
+        pass
+    return hp
+
+
+def build_html(out: Path, job: str, title: str | None = None, subtitle: str | None = None) -> str:
+    """The report as one HTML page (figures inline). title replaces the heading — the console's
+    Report (PDF / Word) passes the one typed there."""
     out = Path(out)
     sm = json.loads((out / "summary.json").read_text())
     pops = sm.get("populations", {})
@@ -80,7 +97,9 @@ def build(out: Path, job: str) -> Path:
               else "GATK HaplotypeCaller per sample (gVCF), CombineGVCFs and GenotypeGVCFs")
     h = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(job)} — Population genomics report</title>"
          f"<style>{CSS}</style></head><body>",
-         f"<h1>Population Genomics (SNP) Report</h1><div class='sub'>{html.escape(job)} · {len(sm.get('samples', []))} samples · "
+         f"<h1>{html.escape(title or 'Population Genomics (SNP) Report')}</h1><div class='sub'>"
+         + (f"{html.escape(subtitle)} · " if subtitle else "")
+         + f"{html.escape(job)} · {len(sm.get('samples', []))} samples · "
          f"{len(pops)} population(s) · reference {html.escape(str(ref.get('label', '')))}</div>",
          "<div class='kpis'>" + "".join(f"<div class='kpi'><b>{v}</b><span>{k}</span></div>" for k, v in [
              ("samples", len(sm.get("samples", []))), ("raw variants", _fmt(sm.get("variants_raw"))),
@@ -186,13 +205,4 @@ def build(out: Path, job: str) -> Path:
         h.append("<h2>Notes</h2><ul>" + "".join(f"<li>{html.escape(str(n))}</li>" for n in sm["notes"]) + "</ul>")
     h.append("<h2>References</h2><ol class='refs'>" + "".join(f"<li>{html.escape(r)}</li>" for r in REFS) + "</ol>")
     h.append("</body></html>")
-    page = "\n".join(h)
-    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in job)
-    hp = out / f"Report_{safe}_PopGen_report.html"
-    hp.write_text(page, encoding="utf-8")
-    try:
-        from weasyprint import HTML
-        HTML(string=page, base_url=str(out)).write_pdf(str(hp.with_suffix(".pdf")))
-    except Exception:
-        pass
-    return hp
+    return "\n".join(h)

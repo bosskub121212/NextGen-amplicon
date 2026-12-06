@@ -347,6 +347,11 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
   background:var(--surface);border:1px solid var(--line-strong);border-left:3px solid var(--accent);
   border-radius:var(--r)}
 .rep h4{margin:0;font-size:14px}
+.rep .smphd{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:13px}
+.rep .smphd .btn{padding:3px 9px;font-size:11.5px}
+.rep .smpgrid{max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px 10px;columns:3 190px;column-gap:16px;font-size:12.5px}
+.rep .smpgrid label{display:flex;gap:6px;align-items:center;break-inside:avoid;padding:2px 0}
+.rep .smpgrid label.off{color:var(--fg-3)}
 .rep .what{font-size:12.5px;color:var(--fg-2);line-height:1.5}
 .rep .lab{font-size:11.5px;color:var(--fg-2);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .rep .segs{display:flex;gap:6px;flex-wrap:wrap}
@@ -2295,7 +2300,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(acts && isPg) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + '<a class="btn" href="/popgen/' + ej + '/report.html" target="_blank" title="Opens in a new tab">HTML report</a>'
-            + '<a class="btn" href="/popgen/' + ej + '/report.pdf" target="_blank">PDF report</a>'
+            + '<button class="btn" id="ampPdf" title="PDF or editable Word file, with your own title">Report (PDF / Word)</button>'
             + '<a class="btn pri" href="/download/' + ej + '" title="Every result folder (1.QC … 7.Population_stats) and the report">Everything (.zip)</a>'
           : M.live
           ? '<button class="btn" id="cancelBtn" title="Closing this page does not affect the run.">Cancel job</button>'
@@ -2305,10 +2310,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       else if(acts) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + (isWgs ? '<button class="btn" id="wgReJob" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
-                     + '<button class="btn" id="wgPdfJob">PDF report</button>'
-                     + '<button class="btn" id="wgDocJob" title="Editable Word file with the same content">Word report</button>' : "")
-            + (isWgs ? "" : '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>'
-                          + '<button class="btn" id="ampPdf" title="PDF or editable Word file; one run = full report, tick more runs for a comparison">Report (PDF / Word)</button>')
+                     : '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>')
+            + '<button class="btn" id="ampPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
             + '<button class="btn" id="dlRes" title="Pick samples: one zip per sample (folders + report) or one zip">Download results</button>'
             + '<a class="btn" href="/download/' + encodeURIComponent(jid) + '" title="Every file of the job, as the pipeline wrote it">Everything (.zip)</a>'
             + '<button class="btn pri" id="resBtn">' + (isWgs ? "View genome report" : "View results") + '</button>'
@@ -9232,17 +9235,18 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   /* "Download results" — every pipeline. GET/POST /packages/{id}: pick samples, one zip per
      sample (default; samples of different customers never share a zip) or one zip. The build
      waits in the job queue and writes the zips to disk; they stay until the next build. */
-  function openDownloadDialog(jid, boxId){
+  function openDownloadDialog(jid, boxId, preset){
     var box = document.getElementById(boxId);
     if(!box) return;
     var enc = encodeURIComponent(jid), D = null, err = "", poll = null, sel = null, filt = "";
     var opt = {split: false, combined: true, reads: true, ncbi: false};
+    if(preset){ opt.combined = false; opt.split = true; }   /* customer packages: one zip per sample */
     function mb(n){ return n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " kB"; }
     function paint(){
       if(!box.isConnected){ if(poll) clearInterval(poll); return; }
       if(!D){ box.innerHTML = '<div class="panel" style="margin-top:14px"><div style="padding:12px 14px">'
                 + (err ? '<div class="err">' + esc(err) + '</div>' : '<div class="skel">Reading the samples…</div>') + '</div></div>'; return; }
-      if(!sel){ sel = {}; D.samples.forEach(function(s){ sel[s] = true; }); }
+      if(!sel){ sel = {}; D.samples.forEach(function(s){ sel[s] = preset ? preset.indexOf(s) >= 0 : true; }); }
       var t = D.task, busy = t && (t.status === "queued" || t.status === "running");
       var shown = D.samples.filter(function(s){ return !filt || s.toLowerCase().indexOf(filt.toLowerCase()) >= 0; });
       /* only samples both ticked AND shown are built: a filter never sends hidden samples */
@@ -9309,15 +9313,27 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     paint(); load();
   }
 
+  /* Report (PDF / Word) — the same panel for every pipeline. Amplicon runs (16S, 12S, ITS, COI, 18S,
+     PacBio, ONT 16S): the run's report, a comparison of runs, or the multi-marker report; ONT-WGS: the genome
+     report, several runs in one; population genomics: its own report. Every kind: a title, PDF or Word, and
+     (except population genomics, whose statistics are of the whole population) the samples to report. */
+  function jobOf(id){ return STATE.jobs.filter(function(x){ return x.job_id === id; })[0] || {}; }
+  function repKind(id){
+    var m = String(jobOf(id).marker || "").toUpperCase();
+    return m === "ONT-WGS" ? "wgs" : m === "POPGEN" ? "popgen" : "amplicon";
+  }
   function openReport(jid, boxId){
     var box = document.getElementById(boxId);
     if(!box) return;
     if(box.dataset.open === "1"){ box.innerHTML = ""; box.dataset.open = ""; return; }
     box.dataset.open = "1";
+    var KIND = repKind(jid);
     var R = {pick:[jid], top:30, title:"", busy:false, err:"", fmt:"pdf",
              /* groups of this job (metadata.csv): report some of them and compare them */
-             meta:null, gcol:"", gpick:[], arch:true};
-    api("/results/" + encodeURIComponent(jid) + "/metadata").then(function(m){
+             meta:null, gcol:"", gpick:[], arch:true,
+             /* samples per run: {list, sel, err} */
+             smp:{}, filt:""};
+    if(KIND === "amplicon") api("/results/" + encodeURIComponent(jid) + "/metadata").then(function(m){
       var rows = (m && m.rows) || [], cols = (m && m.columns) || [];
       var idc = cols[0] || "";
       var G = {};
@@ -9333,10 +9349,27 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         if(order.length >= 1 && longest <= 40 && order.length < rows.length) G[c] = {order: order, n: n};
       });
       R.meta = {cols: Object.keys(G), G: G, id: idc};
-      if(box.dataset.open === "1") paint();
+      if(box.dataset.open === "1" && !R.busy) paint();
     }).catch(function(){ R.meta = {cols: [], G: {}}; });
+    function loadSamples(id){
+      if(KIND === "popgen") return;
+      var S = R.smp[id] || (R.smp[id] = {list:null, sel:{}, err:"", loading:false});
+      if(S.list !== null || S.loading) return;
+      S.loading = true;
+      api("/packages/" + encodeURIComponent(id)).then(function(d){
+        S.list = (d && d.samples) || [];
+        S.list.forEach(function(n){ S.sel[n] = true; });
+      }).catch(function(e){ S.list = []; S.err = e.message || String(e); })
+        .then(function(){ S.loading = false; if(box.dataset.open === "1" && !R.busy) paint(); });
+    }
+    function chosen(id){
+      var S = R.smp[id];
+      if(!S || !S.list || !S.list.length) return null;           /* not listed: the whole run */
+      var on = S.list.filter(function(n){ return S.sel[n]; });
+      return on.length === S.list.length ? null : on;
+    }
     function groupsHtml(){
-      if(R.pick.length !== 1 || R.pick[0] !== jid || !R.meta || !R.meta.cols.length) return "";
+      if(KIND !== "amplicon" || R.pick.length !== 1 || R.pick[0] !== jid || !R.meta || !R.meta.cols.length) return "";
       var G = R.gcol ? R.meta.G[R.gcol] : null;
       var nS = G ? R.gpick.reduce(function(a, g){ return a + (G.n[g] || 0); }, 0) : 0;
       return '<div class="lab">Groups</div>'
@@ -9352,59 +9385,108 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             }).join("") + '</div>'
             + '<div class="what">' + (R.gpick.length
                 ? 'The report covers the ' + nS + ' samples of the ' + R.gpick.length + ' ticked group'
-                  + (R.gpick.length === 1 ? "" : "s") + ' only; every number and figure is computed from them.'
+                  + (R.gpick.length === 1 ? "" : "s") + ' only (and of those, the samples ticked below); every number '
+                  + 'and figure is computed from them.'
                   + (R.gpick.length >= 2 ? ' With two or more groups it adds <b>Analysis by group</b>: group means, '
-                    + 'taxa per group, alpha diversity by group (Kruskal\u2013Wallis) and beta diversity by group '
+                    + 'taxa per group, alpha diversity by group (Kruskal–Wallis) and beta diversity by group '
                     + '(PERMANOVA, within / between).' : ' Tick a second group to compare them.')
                 : 'Tick the groups to report.') + '</div>'
-          : '<div class="what">Groups are set in View results \u2192 Customise charts (Save groups), or by '
+          : '<div class="what">Groups are set in View results → Customise charts (Save groups), or by '
             + 'Upload metadata there.</div>');
     }
+    function samplesHtml(){
+      if(KIND === "popgen")
+        return '<div class="lab">Samples</div><div class="what">The population statistics (PCA, tree, ADMIXTURE / '
+          + 'STRUCTURE, Ho · He · FIS · FST, clonality) are computed over every sample of the run, so this '
+          + 'report always covers all of them. To leave samples out, run the job again without them.</div>';
+      var f = R.filt.toLowerCase();
+      var parts = R.pick.map(function(id){
+        loadSamples(id);
+        var S = R.smp[id], j = jobOf(id);
+        var head = '<div class="smphd"><b>' + esc(j.job_name || id) + '</b>';
+        if(!S || S.list === null) return head + '<span class="hint">reading the samples…</span></div>';
+        if(S.err || !S.list.length)
+          return head + '<span class="hint">' + (S.err ? "samples could not be listed (" + esc(S.err) + ")"
+            : "no sample list") + ' — the whole run is reported</span></div>';
+        var shown = S.list.filter(function(n){ return !f || n.toLowerCase().indexOf(f) >= 0; });
+        var on = S.list.filter(function(n){ return S.sel[n]; }).length;
+        return head + '<span class="hint">' + on + ' of ' + S.list.length + ' ticked</span>'
+          + '<button class="btn" data-sall="' + esc(id) + '">Tick shown</button>'
+          + '<button class="btn" data-snone="' + esc(id) + '">Untick shown</button></div>'
+          + '<div class="smpgrid">' + shown.map(function(n){
+              return '<label class="' + (S.sel[n] ? "" : "off") + '"><input type="checkbox" data-sj="' + esc(id)
+                + '" data-sn="' + esc(n) + '"' + (S.sel[n] ? " checked" : "") + '>' + esc(n) + '</label>';
+            }).join("") + (shown.length ? "" : '<span class="hint">no sample matches the filter</span>') + '</div>';
+      }).join("");
+      return '<div class="lab">Samples to report</div>'
+        + '<input type="text" id="repFilt" placeholder="filter the sample lists (e.g. KK-NE)" style="max-width:300px" value="'
+        + esc(R.filt) + '">'
+        + parts
+        + '<div class="what">Untick a sample to leave it out: every table, figure and statistic of the report is then '
+        + 'computed from the ticked samples only' + (KIND === "wgs" ? " (each genome keeps its own results)" : "") + '.</div>';
+    }
     function runs(){
-      /* the job this was opened from is always listed, even if the job list
-         was fetched before it finished */
+      /* runs of the same kind; the job this was opened from is always listed, even if the job list was
+         fetched before it finished. Population genomics: one run per report. */
+      if(KIND === "popgen") return [jobOf(jid).job_id ? jobOf(jid) : {job_id:jid, job_name:jid, marker:"POPGEN"}];
       return STATE.jobs.filter(function(j){
-        return (j.status === "completed" || j.job_id === jid) && j.marker !== "ONT-WGS"; });
+        return (j.status === "completed" || j.job_id === jid) && repKind(j.job_id) === KIND; });
+    }
+    function intro(){
+      if(KIND === "wgs") return 'One run = the genome report of the ticked samples: identification against type '
+        + 'strains, 16S, MLST and core-gene trees, AMR (AMRFinderPlus, CARD), virulence, plasmids, annotation and genome '
+        + 'maps. Tick more ONT-WGS runs to put their isolates into one report.';
+      if(KIND === "popgen") return 'The population-genomics report of this run: read mapping, SNPs, PCA, the ML tree, '
+        + 'ADMIXTURE / STRUCTURE, diversity and FST, clonality.';
+      return 'One run = full report (QC, charts, ASV table, diversity). '
+        + 'Tick more runs for a comparison report — one column per run, in the order ticked. '
+        + 'Runs of <b>different markers</b> of the same samples (e.g. 12S + 18S + COI) give a '
+        + '<b>Multi-marker report</b> instead: an overview per marker and what each marker found at each site.';
+    }
+    function nTicked(){
+      return R.pick.reduce(function(a, id){
+        var S = R.smp[id]; if(!S || !S.list || !S.list.length) return a;
+        return a + S.list.filter(function(n){ return S.sel[n]; }).length; }, 0);
     }
     function paint(){
       var list = runs();
+      var custPk = KIND !== "popgen";
       box.innerHTML = '<div class="rep">'
         + '<h4>Build report</h4>'
-        + '<div class="what">One run = full report (QC, charts, ASV table, diversity). '
-        + 'Tick more runs for a comparison report — one column per run, in the order ticked. '
-        + 'Runs of <b>different markers</b> of the same samples (e.g. 12S + 18S + COI) give a '
-        + '<b>Multi-marker report</b> instead: an overview per marker and what each marker found at each site.</div>'
+        + '<div class="what">' + intro() + '</div>'
         + '<div class="lab">Report title</div>'
-        + '<input type="text" id="repTitle" placeholder="e.g. Reference database comparison" value="' + esc(R.title) + '">'
+        + '<input type="text" id="repTitle" placeholder="' + (KIND === "wgs" ? "e.g. Whole-genome sequencing report — isolates BV, GM51"
+            : KIND === "popgen" ? "e.g. Population genomics of Pterocarpus" : "e.g. Reference database comparison")
+        + '" value="' + esc(R.title) + '">'
         + '<div class="lab">File type</div><div class="segs">'
           + [["pdf", "PDF"], ["docx", "Word (.docx) — editable"]].map(function(f){
               return '<button class="btn' + (R.fmt === f[0] ? " on" : "") + '" data-fmt="' + f[0] + '">' + f[1] + '</button>'; }).join("")
           + '</div>'
-        + (R.pick.length <= 1
+        + (KIND === "amplicon" && R.pick.length <= 1
             ? '<div class="lab">ASVs in the table</div><div class="segs">'
               + [30, 50, 100].map(function(n){
                   return '<button class="btn' + (R.top === n ? " on" : "") + '" data-top="' + n + '">Top ' + n + '</button>'; }).join("")
               + '</div>'
             : "")
         + groupsHtml()
-        + (R.pick.length <= 1
+        + (KIND === "amplicon" && R.pick.length <= 1
             ? '<label class="what" style="display:flex;gap:7px;align-items:center;margin:8px 0">'
               + '<input type="checkbox" id="repArch"' + (R.arch ? "" : " checked") + '>'
               + 'Leave out the Archaeal community section (a Bacteria-only project). Without it ticked the '
               + 'section appears only when archaeal reads were found.</label>' : "")
-        + '<div class="lab">Runs to include (' + R.pick.length + ')</div>'
-        + '<div class="runs">' + (list.length ? list.map(function(j){
-            var i = R.pick.indexOf(j.job_id), on = i >= 0;
-            return '<label class="' + (on ? "on" : "") + '"><input type="checkbox" data-j="' + esc(j.job_id) + '"'
-              + (on ? " checked" : "") + '><span class="ord">' + (on ? i + 1 : "") + '</span>'
-              + '<span class="nm">' + esc(j.job_name || j.job_id) + '</span>'
-              + '<span class="chip mk">' + esc(j.marker || "") + '</span></label>';
-          }).join("") : '<div class="what" style="padding:10px">No completed amplicon runs.</div>') + '</div>'
+        + (KIND === "popgen" ? "" :
+            '<div class="lab">Runs to include (' + R.pick.length + ')</div>'
+          + '<div class="runs">' + (list.length ? list.map(function(j){
+              var i = R.pick.indexOf(j.job_id), on = i >= 0;
+              return '<label class="' + (on ? "on" : "") + '"><input type="checkbox" data-j="' + esc(j.job_id) + '"'
+                + (on ? " checked" : "") + '><span class="ord">' + (on ? i + 1 : "") + '</span>'
+                + '<span class="nm">' + esc(j.job_name || j.job_id) + '</span>'
+                + '<span class="chip mk">' + esc(j.marker || "") + '</span></label>';
+            }).join("") : '<div class="what" style="padding:10px">No other completed run of this kind.</div>') + '</div>')
         + (function(){
+            if(KIND !== "amplicon") return "";
             var mk = {};
-            R.pick.forEach(function(id){
-              var j = STATE.jobs.filter(function(x){ return x.job_id === id; })[0];
-              mk[String((j && j.marker) || "").toUpperCase()] = 1; });
+            R.pick.forEach(function(id){ mk[String(jobOf(id).marker || "").toUpperCase()] = 1; });
             return R.pick.length > 1 && Object.keys(mk).length > 1
               ? '<div class="what"><b>Multi-marker report</b>: ' + Object.keys(mk).map(esc).join(" + ")
                 + '. Samples are matched by name without each job\'s marker tag (KK-NE-1-Riaz12S = KK-NE-1_TAR = '
@@ -9413,21 +9495,51 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
               : (R.pick.length > 1 ? '<div class="what">Same marker: <b>Reference comparison</b> (the same data '
                 + 'analysed in different ways, side by side).</div>' : "");
           })()
+        + samplesHtml()
         + (R.err ? '<div class="err">' + esc(R.err) + '</div>' : "")
         + '<div class="row"><button class="btn pri" id="repGo"' + (R.busy || !R.pick.length ? " disabled" : "") + '>'
         + (R.busy ? (R.fmt === "docx" ? "Building Word file…" : "Building PDF…")
-                  : (R.fmt === "docx" ? "Build Word" : "Build PDF") + " (" + R.pick.length + " run" + (R.pick.length === 1 ? "" : "s") + ")") + '</button>'
+                  : (R.fmt === "docx" ? "Build Word" : "Build PDF") + " (" + R.pick.length + " run" + (R.pick.length === 1 ? "" : "s")
+                    + (nTicked() ? ", " + nTicked() + " sample" + (nTicked() === 1 ? "" : "s") : "") + ")") + '</button>'
         + '<button class="btn" id="repNo">Close</button>'
-        + (R.busy ? '<span class="what">A large comparison takes a minute.</span>' : "") + '</div>'
-        + (canCustomReport(jid)
-            ? '<h4 style="margin-top:14px">Customer report</h4>'
-              + '<div class="what">The lab\'s format (cover left blank for the BI team): Word + PDF + every figure, '
-              + 'table and Excel file. Read QC and the R figures run now; a few minutes for many samples.</div>'
-              + '<div id="custBox"></div>'
+        + (R.busy ? '<span class="what">A large report takes a minute.</span>' : "") + '</div>'
+        + (custPk || canCustomReport(jid)
+            ? '<h4 style="margin-top:14px">Customer reports</h4>'
+              + (custPk ? '<div class="what">Per sample, as the lab delivers it: '
+                  + (KIND === "wgs" ? "folders 1.QcReads … 8.readsMappingToRef + Report (PDF + Word)"
+                                    : "folders 1.QC … 6.Diversity + Report (PDF + Word)")
+                  + ' — for the samples ticked above (this run).</div>'
+                  + '<div class="row"><button class="btn" id="repPkg">Build customer packages…</button></div>' : "")
+              + (canCustomReport(jid)
+                  ? '<div class="what">The lab\'s customer report (cover left blank for the BI team): Word + PDF + every '
+                    + 'figure, table and Excel file. Read QC and the R figures run now; a few minutes for many samples.</div>'
+                    + '<div id="custBox"></div>' : "")
             : "")
         + '</div>';
       var t = document.getElementById("repTitle");
       t.addEventListener("input", function(){ R.title = t.value; });
+      var rf = document.getElementById("repFilt");
+      if(rf) rf.addEventListener("input", function(){
+        R.filt = rf.value; var pos = rf.selectionStart; paint();
+        var g = document.getElementById("repFilt"); if(g){ g.focus(); g.setSelectionRange(pos, pos); }
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-sj]"), function(c){
+        c.addEventListener("change", function(){
+          var S = R.smp[c.dataset.sj]; if(!S) return;
+          S.sel[c.dataset.sn] = c.checked;
+          var cu = CUST[jid];                      /* the customer report follows the same ticks */
+          if(c.dataset.sj === jid && cu && cu.pick && c.dataset.sn in cu.pick) cu.pick[c.dataset.sn] = c.checked;
+          paint();
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-sall],[data-snone]"), function(bt){
+        bt.addEventListener("click", function(){
+          var id = bt.dataset.sall || bt.dataset.snone, S = R.smp[id], on = !!bt.dataset.sall, f = R.filt.toLowerCase();
+          if(!S || !S.list) return;
+          S.list.forEach(function(n){ if(!f || n.toLowerCase().indexOf(f) >= 0) S.sel[n] = on; });
+          paint();
+        });
+      });
       Array.prototype.forEach.call(box.querySelectorAll("[data-fmt]"), function(b){
         b.addEventListener("click", function(){ R.fmt = b.dataset.fmt; paint(); });
       });
@@ -9461,21 +9573,34 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       document.getElementById("repNo").addEventListener("click", function(){
         box.innerHTML = ""; box.dataset.open = ""; });
       document.getElementById("repGo").addEventListener("click", build);
-      paintCust(jid);
+      var pk = document.getElementById("repPkg");
+      if(pk) pk.addEventListener("click", function(){
+        var S = R.smp[jid], pre = S && S.list && S.list.length ? S.list.filter(function(n){ return S.sel[n]; }) : null;
+        var dl = document.getElementById(boxId === "wgRepBox" ? "wgDlBox" : "dlBox") || document.getElementById("dlBox");
+        if(!dl){ dl = document.createElement("div"); dl.id = "repDlBox"; box.appendChild(dl); }
+        openDownloadDialog(jid, dl.id, pre);
+        dl.scrollIntoView({block:"nearest"});
+      });
+      if(canCustomReport(jid)) paintCust(jid);
     }
     function build(){
       if(R.busy || !R.pick.length) return;
-      var oneRun = R.pick.length === 1 && R.pick[0] === jid && R.gcol;
+      var oneRun = KIND === "amplicon" && R.pick.length === 1 && R.pick[0] === jid && R.gcol;
       if(oneRun && !R.gpick.length){ R.err = "Tick at least one group, or choose All samples."; paint(); return; }
+      var smap = {}, none = [];
+      R.pick.forEach(function(id){
+        var c = chosen(id);
+        if(c === null) return;
+        if(!c.length) none.push(jobOf(id).job_name || id); else smap[id] = c;
+      });
+      if(none.length){ R.err = "No sample ticked for " + none.join(", ") + " — tick at least one, or untick that run."; paint(); return; }
       R.busy = true; R.err = ""; paint();
-      var names = R.pick.map(function(id){
-        var j = STATE.jobs.filter(function(x){ return x.job_id === id; })[0];
-        return (j && j.job_name) || id; });
+      var names = R.pick.map(function(id){ return jobOf(id).job_name || id; });
       fetch("/report", {method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({job_ids: R.pick, title: R.title.trim() || null, top_asv: R.top, format: R.fmt,
                               company: "NextGen Network Corporation Company Limited", labels: names,
                               group_col: oneRun ? R.gcol : null, groups: oneRun ? R.gpick : null,
-                              archaea: R.arch})})
+                              archaea: R.arch, samples: Object.keys(smap).length ? smap : null})})
         .then(function(r){
           if(!r.ok) return r.text().then(function(t){
             var m = "HTTP " + r.status;
@@ -9612,12 +9737,11 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '</div><div class="thr">'
         + '<button class="btn" id="wgRe" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
         + '<a class="btn" href="/results/' + enc + '/wgs_report" target="_blank" rel="noopener">Open in new tab</a>'
-        + '<button class="btn" id="wgPdf">PDF report</button>'
-        + '<button class="btn" id="wgDoc" title="Editable Word file with the same content">Word report</button>'
+        + '<button class="btn" id="wgPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
         + '<button class="btn pri" id="wgDl">Download results</button>'
         + '<a class="btn" href="/download/' + enc + '">Everything (.zip)</a>'
       + '</div></div>'
-      + '<div id="wgDlBox"></div>'
+      + '<div id="wgRepBox"></div><div id="wgDlBox"></div>'
       + '<div class="panel" style="padding:0;overflow:hidden">'
         + '<iframe src="/results/' + enc + '/wgs_report" title="Genome report" '
         + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe>'
@@ -9632,9 +9756,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var re = document.getElementById("wgRe");
     re.addEventListener("click", function(){ wgsReanalyse(id, re); });
     var pdf = document.getElementById("wgPdf");
-    pdf.addEventListener("click", function(){ wgsPdf(id, pdf); });
-    var wdoc = document.getElementById("wgDoc");
-    if(wdoc) wdoc.addEventListener("click", function(){ wgsPdf(id, wdoc, "docx"); });
+    pdf.addEventListener("click", function(){ openReport(id, "wgRepBox"); });
 
     api("/results/" + enc + "/wgs_files").then(function(F){
       var link = function(rel){

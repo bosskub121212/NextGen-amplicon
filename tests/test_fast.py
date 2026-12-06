@@ -318,6 +318,10 @@ def main():
     import test_wgs_extras_fast              # ONT-WGS: assembly FASTA input, CARD, MLST / core-gene trees, CGView
     test_wgs_extras_fast.main()
     FAILS.extend(test_wgs_extras_fast.FAILS)
+
+    import test_report_panel_fast            # Report (PDF / Word) for every pipeline: samples per run, several WGS runs
+    test_report_panel_fast.main()
+    FAILS.extend(test_report_panel_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")
