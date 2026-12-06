@@ -332,7 +332,8 @@ TOOL_ENVS = {
     "bracken": ["ngamp-readtax", "ngamp-meta"],
     **{t: ["ngamp-readtax"] for t in ("centrifuger", "centrifuger-quant", "centrifuge", "gottcha2")},
     # core-gene tree / genome maps (setup_wgs.sh: ngamp-typing)
-    **{t: ["ngamp-typing", "ngamp-phylo", "phylo"] for t in ("prodigal", "hmmsearch", "cgview")},
+    **{t: ["ngamp-typing", "ngamp-phylo", "phylo"] for t in ("prodigal", "hmmsearch", "cgview",
+                                                           "COGclassifier")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
     "samtools": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
 }
@@ -442,7 +443,8 @@ def tool_version(name: str) -> str:
     if not t:
         return ""
     flags = {"medaka_consensus": None, "seqkit": ["version"], "blastn": ["-version"],
-             "nucmer": ["-version"], "prodigal": ["-v"], "hmmsearch": ["-h"], "cgview": None}
+             "nucmer": ["-version"], "prodigal": ["-v"], "hmmsearch": ["-h"], "cgview": None,
+             "COGclassifier": ["-v"]}
     f = flags.get(name, ["--version"])
     if f is None:
         return _conda_version(t, name)
@@ -469,7 +471,7 @@ def tool_version(name: str) -> str:
 
 _CONDA_PKG = {"hmmsearch": "hmmer", "iqtree3": "iqtree", "iqtree2": "iqtree", "mob_recon": "mob_suite",
               "amrfinder": "ncbi-amrfinderplus", "medaka_consensus": "medaka", "blastn": "blast",
-              "nucmer": "mummer4", "makeblastdb": "blast"}
+              "nucmer": "mummer4", "makeblastdb": "blast", "COGclassifier": "cogclassifier"}
 
 
 def _conda_version(t: "Tool", name: str) -> str:
@@ -2113,6 +2115,7 @@ def parse_args(argv=None):
     p.add_argument("--skip_card", action="store_true")
     p.add_argument("--skip_mlst_tree", action="store_true")
     p.add_argument("--skip_core_tree", action="store_true")
+    p.add_argument("--skip_cog", action="store_true")
     p.add_argument("--skip_cgview", action="store_true")
     p.add_argument("--app_version", default="")
     return p.parse_args(argv)
@@ -2214,7 +2217,7 @@ def main(argv=None) -> int:
     for t in ("seqkit", "flye", "medaka", "sourmash", "skani", "barrnap", "vsearch", "mlst",
               "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "filtlong",
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
-              "minimap2", "samtools", "prodigal", "hmmsearch", "cgview"):
+              "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier"):
         v = tool_version(t)
         if v:
             versions[t] = v
@@ -2243,10 +2246,11 @@ def main(argv=None) -> int:
                             "status": "failed", "error": f"{type(e).__name__}: {e}"})
 
     extras = [t for t, skip in (("card", args.skip_card), ("mlst_tree", args.skip_mlst_tree),
-                                ("core_tree", args.skip_core_tree), ("cgview", args.skip_cgview))
+                                ("core_tree", args.skip_core_tree), ("cog", args.skip_cog),
+                                ("cgview", args.skip_cgview))
               if not skip]
     if extras and any(r.get("status") == "ok" for r in results):
-        progress(93, "CARD, typing trees and genome maps")
+        progress(93, "CARD, typing trees, COG and genome maps")
         log("")
         log("── Run-level extras: " + ", ".join(extras) + " " + "─" * 30)
         try:
@@ -2278,7 +2282,7 @@ def main(argv=None) -> int:
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
             "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
             "ts_max", "ts_download_max", "keep_bam", "input_type", "skip_card",
-            "skip_mlst_tree", "skip_core_tree", "skip_cgview")},
+            "skip_mlst_tree", "skip_core_tree", "skip_cog", "skip_cgview")},
         "input": "assembly" if asm_mode else "reads",
         "extras": extras,
         "databases": {k: dbp.get(k, "") for k in ("gtdb_sourmash", "gtdb_lineages",

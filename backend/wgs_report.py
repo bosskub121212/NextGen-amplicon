@@ -602,6 +602,52 @@ def section_card(r: dict) -> str:
     return "".join(out)
 
 
+COG_GROUP_ORDER = ("INFORMATION STORAGE AND PROCESSING", "CELLULAR PROCESSES AND SIGNALING",
+                   "METABOLISM", "POORLY CHARACTERIZED")
+
+
+def _cog_col(x: dict) -> str:
+    """The genome map's colour for a COG letter (same legend in the map and the bar chart)."""
+    try:
+        from wgs_extras import COG_COLORS
+        return COG_COLORS.get(x.get("letter", ""), "") or x.get("color") or "#888"
+    except Exception:
+        return x.get("color") or "#888"
+
+
+def section_cog(r: dict) -> str:
+    """Genes per COG functional category (COGclassifier), grouped as NCBI groups them."""
+    c = r.get("cog") or {}
+    if c.get("status") != "ok":
+        return ""
+    cnt = [x for x in c.get("counts") or [] if x.get("count")]
+    tot = c.get("n_classified") or sum(x["count"] for x in cnt) or 1
+    nprot = c.get("n_proteins") or 0
+    grp = {g: i for i, g in enumerate(COG_GROUP_ORDER)}
+    cnt.sort(key=lambda x: (grp.get((x.get("group") or "").upper(), 9), x.get("letter", "")))
+    mx = max((x["count"] for x in cnt), default=1)
+    rows, last = [], None
+    for x in cnt:
+        g = (x.get("group") or "").capitalize()
+        col = _cog_col(x)
+        bar = (f"<span style='display:inline-block;height:7px;width:{max(1, round(34 * x['count'] / mx))}mm;"
+               f"background:{esc(col)};border-radius:2px'></span>")
+        rows.append([esc(g) if g != last else "", f"<b>{esc(x.get('letter', ''))}</b>",
+                     esc(x.get("description", "")), fmt(x["count"]),
+                     pct(100 * x["count"] / tot, 1), bar])
+        last = g
+    src = "Bakta proteins" if c.get("source") == "Bakta proteins" else "proteins predicted with prodigal"
+    return ("<h3>Functional categories (COG)</h3>"
+            + tbl(["Group", "COG", "Category", "Genes", "% of classified", ""], rows,
+                  left=(0, 2, 5), nowrap=(1, 3, 4),
+                  caption=f"COGclassifier: {src} searched with RPS-BLAST against the COG "
+                  f"profiles of NCBI CDD (best hit, e ≤ 0.01); each COG maps to one functional "
+                  f"category. {fmt(tot)} of {fmt(nprot)} proteins "
+                  f"({pct(100 * tot / nprot, 1) if nprot else '—'}) classified; the rest match no "
+                  f"COG. Per-gene assignments: samples/{esc(r['sample'])}/cog/cog_classify.tsv; all "
+                  "samples: cog_categories.csv."))
+
+
 def figure_cgview(r: dict, out_dir=None) -> str:
     """The CGView map as an embedded PNG (base64), or '' when it was not drawn."""
     import base64
@@ -624,15 +670,24 @@ def figure_cgview(r: dict, out_dir=None) -> str:
         bits.append(f"{marks['amr']} AMRFinderPlus AMR gene(s)")
     if marks.get("vf"):
         bits.append(f"{marks['vf']} VFDB hit(s) (orange)")
+    bk = r.get("bakta") or {}
+    from_bakta = bool(bk.get("summary") or bk.get("files"))
+    if cg.get("cog_categories"):
+        genes = (f"coding sequences on the forward and reverse strand "
+                 f"({'Bakta' if from_bakta else 'prodigal'}), coloured by COG category"
+                 + (" (COGclassifier)" if (r.get("cog") or {}).get("status") == "ok" else "")
+                 + "; " + ("tRNA / rRNA genes; " if from_bakta else ""))
+    elif cg.get("annotated") and not from_bakta:
+        genes = "coding sequences predicted with prodigal (not coloured — COG classification failed); "
+    elif cg.get("annotated"):
+        genes = ("coding sequences on the forward (dark blue) and reverse (light blue) strand "
+                 "(Bakta; not coloured by function — COG categories were not assigned); "
+                 "tRNA / rRNA genes; ")
+    else:
+        genes = "(no Bakta annotation — genes not drawn); "
     return (f'<figure><img src="data:image/png;base64,{b64}" style="width:150mm;max-width:100%">'
             f'<figcaption>Circular genome map drawn with CGView (Stothard &amp; Wishart 2005). '
-            f'From the outside in: {", ".join(bits) + "; " if bits else ""}'
-            + ((("coding sequences on the forward and reverse strand (Bakta; coloured by COG "
-                 "category); ") if cg.get("cog_categories") else
-                ("coding sequences on the forward (dark blue) and reverse (light blue) strand (Bakta; "
-                 "this Bakta database assigns no COG categories, so genes are not coloured by "
-                 "function); ")) + "tRNA / rRNA genes; " if cg.get("annotated") else
-               "(no Bakta annotation — genes not drawn); ")
+            f'From the outside in: {", ".join(bits) + "; " if bits else ""}' + genes
             + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
             + "GC content and GC skew as deviation from the genome average. Full-size PNG / "
             f"SVG: samples/{esc(r['sample'])}/cgview/.</figcaption></figure>")
@@ -1011,6 +1066,7 @@ def section_sample(r: dict, out_dir=None) -> str:
                         f"Bakta. GenBank/GFF3/protein files: samples/{esc(S)}/bakta/."))
     else:
         out.append("<p class='dim'>Not run (Bakta or its database not installed).</p>")
+    out.append(section_cog(r))
     return "\n".join(out)
 
 
@@ -1200,11 +1256,18 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                   "kept, concatenated; IQ-TREE LG+F+G4 with 1000 ultrafast bootstraps, "
                   "midpoint-rooted.")
     if any((r.get("cgview") or {}).get("status") == "ok" for r in ok):
-        ex.append(f"Genome maps: CGView{tv('cgview')} from the Bakta annotation (COG "
-                  "categories where Bakta assigns them), the CARD / AMRFinderPlus / VFDB hits, "
+        ex.append(f"Genome maps: CGView{tv('cgview')} from the Bakta annotation (genes coloured "
+                  "by COG category when COGclassifier ran), the CARD / AMRFinderPlus / VFDB hits, "
                   "and GC content / skew in sliding windows.")
+    if any((r.get("cog") or {}).get("status") == "ok" for r in ok):
+        ex.insert(len(ex) - (1 if any((r.get("cgview") or {}).get("status") == "ok" for r in ok)
+                             else 0),
+                  f"COG functional categories: COGclassifier{tv('COGclassifier')} (Shimoyama 2022) — "
+                  "every protein (Bakta's, else prodigal's) searched with RPS-BLAST against the "
+                  "COG position-specific scoring matrices of NCBI CDD (COG 2020 release), best hit "
+                  "with e ≤ 0.01, COG mapped to its functional category.")
     if ex:
-        body.append("<p><b>Typing trees, CARD and genome maps</b>: " + " ".join(ex) + "</p>")
+        body.append("<p><b>Typing trees, CARD, COG and genome maps</b>: " + " ".join(ex) + "</p>")
     dbrows = [[esc(k), f"<span class='mono'>{esc(Path(p).name if p else ('bundled default' if k == 'amrfinder_db' else 'not configured'))}</span>"]
               for k, p in dbs.items()]
     if dbrows:
@@ -1247,6 +1310,10 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         + ("<li><span class='mono'>core_gene_tree/&lt;genus&gt;/</span> — core-gene tree "
            "(Newick), concatenated protein alignment, marker and genome lists</li>"
            if any((r.get("core_tree") or {}).get("status") == "ok" for r in ok) else "")
+        + ("<li><span class='mono'>samples/&lt;sample&gt;/cog/</span> — COG assignment per "
+           "protein (cog_classify.tsv), counts per category, bar and pie charts; "
+           "<span class='mono'>cog_categories.csv</span> — all samples</li>"
+           if any((r.get("cog") or {}).get("status") == "ok" for r in ok) else "")
         + ("<li><span class='mono'>samples/&lt;sample&gt;/cgview/</span> — genome map "
            "(PNG, SVG, CGView XML)</li>"
            if any((r.get("cgview") or {}).get("status") == "ok" for r in ok) else "")

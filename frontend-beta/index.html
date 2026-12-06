@@ -8758,6 +8758,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
          ["wgs_run_card",      "CARD resistance genes (abricate)", "bool", "true", "next to AMRFinderPlus; includes intrinsic efflux genes"],
          ["wgs_run_mlst_tree", "MLST tree (7 housekeeping genes)", "bool", "true", "the isolate among the closest STs of its PubMLST scheme — MAFFT + IQ-TREE"],
          ["wgs_run_core_tree", "Core-gene tree (autoMLST-style)", "bool", "true", "~120 single-copy housekeeping proteins (BUSCO) of the isolate and its type strains — a few minutes per genus"],
+         ["wgs_run_cog",       "COG functional categories (COGclassifier)", "bool", "true", "every protein against the COG profiles of NCBI CDD — table per category and the colours of the genome map; ~1-2 min per genome (first run downloads ~600 MB once)"],
          ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, CARD / AMR / VF hits, GC content and skew"]
        ]},
       {n:8, title:"Resources", why:"Samples run one after another; each step uses this many cores.",
@@ -9857,6 +9858,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         keys.forEach(function(k){
           pick[k] = !(D.samples || []).length || (D.samples || []).some(function(r){ return !r[k]; });
         });
+        /* new COG categories only show on the map when it is drawn again */
+        if(pick.cog && "cgview" in pick) pick.cgview = true;
+        if((D.samples || []).some(function(r){ return /not coloured/.test(r.cgview || ""); })) pick.cgview = true;
       }
       var rows = (D && D.samples || []).map(function(r){
         return "<tr><td>" + esc(r.sample) + "</td>" + keys.map(function(k){
@@ -9877,7 +9881,13 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + (err ? '<div class="err">' + esc(err) + '</div>' : "")
         + '</div></div>';
       Array.prototype.forEach.call(box.querySelectorAll("[data-wgx]"), function(el){
-        el.addEventListener("change", function(){ pick[el.dataset.wgx] = el.checked; });
+        el.addEventListener("change", function(){
+          pick[el.dataset.wgx] = el.checked;
+          if(el.dataset.wgx === "cog" && el.checked && "cgview" in pick && !pick.cgview){
+            pick.cgview = true;
+            var c = box.querySelector('[data-wgx="cgview"]'); if(c) c.checked = true;
+          }
+        });
       });
       var go_ = document.getElementById("wgExGo");
       if(go_) go_.addEventListener("click", function(){

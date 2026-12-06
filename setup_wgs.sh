@@ -35,8 +35,8 @@
 #    checkm2   checkm2               (completeness / contamination)
 #    ngamp-phylo blast mummer mafft iqtree fastme minimap2 samtools
 #              (type strains: ANIb / ANIm, 16S + genome trees, reference mapping)
-#    ngamp-typing prodigal hmmer cgview
-#              (core-gene tree after autoMLST, CGView genome maps — own env: cgview
+#    ngamp-typing prodigal hmmer cgview cogclassifier
+#              (core-gene tree after autoMLST, COG categories, CGView genome maps — own env: cgview
 #               brings Java and BioPerl, which must not disturb ngamp-phylo)
 #
 #  Databases → ~/r16s-app/backend/databases/wgs/, registered in db_paths.json:
@@ -46,6 +46,8 @@
 #    checkm2_db      CheckM2 DIAMOND database                          ≈ 3 GB
 #    ncbi_16s_type   NCBI RefSeq 16S, type material only                   8 MB
 #    busco/bacteria_odb10  124 single-copy marker HMMs (core-gene tree)     6 MB
+#    cog/            COG profiles of NCBI CDD for COGclassifier               ≈ 600 MB
+#                    (Bakta's light database carries no COG; the full one is ≈ 70 GB)
 #    (type-strain genomes are downloaded per genus at run time and cached in
 #     ~/.ngamp_wgs_refs)
 #    (AMRFinderPlus, MOB-suite and abricate/VFDB keep their own databases
@@ -167,7 +169,7 @@ if [[ $DO_TOOLS == 1 ]]; then
     for b in "${PHY_PROBES[@]}"; do has ngamp-phylo "$b" || fail "ngamp-phylo: $b missing"; done
   fi
   # core-gene tree + genome maps — own env; a failure here only skips those two steps
-  TYP_PROBES=(prodigal hmmsearch cgview)
+  TYP_PROBES=(prodigal hmmsearch cgview COGclassifier)
   TMISS=0
   for b in "${TYP_PROBES[@]}"; do has ngamp-typing "$b" || TMISS=1; done
   if [[ $TMISS == 0 ]]; then
@@ -175,9 +177,9 @@ if [[ $DO_TOOLS == 1 ]]; then
   else
     [[ -d "$CONDA_BASE/envs/ngamp-typing" ]] && { info "rebuilding incomplete ngamp-typing"; \
       "${SOLVER[@]}" env remove -y -n ngamp-typing >/dev/null 2>&1 || true; }
-    info "creating ngamp-typing (prodigal, hmmer, cgview — a few minutes)"
-    "${SOLVER[@]}" create -y -n ngamp-typing "${CH[@]}" prodigal hmmer cgview \
-      || warn "ngamp-typing create failed — core-gene tree and CGView maps will be skipped"
+    info "creating ngamp-typing (prodigal, hmmer, cgview, cogclassifier — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-typing "${CH[@]}" prodigal hmmer cgview cogclassifier \
+      || warn "ngamp-typing create failed — core-gene tree, COG categories and CGView maps will be skipped"
   fi
   if [[ $SKIP_BAKTA == 0 ]]; then
     # Unpinned, the solver takes the newest python (3.14) and then falls back to
@@ -464,6 +466,19 @@ if [[ $DO_DBS == 1 ]]; then
       warn "BUSCO markers download failed — the core-gene tree will try again at run time"
     fi
   fi
+  # COG / CDD resources for COGclassifier (≈ 600 MB; the pipeline would fetch them on first use —
+  # downloaded here, by classifying one protein, so an offline machine has them)
+  COGD="$WGS_DB/cog"
+  if [[ -d "$COGD/Cog_LE" && -s "$COGD/cddid.tbl.gz" ]]; then
+    ok "COG resources present"
+  elif has ngamp-typing COGclassifier; then
+    mkdir -p "$COGD"; T=$(mktemp -d)
+    printf '>p1\nMKKLLIAGLGNPGPEYEGTRHNAGFLVADALAERLG\n' > "$T/q.faa"
+    if "$(env_bin ngamp-typing COGclassifier)" -i "$T/q.faa" -o "$T/out" -d "$COGD" -t 2 -q \
+         && [[ -d "$COGD/Cog_LE" ]]; then ok "COG resources ready ($COGD)"
+    else warn "COG resources download failed — COGclassifier will try again at run time"; fi
+    rm -rf "$T"
+  fi
 fi
 
 # ── report ───────────────────────────────────────────────────────────────────
@@ -473,7 +488,7 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          bakta:bakta mobsuite:mob_recon checkm2:checkm2 ngamp-phylo:blastn \
          ngamp-phylo:nucmer ngamp-phylo:mafft ngamp-phylo:iqtree ngamp-phylo:fastme \
          ngamp-phylo:minimap2 ngamp-phylo:samtools ngamp-typing:prodigal \
-         ngamp-typing:hmmsearch ngamp-typing:cgview; do
+         ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then warn "$b missing ($e) — that step will be skipped"
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then

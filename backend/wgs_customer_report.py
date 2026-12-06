@@ -55,6 +55,9 @@ REFS = {
     "card": "Alcock BP, Huynh W, Chalil R, et al. (2023). CARD 2023: expanded curation, support for machine learning, and resistome prediction at the Comprehensive Antibiotic Resistance Database. Nucleic Acids Research 51:D690–D699.",
     "abricate": "Seemann T. ABRicate: mass screening of contigs for antimicrobial and virulence genes (software).",
     "cgview": "Stothard P, Wishart DS. (2005). Circular genome visualization and exploration using CGView. Bioinformatics 21:537–539.",
+    "cogclassifier": "Shimoyama Y. (2022). COGclassifier: a tool for classifying prokaryote protein sequences into COG functional category (software, https://github.com/moshi4/COGclassifier).",
+    "cog": "Galperin MY, Wolf YI, Makarova KS, et al. (2021). COG database update: focus on microbial diversity, model organisms, and widespread pathogens. Nucleic Acids Research 49:D274–D281.",
+    "cdd": "Wang J, Chitsaz F, Derbyshire MK, et al. (2023). The conserved domain database in 2023. Nucleic Acids Research 51:D384–D388.",
     "gbdp": "Meier-Kolthoff JP, Auch AF, Klenk HP, Göker M. (2013). Genome sequence-based species delimitation with confidence intervals and improved distance functions. BMC Bioinformatics 14:60.",
 }
 
@@ -494,8 +497,8 @@ def s_annotation(S, res, sd, root, used) -> str:
     bj = sd / "bakta" / f"{S}.json"
     summ = (res.get("bakta") or {}).get("summary") or {}
     if not summ and not bj.exists():
-        return ("".join(o) + "<p>Genome annotation was not run for this sample.</p>" + _cgview(S, res, sd, used)
-                + results("6.Annotation"))
+        return ("".join(o) + "<p>Genome annotation was not run for this sample.</p>" + _cog(S, res, root, used)
+                + _cgview(S, res, sd, used) + results("6.Annotation"))
     used.add("bakta")
     ver, dbv, tt = "", "", ""
     try:
@@ -522,8 +525,74 @@ def s_annotation(S, res, sd, root, used) -> str:
     o.append(f'<div class="fig2">{sv1}{sv2}</div>')
     keep = ["CDSs", "hypotheticals", "pseudogenes", "rRNAs", "tRNAs", "tmRNAs", "ncRNAs", "CRISPR arrays", "oriCs"]
     o.append(_tbl(["Feature", "Count"], [[esc(k), esc(str(summ[k]))] for k in keep if k in summ], "t narrow"))
+    o.append(_cog(S, res, root, used))
     o.append(_cgview(S, res, sd, used))
     return "".join(o) + results("6.Annotation")
+
+
+COG_GROUPS = ("INFORMATION STORAGE AND PROCESSING", "CELLULAR PROCESSES AND SIGNALING", "METABOLISM",
+              "POORLY CHARACTERIZED")
+
+
+def _cog_col(x: dict) -> str:
+    """The genome map's colour for a COG letter (same legend in the map and the bar chart)."""
+    try:
+        from wgs_extras import COG_COLORS
+        return COG_COLORS.get(x.get("letter", ""), "") or x.get("color") or "#888"
+    except Exception:
+        return x.get("color") or "#888"
+
+
+def svg_cog(rows: list[dict], w: int = 640) -> str:
+    """Horizontal bars, one per COG category, in the COG colours."""
+    if not rows:
+        return ""
+    rh, lw, pr = 15, 300, 46
+    mx = max(r["count"] for r in rows) or 1
+    H = len(rows) * rh + 10
+    p = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {H}" width="{w}" height="{H}" '
+         f'font-family="Helvetica, Arial, sans-serif">', f'<rect width="{w}" height="{H}" fill="#fff"/>']
+    for i, r in enumerate(rows):
+        y = 5 + i * rh
+        bw = max(1.0, (w - lw - pr) * r["count"] / mx)
+        lab = f'{r["letter"]}  {r["description"]}'
+        lab = lab if len(lab) <= 52 else lab[:50] + "…"
+        p.append(f'<text x="{lw - 6}" y="{y + 10}" font-size="9" text-anchor="end" fill="#333">{esc(lab)}</text>'
+                 f'<rect x="{lw}" y="{y + 2}" width="{bw:.1f}" height="{rh - 4}" rx="2" fill="{esc(_cog_col(r))}"/>'
+                 f'<text x="{lw + bw + 4:.1f}" y="{y + 10}" font-size="9" fill="#333">{r["count"]:,}</text>')
+    p.append("</svg>")
+    return "".join(p)
+
+
+def _cog(S, res, root, used) -> str:
+    c = res.get("cog") or {}
+    if c.get("status") != "ok":
+        return ""
+    rows = [x for x in c.get("counts") or [] if x.get("count")]
+    if not rows:
+        return ""
+    used.update({"cogclassifier", "cog", "cdd"})
+    g = {k: i for i, k in enumerate(COG_GROUPS)}
+    rows.sort(key=lambda x: (g.get((x.get("group") or "").upper(), 9), x.get("letter", "")))
+    tot = c.get("n_classified") or sum(x["count"] for x in rows)
+    nprot = c.get("n_proteins") or 0
+    sv = svg_cog(rows)
+    save_png(sv, root / "6.Annotation" / "COG" / "cog_categories.png")
+    src = "the Bakta proteins" if c.get("source") == "Bakta proteins" else "proteins predicted with Prodigal"
+    used.add("prodigal") if c.get("source") != "Bakta proteins" else None
+    tb, last = [], None
+    for x in rows:
+        gr = (x.get("group") or "").capitalize()
+        tb.append([esc(gr) if gr != last else "", esc(x.get("letter", "")), esc(x.get("description", "")),
+                   f"{x['count']:,}", f"{100 * x['count'] / tot:.1f}" if tot else ""])
+        last = gr
+    return ("<h3>Functional categories (COG)</h3>"
+            f"<p>{esc(S)} proteins were classified into COG functional categories with COGclassifier: "
+            f"{src} were searched with RPS-BLAST against the COG profiles of the NCBI Conserved Domain "
+            f"Database (e-value ≤ 0.01) and each best-hit COG was assigned to its functional category. "
+            f"{tot:,} of {nprot:,} proteins ({(100 * tot / nprot if nprot else 0):.1f} %) were classified.</p>"
+            + _fig(sv, "Number of genes in each COG functional category.")
+            + _tbl(["Group", "COG", "Category", "Genes", "% of classified"], tb, "t tiny"))
 
 
 def _cgview(S, res, sd, used) -> str:
@@ -538,8 +607,9 @@ def _cgview(S, res, sd, used) -> str:
     used.add("cgview")
     return ("<h3>Genome map</h3>" + _fig(_png_svg(png, 600),
             "Circular genome map (CGView). From the outside in: resistance genes (CARD, AMRFinderPlus) and "
-            "virulence factors, coding sequences on the forward and reverse strand (coloured by COG category), "
-            "tRNA / rRNA genes, GC content and GC skew. Full size: 6.Annotation/Genome map/."))
+            "virulence factors, coding sequences on the forward and reverse strand"
+            + (" (coloured by COG category)" if cg.get("cog_categories") else "")
+            + ", tRNA / rRNA genes, GC content and GC skew. Full size: 6.Annotation/Genome map/."))
 
 
 def s_amr(S, res, root, used) -> str:

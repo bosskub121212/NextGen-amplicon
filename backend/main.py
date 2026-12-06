@@ -245,6 +245,7 @@ class RunParams(BaseModel):
     wgs_run_card:         bool  = True     # CARD resistance genes (abricate)
     wgs_run_mlst_tree:    bool  = True     # 7-gene MLST tree (closest PubMLST STs, IQ-TREE)
     wgs_run_core_tree:    bool  = True     # autoMLST-style core-gene tree (BUSCO markers, IQ-TREE)
+    wgs_run_cog:          bool  = True     # COG functional categories (COGclassifier) — colours the map
     wgs_run_cgview:       bool  = True     # CGView circular genome map
     # --- Functional prediction ---
     run_tax4fun:   bool  = False
@@ -1400,7 +1401,8 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         if (params.wgs_input_type or "auto") in ("reads", "assembly"):
             cmd += ["--input_type", params.wgs_input_type]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
-                           ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cgview", params.wgs_run_cgview)):
+                           ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
+                           ("--skip_cgview", params.wgs_run_cgview)):
             if not _on:
                 cmd += [_flag]
 
@@ -2901,7 +2903,8 @@ class ExtrasRequest(BaseModel):
 
 
 _WGS_EXTRAS = {"card": "CARD resistance genes", "mlst_tree": "MLST tree (7 genes)",
-               "core_tree": "Core-gene tree (autoMLST-style)", "cgview": "CGView genome map"}
+               "core_tree": "Core-gene tree (autoMLST-style)", "cog": "COG categories (COGclassifier)",
+               "cgview": "CGView genome map"}
 
 
 @app.get("/wgs/{job_id}/extras")
@@ -2923,6 +2926,11 @@ def wgs_extras_status(job_id: str):
         for k in ("mlst_tree", "core_tree", "cgview"):
             v = r.get(k) or {}
             st[k] = ("done" if v.get("status") == "ok" else v.get("status", "")) if v else ""
+        c = r.get("cog") or {}
+        st["cog"] = ((f"{c.get('n_classified', 0):,} / {c.get('n_proteins', 0):,} proteins"
+                      if c.get("status") == "ok" else c.get("status", "")) if c else "")
+        if st["cgview"] == "done" and not (r.get("cgview") or {}).get("cog_categories"):
+            st["cgview"] = "done (not coloured by COG)"
         rows.append({"sample": r["sample"], **st})
     t = TASKS.get(f"{job_id}~extras")
     return {"task": _task_view(t) if t else None, "samples": rows, "tools": _WGS_EXTRAS}
@@ -2930,7 +2938,7 @@ def wgs_extras_status(job_id: str):
 
 @app.post("/wgs/{job_id}/extras")
 def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
-    """Add CARD / MLST tree / core-gene tree / CGView to a finished ONT-WGS job — from its
+    """Add CARD / MLST tree / core-gene tree / COG / CGView to a finished ONT-WGS job — from its
     assemblies, no re-assembly (through the queue)."""
     req = req or ExtrasRequest()
     out, err = _wgs_check(job_id)

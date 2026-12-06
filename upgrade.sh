@@ -182,8 +182,8 @@ if [[ $SKIP_WGS == 0 ]]; then
   env_has mobsuite mob_recon || W+=(mobsuite)
   env_has checkm2 checkm2 || W+=(checkm2)
   env_has ngamp-phylo iqtree || W+=(ngamp-phylo)
-  env_has ngamp-typing cgview && env_has ngamp-typing prodigal || W+=(ngamp-typing)
-  if [[ ${#W[@]} -eq 0 ]]; then ok "ONT WGS — Flye, Medaka, Bakta, MOB-suite, CheckM2, phylogeny, core-gene tree / CGView"
+  env_has ngamp-typing cgview && env_has ngamp-typing prodigal && env_has ngamp-typing COGclassifier || W+=(ngamp-typing)
+  if [[ ${#W[@]} -eq 0 ]]; then ok "ONT WGS — Flye, Medaka, Bakta, MOB-suite, CheckM2, phylogeny, core-gene tree / COG / CGView"
   else miss "ONT WGS — missing: ${W[*]}"; add wgstools; fi
 fi
 

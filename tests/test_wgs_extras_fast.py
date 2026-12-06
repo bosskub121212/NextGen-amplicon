@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ONT-WGS v1.2: assembly FASTA as input, CARD, 7-gene MLST tree, autoMLST-style core-gene
-tree, CGView map (wgs_extras.py) — the parts that run without the bioinformatics tools."""
+tree, COG categories, CGView map (wgs_extras.py) — the parts that run without the bioinformatics tools."""
 import json
 import re
 import shutil
@@ -139,6 +139,35 @@ def main():
               ok_xml is True and all(ord(c) < 128 for c in xml), ok_xml)
         check("CGView map length = all contigs end to end", info["length"] == len(seq) + 3000, info)
         check("CARD hit drawn with its label", 'label="tet(38)"' in xml)
+        check("Bakta GFF keeps the locus tag / ID", feats[0]["id"] == "a", feats[0])
+
+        # ── COG (COGclassifier output → letters, map colours) ─────────────
+        sd = tmp / "cogS"
+        (sd / "cog").mkdir(parents=True)
+        (sd / "cog" / "cog_classify.tsv").write_text(
+            "QUERY_ID\tCOG_ID\tCDD_ID\tEVALUE\tIDENTITY\tGENE_NAME\tCOG_NAME\tCOG_LETTER\tCOG_DESCRIPTION\n"
+            "LT_1\tCOG0593\t223666\t1e-50\t40\tdnaA\tx\tL\tReplication\n"
+            "c1_2\tCOG0001\t1\t1e-9\t30\tg\tx\tE\tAmino acid\n")
+        (sd / "cog" / "proteins_prodigal.faa").write_text(
+            ">c1_1 # 10 # 400 # 1 # ID=1_1\nMK\n>c1_2 # 600 # 900 # -1 # ID=1_2\nMK\n")
+        pf = WX.prodigal_feats(sd / "cog" / "proteins_prodigal.faa")
+        check("prodigal headers -> CDS features",
+              [(f["contig"], f["start"], f["end"], f["strand"], f["id"]) for f in pf]
+              == [("c1", 10, 400, "+", "c1_1"), ("c1", 600, 900, "-", "c1_2")], pf)
+        check("cog_classify.tsv read (query -> letter)",
+              WX.read_cog_letters(sd) == {"LT_1": "L", "c1_2": "E"}, WX.read_cog_letters(sd))
+        ff = [{"contig": "c1", "start": 10, "end": 400, "strand": "+", "type": "CDS", "gene": "",
+               "cog": "", "id": "LT_1"},
+              {"contig": "c1", "start": 600, "end": 850, "strand": "-", "type": "CDS", "gene": "",
+               "cog": "", "id": "LT_2"},
+              {"contig": "c1", "start": 1000, "end": 1070, "strand": "+", "type": "tRNA", "gene": "",
+               "cog": "", "id": "LT_3"}]
+        n = WX.apply_cog_letters(ff, sd)
+        check("COG letters onto the map: by locus tag, else by stop codon (prodigal start differs)",
+              n == 2 and [f["cog"] for f in ff] == ["L", "E", ""], ff)
+        check("every COG letter has a map colour and a name",
+              all(l in WX.COG_COLORS and l in WX.COG_NAMES for l in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        check("COG runs before CGView", WX.ALL_TOOLS.index("cog") < WX.ALL_TOOLS.index("cgview"))
 
         # ── report sections ────────────────────────────────────────────────
         nwk = "((A (this isolate):0.1,B:0.2)90:0.1,(C:0.1,D:0.3):0.1);"
@@ -155,8 +184,19 @@ def main():
              "core_tree": {"status": "ok", "newick": nwk, "method": "core", "isolates":
                            ["A (this isolate)"], "markers": ["Ribosomal protein L2"]},
              "card": [{"gene": "norA (S. aureus)", "drug_class": "fluoroquinolone",
-                       "identity": "99", "coverage": "100", "contig": "A_c1"}]}
+                       "identity": "99", "coverage": "100", "contig": "A_c1"}],
+             "cog": {"status": "ok", "source": "prodigal", "n_proteins": 100, "n_classified": 80,
+                     "counts": [{"letter": "J", "count": 50, "group": "INFORMATION STORAGE AND PROCESSING",
+                                 "description": "Translation, ribosomal structure and biogenesis",
+                                 "color": "#FCCCFC"},
+                                {"letter": "E", "count": 30, "group": "METABOLISM",
+                                 "description": "Amino acid transport and metabolism", "color": "#CCFCFC"},
+                                {"letter": "K", "count": 0, "group": "INFORMATION STORAGE AND PROCESSING",
+                                 "description": "Transcription", "color": ""}]}}
         html = WR.section_sample(r)
+        check("report: COG table (categories with genes only, % of classified)",
+              "Functional categories (COG)" in html and "62.5%" in html and "Transcription" not in html
+              and "80 of 100" in html, re.findall(r"Functional categories.{0,300}", html))
         check("report: MLST tree, core-gene tree, CARD table",
               "MLST tree" in html and "Core-gene phylogeny" in html and "norA (S. aureus)" in html)
         check("report: supplied assembly instead of read QC",
@@ -170,21 +210,35 @@ def main():
         full = WR.build_html(out)
         check("report builds for an assembly-only run",
               "genome assemblies supplied" in full and "Typing trees, CARD" in full)
+        check("report methods and files name COGclassifier",
+              "COGclassifier" in full and "cog_categories.csv" in full)
+        import wgs_customer_report as WC
+        used = set()
+        ch = WC._cog("A", r, tmp / "pkg", used)
+        check("customer report: COG section, references",
+              "Functional categories (COG)" in ch and {"cogclassifier", "cog", "cdd"} <= used
+              and "Transcription" not in ch, ch[:300])
 
         # ── wiring ─────────────────────────────────────────────────────────
         a = OW.parse_args(["--input", "x", "--output", "y", "--input_type", "assembly",
-                           "--skip_core_tree"])
-        check("pipeline flags", a.input_type == "assembly" and a.skip_core_tree and not a.skip_card)
+                           "--skip_core_tree", "--skip_cog"])
+        check("pipeline flags", a.input_type == "assembly" and a.skip_core_tree and not a.skip_card
+              and a.skip_cog)
+        check("COGclassifier looked for in ngamp-typing",
+              "ngamp-typing" in OW.TOOL_ENVS.get("COGclassifier", []))
         main_py = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
         check("main.py: input type, extras flags and the add-on endpoint",
               all(x in main_py for x in ('wgs_input_type', '"--skip_core_tree"', '/wgs/{job_id}/extras',
-                                         "ASM_EXTS", "group_assemblies")))
+                                         "ASM_EXTS", "group_assemblies", '"--skip_cog"', '"cog": "COG')))
         fe = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
         check("console: input choice, extras settings, job-page panel",
-              all(x in fe for x in ("wgKind", "wgs_run_core_tree", "wgsExtrasPanel", "wgs_input_type")))
+              all(x in fe for x in ("wgKind", "wgs_run_core_tree", "wgsExtrasPanel", "wgs_input_type",
+                                    "wgs_run_cog")))
         st = (ROOT / "setup_wgs.sh").read_text()
         check("setup_wgs.sh: ngamp-typing env and BUSCO markers",
               "ngamp-typing" in st and "bacteria_odb10" in st)
+        check("setup_wgs.sh: cogclassifier in ngamp-typing, COG resources",
+              "cogclassifier" in st and "COGclassifier" in st and '"$WGS_DB/cog"' in st)
     except Exception:
         traceback.print_exc()
         FAILS.append("wgs extras: exception")

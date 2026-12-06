@@ -14,6 +14,9 @@ can be added to a finished run without assembling again:
                                                           type strains and the GTDB
                                                           reference: prodigal + hmmsearch,
                                                           MAFFT per gene, IQ-TREE
+    cog        COG functional categories                  COGclassifier (RPS-BLAST against the
+                                                          COG profiles of NCBI CDD) on the Bakta
+                                                          proteins, else on prodigal's
     cgview     circular genome map                        CGView (Stothard lab) from the
                                                           Bakta annotation, CARD / AMR /
                                                           virulence hits, GC content, skew
@@ -47,7 +50,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ALL_TOOLS = ("card", "mlst_tree", "core_tree", "cgview")
+ALL_TOOLS = ("card", "mlst_tree", "core_tree", "cog", "cgview")   # cog before cgview: the map uses it
 H = SimpleNamespace()     # find_tool, run, log, warn, progress, read_fasta, write_fasta,
 #                           fetch_genome, run_abricate, tool_version  (bound by the caller)
 
@@ -642,14 +645,16 @@ COG_COLORS = {"J": "rgb(128,0,0)", "K": "rgb(0,0,128)", "L": "rgb(128,0,128)",
               "F": "rgb(255,0,255)", "H": "rgb(241,199,200)", "I": "rgb(255,0,0)",
               "Q": "rgb(205,205,0)", "R": "rgb(128,128,128)", "S": "rgb(192,192,192)",
               "V": "rgb(230,100,60)", "U": "rgb(100,60,30)", "W": "rgb(60,140,200)",
-              "X": "rgb(255,140,0)"}
+              "X": "rgb(255,140,0)", "A": "rgb(255,105,180)", "B": "rgb(160,82,45)",
+              "Y": "rgb(70,130,180)", "Z": "rgb(47,79,79)"}
 COG_NAMES = {"J": "translation", "K": "transcription", "L": "replication, repair",
              "D": "cell cycle", "O": "chaperones, PTM", "M": "cell wall / membrane",
              "N": "motility", "P": "inorganic ion transport", "T": "signal transduction",
              "C": "energy production", "G": "carbohydrates", "E": "amino acids",
              "F": "nucleotides", "H": "coenzymes", "I": "lipids", "Q": "secondary metabolites",
              "R": "general function", "S": "function unknown", "V": "defence",
-             "U": "secretion", "W": "extracellular structures", "X": "mobilome"}
+             "U": "secretion", "W": "extracellular structures", "X": "mobilome",
+             "A": "RNA processing", "B": "chromatin", "Y": "nuclear structure", "Z": "cytoskeleton"}
 CDS_FWD, CDS_REV = "rgb(40,90,170)", "rgb(90,150,210)"
 TRNA, RRNA = "rgb(153,0,0)", "rgb(153,0,153)"
 CARD_COL, AMR_COL, VF_COL = "rgb(210,30,30)", "rgb(140,0,60)", "rgb(230,140,0)"
@@ -685,7 +690,8 @@ def read_gff_features(gff: Path) -> list[dict]:
             if re.fullmatch(r"COG:[A-Z]+", x):            # COG:J (functional category)
                 cog = x[4]
         out.append({"contig": v[0], "start": int(v[3]), "end": int(v[4]), "strand": v[6],
-                    "type": v[2], "gene": attrs.get("gene", ""), "cog": cog})
+                    "type": v[2], "gene": attrs.get("gene", ""), "cog": cog,
+                    "id": attrs.get("locus_tag") or attrs.get("ID", "")})
     return out
 
 
@@ -736,6 +742,123 @@ def add_bakta_cogs(feats: list[dict], bakta_json: Path) -> int:
             f["cog"] = c
             n += 1
     return n
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  COG functional categories (COGclassifier)
+# ══════════════════════════════════════════════════════════════════════════════
+def _bakta_faa(r: dict, sdir: Path) -> Path | None:
+    p = (r.get("bakta") or {}).get("files", {}).get("faa")
+    if p and Path(p).exists():
+        return Path(p)
+    if (sdir / "bakta").is_dir():
+        return next(iter(sorted(f for f in (sdir / "bakta").glob("*.faa")
+                                if "hypothetical" not in f.name)), None)
+    return None
+
+
+def prodigal_feats(faa: Path) -> list[dict]:
+    """CDS features from prodigal's protein headers (>contig_7 # start # end # strand # ID=…)."""
+    out = []
+    for name, _ in H.read_fasta(faa):
+        v = [x.strip() for x in name.split("#")]
+        if len(v) >= 4:
+            pid = v[0].split()[0]
+            out.append({"contig": pid.rsplit("_", 1)[0], "start": int(v[1]), "end": int(v[2]),
+                        "strand": "+" if v[3] == "1" else "-", "type": "CDS", "gene": "",
+                        "cog": "", "id": pid})
+    return out
+
+
+def read_cog_letters(sdir: Path) -> dict[str, str]:
+    f = sdir / "cog" / "cog_classify.tsv"
+    out = {}
+    if f.exists():
+        with open(f, newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                q, l = (row.get("QUERY_ID") or "").split()[0] if row.get("QUERY_ID") else "", \
+                    (row.get("COG_LETTER") or "").strip()
+                if q and l:
+                    out[q] = l[0]
+    return out
+
+
+def _stop_key(f: dict) -> tuple:
+    return (f["contig"], f["end"] if f["strand"] == "+" else f["start"], f["strand"])
+
+
+def apply_cog_letters(feats: list[dict], sdir: Path) -> int:
+    """COGclassifier letters onto the map's CDS: by protein id (Bakta locus tag); when the
+    proteins came from prodigal, by contig + stop codon + strand (Bakta and prodigal call the
+    same stop for nearly every gene, the start can differ)."""
+    cl = read_cog_letters(sdir)
+    if not cl:
+        return 0
+    pf = sdir / "cog" / "proteins_prodigal.faa"
+    by_stop = {}
+    if pf.exists():
+        by_stop = {_stop_key(g): cl[g["id"]] for g in prodigal_feats(pf) if g["id"] in cl}
+    n = 0
+    for f in feats:
+        if f["type"] != "CDS":
+            continue
+        l = cl.get(f.get("id")) or by_stop.get(_stop_key(f))
+        if l:
+            f["cog"], n = l, n + 1
+    return n
+
+
+def cog_classify(S: str, r: dict, sdir: Path, threads: int, logf: Path, db_dir: Path) -> dict:
+    """Every protein of the genome against the COG profiles (COGclassifier: RPS-BLAST vs NCBI CDD,
+    best hit, COG → functional category). Proteins: Bakta's .faa (ids = locus tags, matched to the
+    map), else prodigal on the assembly. The COG resources (~600 MB) are downloaded once into db_dir."""
+    t = H.find_tool("COGclassifier")
+    if not t:
+        H.warn("COGclassifier not installed (setup_wgs.sh: ngamp-typing) — COG categories skipped")
+        return {"status": "COGclassifier not installed"}
+    od = sdir / "cog"
+    od.mkdir(parents=True, exist_ok=True)
+    faa, source = _bakta_faa(r, sdir), "Bakta proteins"
+    if faa is None:
+        asm = sdir / f"{S}_assembly.fasta"
+        pr = H.find_tool("prodigal")
+        if not pr or not asm.exists():
+            return {"status": "no proteins (neither Bakta nor prodigal)"}
+        faa, source = od / "proteins_prodigal.faa", "prodigal"
+        if not faa.exists():
+            if H.run(pr, ["-i", asm, "-a", faa, "-o", od / "prodigal.gff", "-f", "gff", "-q"]
+                     + (["-p", "meta"] if asm.stat().st_size < 200_000 else []), logf,
+                     timeout=3600, quiet_ok=True) != 0 or not faa.exists():
+                return {"status": "prodigal failed"}
+    import hashlib
+    key = hashlib.md5(faa.read_bytes()).hexdigest()
+    stamp = od / ".input_md5"
+    if not ((od / "cog_classify.tsv").exists() and stamp.exists() and stamp.read_text() == key):
+        db_dir.mkdir(parents=True, exist_ok=True)
+        if H.run(t, ["-i", faa, "-o", od, "-d", db_dir, "-t", max(1, int(threads)), "-q"], logf,
+                 timeout=3 * 3600, quiet_ok=True) != 0 or not (od / "cog_classify.tsv").exists():
+            H.warn(f"[{S}] COGclassifier failed — see logs_extras.log (first run downloads ~600 MB "
+                   "of COG / CDD resources)")
+            return {"status": "COGclassifier failed"}
+        stamp.write_text(key)
+    counts = []
+    cf = od / "cog_count.tsv"
+    if cf.exists():
+        with open(cf, newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                try:
+                    n = int(row.get("COUNT") or 0)
+                except ValueError:
+                    n = 0
+                counts.append({"letter": row.get("LETTER", ""), "count": n,
+                               "group": row.get("GROUP", ""), "description": row.get("DESCRIPTION", ""),
+                               "color": row.get("COLOR", "")})
+    n_prot = sum(1 for _ in H.read_fasta(faa))
+    n_cls = len(read_cog_letters(sdir))
+    return {"status": "ok", "source": source, "n_proteins": n_prot, "n_classified": n_cls,
+            "counts": counts, "files": {k: str(od / k) for k in (
+                "cog_classify.tsv", "cog_count.tsv", "cog_count_barchart.png", "cog_count_piechart.png")
+                if (od / k).exists()}}
 
 
 def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
@@ -881,6 +1004,9 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path) -> dict:
     if gff is None and (sdir / "bakta").is_dir():
         gff = next(iter(sorted((sdir / "bakta").glob("*.gff3"))), None)
     feats = read_gff_features(gff) if gff else []
+    if not feats and (sdir / "cog" / "proteins_prodigal.faa").exists():
+        feats = prodigal_feats(sdir / "cog" / "proteins_prodigal.faa")
+    apply_cog_letters(feats, sdir)
     if feats and not any(f["cog"] for f in feats):
         bj = (r.get("bakta") or {}).get("files", {}).get("json")
         if not (bj and Path(bj).exists()) and (sdir / "bakta").is_dir():
@@ -1012,6 +1138,20 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
             if r["sample"] in ct:
                 r["core_tree"] = ct[r["sample"]]
                 done["core_tree"] += ct[r["sample"]].get("status") == "ok"
+    if "cog" in tools:
+        for r in ok:
+            if not asm_of(r):
+                continue
+            P(0, f"[{r['sample']}] COG functional categories (COGclassifier)")
+            try:
+                r["cog"] = cog_classify(r["sample"], r, out / "samples" / r["sample"], threads, logf,
+                                        db_root / "cog")
+            except Exception as e:
+                H.warn(f"[{r['sample']}] COG classification failed: {e}")
+                r["cog"] = {"status": f"failed: {e}"}
+            done["cog"] += r["cog"].get("status") == "ok"
+            if r["cog"].get("status") == "COGclassifier not installed":
+                break
     if "cgview" in tools:
         for r in ok:
             a = asm_of(r)
@@ -1036,6 +1176,17 @@ def write_extra_tables(results: list[dict], out: Path, write_csv) -> None:
     for r in results:
         for h in r.get("card") or []:
             card.append({"sample": r["sample"], **h})
+    cog = []
+    for r in results:
+        c = r.get("cog") or {}
+        tot = c.get("n_classified") or 0
+        for x in c.get("counts") or []:
+            if x.get("count"):
+                cog.append({"sample": r["sample"], "letter": x["letter"], "category": x["description"],
+                            "group": x["group"], "genes": x["count"],
+                            "pct_of_classified": round(100 * x["count"] / tot, 2) if tot else ""})
+    if cog:
+        write_csv(out / "cog_categories.csv", cog)
     if card or any("card" in r for r in results):
         write_csv(out / "amr_card.csv", card, ["sample", "gene", "card_name", "drug_class", "product",
                                                "identity", "coverage", "contig", "start",
@@ -1094,7 +1245,7 @@ def main(argv=None) -> int:
         summ = json.loads((out / "summary.json").read_text())
         tv = summ.setdefault("tool_versions", {})
         for t in ("abricate", "mlst", "mafft", "iqtree3", "iqtree2", "iqtree", "prodigal",
-                  "hmmsearch", "cgview"):
+                  "hmmsearch", "cgview", "COGclassifier"):
             v = OW.tool_version(t)
             if v:
                 tv[t] = v

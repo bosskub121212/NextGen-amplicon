@@ -11,7 +11,7 @@ result files, plus tables the app derives from them:
     4.Taxonomy           identification.tsv, Contig-based Taxonomy/, 16S/, MLST/, Phylogeny/,
                          Read-based Taxonomy/ (readtax.py), TYGS/ (tygs.py) when present
     5.ANI                type-strain ANIb / ANIm / TETRA, skani to the closest genome, ANI matrix
-    6.Annotation         Bakta outputs, Genome map/ (CGView PNG / SVG)
+    6.Annotation         Bakta outputs, COG/ (COGclassifier), Genome map/ (CGView PNG / SVG)
     7.AMR                AMRFinderPlus, CARD, VFDB, PlasmidFinder, MOB-suite
     8.readsMappingToRef  reads / assembly vs the closest reference genome
 
@@ -200,6 +200,10 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     # 6. annotation
     if (sd / "bakta").is_dir():
         _copy_tree(sd / "bakta", F["6.Annotation"])
+    if (sd / "cog").is_dir():
+        for f in sorted((sd / "cog").iterdir()):
+            if f.is_file() and f.suffix in (".tsv", ".png", ".html") and f.name != "rpsblast.tsv":
+                _put(f, F["6.Annotation"] / "COG" / f.name)
     if (sd / "cgview").is_dir():
         for f in sorted((sd / "cgview").iterdir()):
             if f.is_file() and not f.name.endswith("_small.png"):
