@@ -1425,7 +1425,7 @@ def supplied_assembly(g: dict, input_dir: Path, wdir: Path, res: dict, P):
     total = sum(len(s_) for _, s_ in read_fasta(draft))
     n = len(meta["contigs"])
     if (meta.get("n_pct") or 0) >= 1:
-        warn(f"[{g['sample']}] {meta['n_pct']:.1f} % of the supplied assembly is N ({meta.get('n_gaps', 0)} "
+        warn(f"[{g['sample']}] {meta['n_pct']:.1f} % of the supplied assembly is N ({meta.get('n_gaps', 0):,} "
              "gaps) — unresolved stretches, typical of a reference-mapping consensus: genes there are "
              "missing, so 16S, the aligned share in ANI, completeness and AMR / virulence calls can be "
              "incomplete")
