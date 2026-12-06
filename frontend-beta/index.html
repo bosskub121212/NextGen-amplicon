@@ -10159,7 +10159,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + 'Less motion — no animations, moving dots or glow (smoother over Remote Desktop; the Windows animation setting is not used here)</label></div>';
   }
 
-  /* Orbit, job page: the run's steps as hexagons on a line — done, running (glowing), still to come */
+  /* Job page (every skin): the run's steps as hexagons on a line — done, running (glowing), still to come */
   /* Pipelines that do not number their steps ("Step 3/8 — …"), such as ONT-WGS, write one label per
      sample and tool ("[BV] Species identification (sourmash / GTDB)"). For the step line those are
      folded into the pipeline's stages; the stage of the latest label is the running one, those
@@ -10172,7 +10172,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       ["Type strains",  /16S|Type strains|type-strain|ANI screen|ANIb|Genome tree|Mapping reads/i],
       ["MLST · AMR",     /^MLST$|AMR genes|Virulence|Plasmid/i],
       ["QC · Bakta",     /CheckM2|Completeness|Bakta|annotation|Read-based/i],
-      ["Trees · CARD",   /CARD|MLST tree|Core-gene|CGView|typing trees/i],
+      ["Trees · CARD",   /CARD|MLST tree|Core-gene|COG|CGView|typing trees/i],
       ["Report",           /Writing tables|Building report|Rebuilding|^Complete$|^Done$/i]
     ]
   };
@@ -10205,9 +10205,17 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   }
   function pipeRing(M){
     var sk = skinName();
-    if(sk !== "orbit" && sk !== "nebula") return "";
-    /* colours: Orbit = orange on black; Nebula = violet → magenta on a light sky */
-    var C = sk === "nebula" ? {
+    /* colours: Orbit = orange on black; Nebula = violet → magenta on a light sky; Classic indigo and
+       Original take the skin's own accent (indigo / teal, light or dark) from its CSS variables */
+    var cv = function(n, d){ var v = getComputedStyle(document.documentElement).getPropertyValue(n); return (v && v.trim()) || d; };
+    var C = (sk !== "orbit" && sk !== "nebula") ? (function(){
+        var ac = cv("--accent", "#0f6b74"), fg = cv("--fg", "#0e1517");
+        return {track:cv("--line-strong", "#bcc7cb"), line:ac, fill:sk === "indigo" ? "url(#ppGrad)" : ac,
+          hole:cv("--surface", "#ffffff"), pend:cv("--line-strong", "#bcc7cb"), err:cv("--err", "#ac2b21"),
+          ink:cv("--accent-ink", "#ffffff"), pulse:ac, dot:sk === "indigo" ? "#22d3ee" : ac, runTxt:ac,
+          mute:cv("--fg-3", "#8a989e"), lbl:cv("--fg-2", "#54646a"), lblRun:fg,
+          g1:sk === "indigo" ? "#4f46e5" : ac, g2:sk === "indigo" ? "#06b6d4" : ac}; })()
+      : sk === "nebula" ? {
         track:"rgba(124,58,237,.18)", line:"#a855f7", fill:"url(#ppGrad)", hole:"#ffffff", pend:"rgba(124,58,237,.35)",
         err:"#d9304f", ink:"#ffffff", pulse:"#a855f7", dot:"#e879f9", runTxt:"#c026d3", mute:"#9389b3",
         lbl:"#4c1d95", lblRun:"#2e1065"}
@@ -10222,8 +10230,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var last = -1;
     rows.forEach(function(r, i){ if(r.status !== "pending") last = i; });
     var s = ['<svg class="ppring" viewBox="0 0 ' + W + ' 104" role="img" aria-label="Pipeline steps">'
-      + '<defs><linearGradient id="ppGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/>'
-      + '<stop offset="1" stop-color="#d946ef"/></linearGradient></defs>'];
+      + '<defs><linearGradient id="ppGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="' + (C.g1 || "#8b5cf6") + '"/>'
+      + '<stop offset="1" stop-color="' + (C.g2 || "#d946ef") + '"/></linearGradient></defs>'];
     s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * (n - 1)) + '" y2="' + y + '" stroke="' + C.track + '"/>');
     if(last > 0) s.push('<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + dx * last) + '" y2="' + y + '" stroke="' + C.line + '" stroke-width="1.6"/>');
     rows.forEach(function(r, i){
