@@ -172,6 +172,12 @@ def main():
               "MOLECULAR IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F / 1492R" in one_html
               and "<i>Bacillus</i>" in one_html and m["consensus"][:60] in one_html)
 
+        fo = {"samples": [{"sample": "1_NN", "file_name": "54-1", "primers": ["rbcL_1F", "rbcL724_R"], "locus": "rbcL"},
+                          {"sample": "9_Ph", "file_name": "9-Ph", "primers": ["matK390F", "matK1326R"], "locus": "matK"}]}
+        go = SP.group_reads(["9-Ph-matK-390F.ab1", "9-Ph-matK-1326R.ab1", "54-1-rbcL_1F.ab1", "54-1-rbcL724_R.ab1"], fo)
+        check("samples in the request form's row order, not the file names'",
+              [g["sample"] for g in go] == ["1_NN", "9_Ph"], [g["sample"] for g in go])
+
         # ── names: current NCBI Taxonomy (offline: _http replaced) ─────────
         _real = SP._http
 
@@ -222,7 +228,7 @@ def main():
         zp = ns["_sg_pkg_build"]("J1", out, st)
         names = _zf.ZipFile(zp).namelist()
         check("delivery zip: one sample = the example's flat folder (report, workbook, FASTA)",
-              zp.name == "U2BI-1.zip" and st.get("done") == st.get("n") == 2
+              zp.name == "U2BI-1.zip" and st.get("done") == st.get("n") == 3
               and any(n.startswith("U2BI-1/MOLECULAR IDENTIFICATION REPORT.") for n in names)
               and "U2BI-1/U2Bio_Sanger_QC_Merge_Results.xlsx" in names
               and "U2BI-1/U2Bio_Sanger_QC_Merge_Results_consensus.fasta" in names,
@@ -234,9 +240,10 @@ def main():
         ns["_SG_PKG"].clear()
         zp2 = ns["_sg_pkg_build"]("J1", out, {})
         n2 = _zf.ZipFile(zp2).namelist()
-        check("delivery zip: several samples = a folder each + the order's workbook and FASTA; Report/ beside it",
+        check("delivery zip: several samples = a folder each + the order's workbook and FASTA; Report/ (summary, full, customer reports) beside it",
               any(n.startswith("Report/Sanger_Summary_Report.") for n in n2)
               and any(n.startswith("Report/S2_16S_rRNA_MOLECULAR IDENTIFICATION REPORT.") for n in n2)
+              and any(n.startswith("Report/Sanger_Full_Report.") for n in n2)
               and "U2BI-1/U2Bio_Sanger_QC_Merge_Results.xlsx" in n2
               and any(n.startswith("U2BI-1/S2_16S_rRNA/MOLECULAR IDENTIFICATION REPORT.") for n in n2), n2)
         D2["samples"].pop()

@@ -4256,7 +4256,8 @@ def _sg_pkg_fresh(out: Path, zpath: Path) -> bool:
     """The cached zip is newer than the results and the report code that made it."""
     if not zpath.exists():
         return False
-    deps = [out / "sanger_results.json", Path(__file__).with_name("sanger_report.py")]
+    # main.py too: a new package layout must not be hidden by a zip cached before the update
+    deps = [out / "sanger_results.json", Path(__file__).with_name("sanger_report.py"), Path(__file__)]
     newest = max((d.stat().st_mtime for d in deps if d.exists()), default=0)
     return zpath.stat().st_mtime >= newest
 
@@ -4277,7 +4278,7 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
     Alignment-Descriptions.csv, MOLECULAR IDENTIFICATION REPORT.pdf, U2Bio_Sanger_QC_Merge_Results.xlsx,
     U2Bio_Sanger_QC_Merge_Results_consensus.fasta and Tree/. One sample × locus: those files directly
     in <order>/ (exactly the example); several: a folder each, plus the whole order's workbook and FASTA.
-    Beside <order>/: Report/ with the order's summary report and every customer report."""
+    Beside <order>/: Report/ with the order's summary and full reports and every customer report."""
     import importlib
     import zipfile as _zf
     from collections import OrderedDict
@@ -4329,7 +4330,7 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
                        for r in rs if r.get("consensus"))
 
     flat = len(samples) == 1
-    st["n"] = len(samples) + 1
+    st["n"] = len(samples) + 2
     with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
         if not flat:
             workbook(work / "all.xlsx", samples)
@@ -4347,6 +4348,18 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
         except Exception as e:
             z.writestr("Report/REPORT_ERROR.txt", str(e))
         st["done"] = 1
+        # and the full one (every sample's chromatograms, QC, consensus and BLAST table) — the same
+        # report as Report (PDF / Word) on the job page, so it need not be built separately
+        st["label"] = "full report"
+        try:
+            full = sr.build_html(out, company=co, order_id=order, detail=True)
+            if _WH:
+                z.writestr("Report/Sanger_Full_Report.pdf", _WH(string=full, base_url=str(out)).write_pdf())
+            else:
+                z.writestr("Report/Sanger_Full_Report.html", full)
+        except Exception as e:
+            z.writestr("Report/FULL_REPORT_ERROR.txt", str(e))
+        st["done"] = 2
         for i, r in enumerate(samples):
             st["label"] = r["id"]
             base = name if flat else f"{name}/{r['id']}"
@@ -4375,7 +4388,7 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
                 for f in sorted(td.iterdir()):
                     if f.is_file() and not f.name.startswith("round"):
                         z.write(f, f"{base}/Tree/{f.name}")
-            st["done"] = i + 2
+            st["done"] = i + 3
     shutil.rmtree(work, ignore_errors=True)
     os.replace(tmp, zpath)
     return zpath

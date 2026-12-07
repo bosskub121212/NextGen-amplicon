@@ -815,7 +815,18 @@ def group_reads(files: list[str], form: dict | None = None, overrides: list | No
             g[slot] = f
         else:
             g["extra"].append(f)
-    return list(groups.values())
+    # the request form's row order (No. 1, 2, 3 …), not the file names' ('9-Phnka' sorts before '54-1');
+    # samples missing from the form after them, in file-name order
+    order = {}
+    for i, fr in enumerate(rows):
+        order.setdefault(f"form|{fr['sample']}|{fr['locus'] or ''}", i)
+        order.setdefault(f"form|{fr['sample']}|", i)
+    big = len(rows) + 1
+
+    def rank(g):
+        k = g["key"]
+        return order.get(k, order.get(f"form|{g['sample']}|", big)) if k.startswith("form|") else big
+    return sorted(groups.values(), key=rank)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
