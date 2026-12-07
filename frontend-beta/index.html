@@ -1147,8 +1147,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
        desc:"Full-length 16S from Oxford Nanopore reads, quantified with Emu against its own database."}
     ]},
     {grp:"Whole genome", items:[
-      {key:"ONT-WGS",  label:"ONT WGS isolate", marker:"ONT-WGS",
-       desc:"Complete genomes of bacterial isolates from Oxford Nanopore Native Barcoding / Ligation runs — chunk merging, Flye + Medaka, species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
+      {key:"ONT-WGS",  label:"Bacterial WGS isolate", marker:"ONT-WGS",
+       desc:"Complete genomes of bacterial isolates from Oxford Nanopore, PacBio (HiFi / CLR) or Illumina reads — or long + short reads together (hybrid), or finished assemblies. Flye + Medaka, SPAdes, Polypolish + Pypolca; species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
     ]},
     {grp:"Population genomics", items:[
       {key:"PopGen",   label:"Population genomics (SNP)", marker:"POPGEN",
@@ -2579,6 +2579,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           ? "≥ " + p.wgs_min_read_len + " bp, mean Q ≥ " + p.wgs_min_read_q : "");
       row("Genome size / Flye coverage", (p.wgs_genome_size || "auto") + " / " + (p.wgs_asm_coverage === 0 ? "all reads" : (p.wgs_asm_coverage + "x")));
       row("Read type",           p.wgs_read_type);
+      if(p.wgs_short_min_len !== undefined)
+        row("Illumina (fastp · SPAdes · hybrid polish)", "≥ " + p.wgs_short_min_len + " bp, 3′ trim Q" + p.wgs_short_min_q
+            + " · contigs ≥ " + p.wgs_min_contig + " bp · Polypolish + Pypolca " + onoff(p.wgs_short_polish));
       row("Medaka",              p.wgs_skip_medaka ? "skipped"
           : (p.wgs_medaka_model || "auto") + (p.wgs_medaka_bacteria ? " · bacterial model" : ""));
       row("ANI confirmation",    onoff(p.wgs_verify_ani));
@@ -8707,10 +8710,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   function wgsSpec(){
     return [
-      {n:1, title:"Reads", why:"Short and low-quality reads only slow the assembler and add errors.",
+      {n:1, title:"Reads", why:"Short and low-quality reads only slow the assembler and add errors. Long reads (Nanopore, PacBio) are filtered with seqkit; Illumina reads are trimmed with fastp.",
        fields:[
-         ["wgs_min_read_len", "Minimum read length", "int", "1000", "bp"],
-         ["wgs_min_read_q",   "Minimum mean quality", "num", "10", "Q — 10 suits R10.4.1 SUP/HAC"]
+         ["wgs_min_read_len", "Long reads: minimum length", "int", "1000", "bp"],
+         ["wgs_min_read_q",   "Long reads: minimum mean quality", "num", "10", "Q — 10 suits R10.4.1 SUP/HAC; PacBio CLR (no qualities) is filtered by length only"],
+         ["wgs_short_min_len", "Illumina: minimum read length after trimming", "int", "50", "bp"],
+         ["wgs_short_min_q",   "Illumina: 3′ trimming quality", "int", "20", "Q — sliding-window mean (fastp --cut_right)"]
        ]},
       {n:2, title:"Assembly — Flye", why:"Longest reads up to the set depth start the assembly; all reads polish it.",
        fields:[
@@ -8718,16 +8723,20 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
            ["auto", "auto (5 Mb working estimate)"], ["2m", "2 Mb"], ["3m", "3 Mb"],
            ["4m", "4 Mb"], ["5m", "5 Mb"], ["6m", "6 Mb"], ["7m", "7 Mb"], ["8m", "8 Mb"]]],
          ["wgs_asm_coverage", "Assembly coverage", "int", "100", "x — 0 = use every read"],
-         ["wgs_read_type", "Read type", "select", "auto", [
-           ["auto", "auto — from the read headers"],
+         ["wgs_read_type", "Long-read type", "select", "auto", [
+           ["auto", "auto — from the reads (Nanopore chemistry, PacBio read names)"],
            ["nano-hq", "--nano-hq (R10.4.1, Dorado/Guppy5+ SUP/HAC)"],
-           ["nano-raw", "--nano-raw (R9.4.1 / fast basecalling)"]]]
+           ["nano-raw", "--nano-raw (R9.4.1 / fast basecalling)"],
+           ["pacbio-hifi", "--pacbio-hifi (PacBio HiFi / CCS)"],
+           ["pacbio-raw", "--pacbio-raw (PacBio CLR subreads)"]]],
+         ["wgs_min_contig", "Illumina-only samples: minimum contig (SPAdes)", "int", "500", "bp — short-read samples are assembled with SPAdes --isolate"]
        ]},
-      {n:3, title:"Polishing — Medaka", why:"The bacterial model also corrects errors at methylated sites.",
+      {n:3, title:"Polishing", why:"Nanopore assemblies are polished with Medaka (the bacterial model also corrects errors at methylated sites). Hybrid samples are then polished with their Illumina reads — Polypolish, then Pypolca. PacBio HiFi needs no polishing.",
        fields:[
          ["wgs_medaka_bacteria", "Bacterial methylation model", "bool", "true", ""],
          ["wgs_medaka_model",    "Medaka model", "mono", "auto", "auto = chosen from the basecaller in the read headers"],
-         ["wgs_skip_medaka",     "Skip polishing", "bool", "false", "Flye consensus only"]
+         ["wgs_skip_medaka",     "Skip Medaka", "bool", "false", "Flye consensus only"],
+         ["wgs_short_polish",    "Hybrid: polish with the Illumina reads (Polypolish + Pypolca)", "bool", "true", "samples with long and short reads"]
        ]},
       {n:4, title:"Identification", why:"Species is called from whole-genome ANI; 16S is reported but cannot separate close species.",
        fields:[
@@ -8775,9 +8784,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     work.innerHTML =
         '<div class="crumb">New job · ' + esc(it.label) + '</div>'
       + '<h2 class="ttl">New ' + esc(it.label) + ' job</h2>'
-      + '<p class="sub">For Native Barcoding / Ligation runs of pure cultures (e.g. SQK-NBD114-24). '
-      + 'Point at the delivery folder — chunk files are merged per sample automatically. '
-      + 'Not for 16S amplicon kits: use ONT 16S for those.</p>'
+      + '<p class="sub">Pure-culture genomes from Oxford Nanopore (e.g. SQK-NBD114-24), PacBio HiFi / CLR or Illumina reads. '
+      + 'Point at the delivery folder — chunk files and lanes are merged per sample, R1 / R2 are paired, and each file\u2019s '
+      + 'read type is recognised from its reads. Long and short reads of the same isolate (same sample folder or name) '
+      + 'are assembled together (hybrid). Not for 16S amplicon kits: use ONT 16S for those.</p>'
 
       + '<div class="panel">'
         + '<div class="sechdr"><h3>Input</h3><span class="hint" id="wgInHint">a MinKNOW delivery, as it came</span></div>'
@@ -8785,7 +8795,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           + '<div class="f"><label for="jn">Job name</label>'
           + '<input type="text" id="jn" placeholder="e.g. TH-BIOENTIST-00003"></div>'
           + '<div class="f"><label for="wgKind">Input data</label>'
-          + '<select id="wgKind"><option value="reads">Reads — MinKNOW FASTQ (assemble with Flye)</option>'
+          + '<select id="wgKind"><option value="reads">Reads — Nanopore, PacBio and/or Illumina FASTQ (assembled here)</option>'
           + '<option value="assembly">Assemblies — FASTA, one genome per file (.fasta / .fa / .fna)</option></select></div>'
         + '</div>'
         + '<div class="up">'
@@ -8940,7 +8950,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     WG.jobId  = j.job_id;
     WG.groups = Array.isArray(j.wgs_groups) ? j.wgs_groups.map(function(g){
       return {key:g.key, sample:g.sample, barcode:g.barcode || "", folder:g.folder || "",
-              n_files:g.n_files || 0};
+              n_files:g.n_files || 0, reads:g.reads || "", mode:g.mode || ""};
     }) : [];
     WG.source = how;
     var jn = document.getElementById("jn");
@@ -9007,15 +9017,21 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '" style="width:100%;min-width:120px"></td>'
         + '<td class="mono">' + esc(g.barcode || "—") + '</td>'
         + '<td>' + esc(g.folder || "—") + '</td>'
+        + '<td>' + (g.mode === "hybrid" ? '<b>' + esc(g.reads) + '</b>' : esc(g.reads || "—")) + '</td>'
         + '<td style="text-align:right">' + g.n_files + '</td></tr>';
     }).join("");
+    var kinds = {};
+    WG.groups.forEach(function(g){ if(g.mode) kinds[g.mode] = 1; });
+    var hyHint = (kinds.long && kinds.short)
+      ? '<div class="note hold" style="margin:0 14px 14px">Long-read and Illumina rows are separate samples here. '
+        + 'To assemble one isolate from both (hybrid), give its two rows the same name.</div>' : "";
     box.innerHTML = '<div class="panel" style="margin-top:12px">'
       + '<div class="sechdr"><h3>Samples</h3><span class="hint">' + WG.groups.length + ' sample'
       + (WG.groups.length === 1 ? "" : "s") + (WG.input === "assembly" ? ' · one assembly per row' : ' · chunk files are merged per row at run time')
       + ' · names can be edited</span></div>'
       + '<table class="parms samples"><thead><tr><th>Sample</th><th>Barcode</th><th>Source folder</th>'
-      + '<th style="text-align:right">Files</th></tr></thead><tbody>' + rows + '</tbody></table>'
-      + '<div id="wgDup"></div></div>';
+      + '<th>Reads</th><th style="text-align:right">Files</th></tr></thead><tbody>' + rows + '</tbody></table>'
+      + hyHint + '<div id="wgDup"></div></div>';
     Array.prototype.forEach.call(box.querySelectorAll(".wgName"), function(el){
       el.addEventListener("input", function(){
         WG.groups[parseInt(el.dataset.i, 10)].sample = el.value;
@@ -9057,14 +9073,23 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   function wgPreflight(){
     var pre = document.getElementById("wgPre");
     var names = WG.groups.map(function(g){ return (g.sample || "").trim(); });
-    var dup = names.filter(function(n, i){ return n && names.indexOf(n) !== i; });
+    /* one long-read row + one Illumina row under the same name = one hybrid sample, not a clash */
+    var byName = {};
+    WG.groups.forEach(function(g){ var n = (g.sample || "").trim(); (byName[n] = byName[n] || []).push(g.mode || ""); });
+    var dup = Object.keys(byName).filter(function(n){
+      var m = byName[n];
+      return n && m.length > 1 && !(m.length === 2 && m.indexOf("long") >= 0 && m.indexOf("short") >= 0);
+    });
+    var nGen = Object.keys(byName).filter(function(n){ return n; }).length;
+    var nHyb = Object.keys(byName).filter(function(n){ return n && byName[n].length === 2 && dup.indexOf(n) < 0; }).length;
     var blank = names.some(function(n){ return !n; });
     if(pre) pre.innerHTML =
         pf(WG.jobId ? WG.groups.length > 0 : null,
            WG.groups.length + " sample" + (WG.groups.length === 1 ? "" : "s") + " ready",
            "No sample found in the files", WG.input === "assembly" ? "No assemblies yet" : "No reads yet")
       + pf(WG.groups.length ? !(dup.length || blank) : null,
-           "Sample names unique", dup.length ? "Duplicate name: " + dup[0] : "A sample has no name",
+           "Sample names unique" + (nHyb ? " (long + Illumina pairs = hybrid)" : ""),
+           dup.length ? "Duplicate name: " + dup[0] : "A sample has no name",
            "Names — nothing to check yet");
     var why = !WG.jobId ? (WG.input === "assembly" ? "Choose the folder with the assemblies, or upload the FASTA files."
                                                    : "Choose the delivery folder, or upload the reads.")
@@ -9074,8 +9099,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             : "";
     var run = document.getElementById("runBtn"), msg = document.getElementById("runMsg");
     if(run) run.disabled = !!why || WG.busy;
-    if(msg) msg.innerHTML = why ? esc(why) : 'Ready — ' + WG.groups.length + ' genome'
-      + (WG.groups.length === 1 ? "" : "s") + ' into job <span class="mono">' + esc(WG.jobId) + '</span>.';
+    if(msg) msg.innerHTML = why ? esc(why) : 'Ready — ' + nGen + ' genome'
+      + (nGen === 1 ? "" : "s") + (nHyb ? " (" + nHyb + " paired as hybrid by name)" : "")
+      + ' into job <span class="mono">' + esc(WG.jobId) + '</span>.';
     var err = document.getElementById("runErr");
     if(err) err.innerHTML = WG.err ? '<div class="note bad"><b>' + esc(WG.err) + '</b></div>' : "";
   }
@@ -9083,7 +9109,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   function wgPayload(){
     var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "ONT-WGS",
              sequencerType: "ont", wgs_sample_names: {}, wgs_input_type: WG.input || "reads",
-             metadata: WG.groups.map(function(g){
+             metadata: WG.groups.filter(function(g, i){
+               var n = g.sample.trim();
+               return WG.groups.findIndex(function(h){ return h.sample.trim() === n; }) === i;
+             }).map(function(g){
                return {sampleId: g.sample.trim(), group: "", description: g.barcode || ""}; })};
     WG.groups.forEach(function(g){ p.wgs_sample_names[g.key] = g.sample.trim(); });
     Array.prototype.forEach.call(document.querySelectorAll("#wgsBody [data-k]"), function(el){

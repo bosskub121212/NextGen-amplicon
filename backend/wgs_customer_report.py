@@ -26,6 +26,11 @@ REFS = {
     "seqkit": "Shen W, Le S, Li Y, Hu F. (2016). SeqKit: a cross-platform and ultrafast toolkit for FASTA/Q file manipulation. PLoS ONE 11:e0163962.",
     "flye": "Kolmogorov M, Yuan J, Lin Y, Pevzner PA. (2019). Assembly of long, error-prone reads using repeat graphs. Nature Biotechnology 37:540–546.",
     "medaka": "Oxford Nanopore Technologies. medaka: sequence correction provided by ONT Research (software).",
+    "fastp": "Chen S, Zhou Y, Chen Y, Gu J. (2018). fastp: an ultra-fast all-in-one FASTQ preprocessor. Bioinformatics 34:i884–i890.",
+    "spades": "Prjibelski A, Antipov D, Meleshko D, Lapidus A, Korobeynikov A. (2020). Using SPAdes de novo assembler. Current Protocols in Bioinformatics 70:e102.",
+    "bwa": "Li H. (2013). Aligning sequence reads, clone sequences and assembly contigs with BWA-MEM. arXiv:1303.3997.",
+    "polypolish": "Wick RR, Holt KE. (2022). Polypolish: short-read polishing of long-read bacterial genome assemblies. PLoS Computational Biology 18:e1009802.",
+    "pypolca": "Bouras G, Judd LM, Edwards RA, Vreugde S, Stinear TP, Wick RR. (2024). How low can you go? Short-read polishing of Oxford Nanopore bacterial genome assemblies. Microbial Genomics 10:001254.",
     "checkm2": "Chklovski A, Parks DH, Woodcroft BJ, Tyson GW. (2023). CheckM2: a rapid, scalable and accurate tool for assessing microbial genome quality using machine learning. Nature Methods 20:1203–1212.",
     "sourmash": "Brown CT, Irber L. (2016). sourmash: a library for MinHash sketching of DNA. Journal of Open Source Software 1:27.",
     "gtdb": "Parks DH, Chuvochina M, Rinke C, et al. (2022). GTDB: an ongoing census of bacterial and archaeal diversity through a phylogenetically consistent, rank normalized and complete genome-based taxonomy. Nucleic Acids Research 50:D785–D794.",
@@ -246,9 +251,32 @@ def _fig(svg: str, cap: str = "") -> str:
 
 
 # ── sections ──────────────────────────────────────────────────────────────────
+def _short_qc_html(res, rp, used) -> str:
+    q = res.get("short_qc") or {}
+    if not q:
+        return ""
+    used.add("fastp")
+    b, a = q.get("before") or {}, q.get("after") or {}
+    pc = lambda x, y: f" ({100 * x / y:.2f} %)" if x and y else ""
+    return ("<h3>Illumina reads — before trimming</h3>"
+            f"<p>Reads #: {b.get('reads', '—'):,}<br>Total bases: {b.get('bases', '—'):,}<br>"
+            f"Mean read length: {b.get('mean_len', '—')}<br>Bases ≥ Q30: {b.get('q30', '—')} %</p>"
+            "<h3>Illumina reads — after trimming</h3>"
+            f"<p>Reads #: {a.get('reads', '—'):,}{pc(a.get('reads'), b.get('reads'))}<br>"
+            f"Total bases: {a.get('bases', '—'):,}{pc(a.get('bases'), b.get('bases'))}<br>"
+            f"Mean read length: {a.get('mean_len', '—')}<br>Bases ≥ Q30: {a.get('q30', '—')} %"
+            + (f"<br>Insert size (peak): {q['insert_peak']} bp" if q.get("insert_peak") else "")
+            + (f"<br>Duplication: {q['duplication']} %" if q.get("duplication") is not None else "") + "</p>"
+            f"<p class='m'>Adapters, 3′ ends below a sliding-window mean quality of Q{rp.get('wgs_short_min_q', 20)} "
+            f"and reads shorter than {rp.get('wgs_short_min_len', 50)} bp were removed with fastp "
+            "(full report: 1.QcReads/fastp.html).</p>")
+
+
 def s_qc(S, res, rp, root, used) -> str:
     raw, flt = res.get("reads_raw") or {}, res.get("reads_filtered") or {}
     o = ['<h2 class="first">1.QC</h2>']
+    if not raw and res.get("short_qc"):
+        return "".join(o) + _short_qc_html(res, rp, used) + results("1.QcReads")
     if not raw:
         if res.get("input_type") == "assembly":
             return "".join(o) + (f"<p>This genome was supplied as an assembly "
@@ -256,6 +284,9 @@ def s_qc(S, res, rp, root, used) -> str:
         return "".join(o) + "<p>Read statistics were not recorded for this sample.</p>" + results("1.QcReads")
     used.add("seqkit")
     pc = lambda a, b: f" ({100 * a / b:.2f} %)" if a and b else ""
+    lk = {"pacbio-hifi": "PacBio HiFi", "pacbio-clr": "PacBio CLR"}.get(res.get("long_kind", ""), "")
+    if res.get("seq_mode") == "hybrid" or lk:
+        o.append(f"<p><b>{lk or 'Oxford Nanopore'} reads</b></p>")
     o += ["<h3>Before Trimming</h3>",
           f"<p>Reads #: {raw.get('reads', '—')}<br>Total bases: {raw.get('bases', '—')}<br>"
           f"Reads Length: {raw.get('mean_len', '—')}</p>"]
@@ -271,6 +302,7 @@ def s_qc(S, res, rp, root, used) -> str:
         sv = svg_hist(raw.get("len_bins") or [], raw.get("len_hist_bp") or [], log=log, title=title)
         save_png(sv, root / "1.QcReads" / f"{name}.png")
         o.append(f'<div class="band">{esc(title)}</div>' + _fig(sv))
+    o.append(_short_qc_html(res, rp, used))
     return "".join(o) + results("1.QcReads")
 
 
@@ -281,12 +313,23 @@ def s_assembly(S, res, root, used) -> str:
         return "".join(o) + "<p>The assembly was not produced for this sample.</p>" + results("2.Assembly")
     st = dict(WP.assembly_stats(fa))
     a = res.get("assembly") or {}
-    used.update({"flye"} | ({"medaka"} if a.get("polish") else set()))
     pol = a.get("polish") or ""
+    used.update({"flye"} | ({"medaka"} if pol.lower().startswith("medaka") else set()))
+    if res.get("short_polish"):
+        used.update({"bwa", "polypolish"} | ({"pypolca"} if "Pypolca" in res["short_polish"] else set()))
     pol_t = (f" and polished with {esc(pol[0].upper() + pol[1:])}" if pol and not pol.lower().startswith("no")
              else "")
-    how = (f"was supplied as an assembly ({esc(res.get('input_file', ''))}) and analysed as given"
-           if res.get("input_type") == "assembly" else f"was assembled using Flye{pol_t}")
+    if res.get("input_type") == "assembly":
+        how = f"was supplied as an assembly ({esc(res.get('input_file', ''))}) and analysed as given"
+    elif res.get("seq_mode") == "short":
+        used.discard("flye")
+        used.add("spades")
+        how = "was assembled from the Illumina reads using SPAdes (--isolate)"
+    elif res.get("seq_mode") == "hybrid":
+        how = (f"was assembled from the long reads using Flye{pol_t}; the long reads resolve the genome's "
+               "structure and the Illumina reads correct its remaining small errors")
+    else:
+        how = f"was assembled using Flye{pol_t}"
     if res.get("input_type") == "assembly":
         used.discard("flye")
         used.discard("medaka")
@@ -584,7 +627,7 @@ def _cog(S, res, root, used) -> str:
     for x in rows:
         gr = (x.get("group") or "").capitalize()
         tb.append([esc(gr) if gr != last else "", esc(x.get("letter", "")), esc(x.get("description", "")),
-                   f"{x['count']:,}", f"{100 * x['count'] / tot:.1f}" if tot else ""])
+                   f"{x['count']:,}", ("< 0.1" if 100 * x['count'] / tot < 0.05 else f"{100 * x['count'] / tot:.1f}") if tot else ""])
         last = gr
     return ("<h3>Functional categories (COG)</h3>"
             f"<p>{esc(S)} proteins were classified into COG functional categories with COGclassifier: "

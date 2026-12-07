@@ -288,8 +288,9 @@ def _ver(t, args=("--version",)) -> str:
 
 
 def run_sample(reads: Path, out: Path, dbs: dict, threads: int = 8, mean_len: float = 5000,
-               find=None, log=None) -> dict:
-    """Run every available tool on one sample's reads; returns (and saves) the info dict."""
+               find=None, log=None, short: bool = False) -> dict:
+    """Run every available tool on one sample's reads; returns (and saves) the info dict.
+    short=True: Illumina reads (read 1 of each pair) — GOTTCHA2 without its nanopore mode."""
     find = find or W.find_tool
     log = log or W.log
     out.mkdir(parents=True, exist_ok=True)
@@ -381,15 +382,16 @@ def run_sample(reads: Path, out: Path, dbs: dict, threads: int = 8, mean_len: fl
     else:
         fast = Path(gdb + ".syldb").exists() and not Path(gdb + ".mmi").exists()
         mode = "fast-profile" if fast else "profile"
-        rc = W.run(g2, [mode, "-d", gdb, "-i", reads, "-np", "-t", threads, "-o", out, "-p", "gottcha2"],
-                   logs / "gottcha2.log")
+        rc = W.run(g2, [mode, "-d", gdb, "-i", reads] + ([] if short else ["-np"])
+                   + ["-t", threads, "-o", out, "-p", "gottcha2"], logs / "gottcha2.log")
         rep = out / "gottcha2.tsv"
         for b in list(out.glob("gottcha2*.bam")) + list(out.glob("gottcha2*.bai")):
             b.unlink(missing_ok=True)            # signature alignments: large, not a deliverable
         if rc != 0 or not rep.exists():
             ent.update(status="failed", note="GOTTCHA2 failed — see readtax/logs/gottcha2.log")
         else:
-            ent.update(status="ok", version=_ver(g2, ("version",)), mode=mode, refs=["gottcha"])
+            ent.update(status="ok", version=_ver(g2, ("version",)), mode=mode, refs=["gottcha"],
+                       nanopore=not short)
             profiles["gottcha2"] = parse_gottcha2(rep)
     tools.append(ent)
 
@@ -401,7 +403,7 @@ def run_sample(reads: Path, out: Path, dbs: dict, threads: int = 8, mean_len: fl
         (out / "heatmap_read_taxonomy.svg").write_text(svg_heatmap(tsv))
     else:
         (out / TABLE).unlink(missing_ok=True)
-    info = {"reads": reads.name, "tools": tools,
+    info = {"reads": reads.name, "short": short, "tools": tools,
             "tools_ref": sorted({r for t in tools if t["status"] == "ok" for r in t.get("refs", [])})}
     (out / INFO).write_text(json.dumps(info, indent=1))
     for t in tools:
@@ -424,13 +426,14 @@ def method_sentence(info: dict) -> str:
         s = t["label"]
         extra = []
         if t.get("key") == "gottcha2":
-            extra.append(f"nanopore mode, {t.get('mode', 'profile')}")
+            extra.append(("nanopore mode, " if t.get("nanopore", True) else "") + t.get("mode", "profile"))
         if t.get("bracken_read_len"):
             extra.append(f"Bracken read length {t['bracken_read_len']}")
         if t.get("db"):
             extra.append(f"database {t['db']}")
         parts.append(s + (f" ({'; '.join(extra)})" if extra else ""))
-    txt = ("The quality-filtered reads were classified independently with " +
+    txt = (("The trimmed short reads (read 1 of each pair) were" if info.get("short") else
+            "The quality-filtered reads were") + " classified independently with " +
            (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else (parts[0] if parts else "no tool")) +
            ". Each column is the share of that tool's species-level assignments (%); "
            "tools use different databases and models, so agreement between columns supports the call.")
@@ -464,6 +467,9 @@ def main(argv=None, find=None) -> int:
         W.progress(100 * i / max(1, len(samples)), f"[{S}] Read-based taxonomy")
         out = res / "samples" / S / "readtax"
         reads = work / S / "reads.filtered.fastq.gz"
+        short = False
+        if not reads.exists() and (work / S / "short" / "R1.trim.fastq.gz").exists():
+            reads, short = work / S / "short" / "R1.trim.fastq.gz", True     # Illumina-only sample
         if not reads.exists():
             if (out / TABLE).exists():              # an earlier result stays as it is
                 W.warn(f"[{S}] filtered reads not found — the earlier read-based taxonomy is kept")
@@ -477,10 +483,11 @@ def main(argv=None, find=None) -> int:
         mean_len = 5000.0
         try:
             r = json.loads((res / "samples" / S / "result.json").read_text())
-            mean_len = float((r.get("reads_filtered") or {}).get("mean_len") or mean_len)
+            mean_len = float(((r.get("short_qc") or {}).get("after") or {}).get("mean_len") or 150) if short \
+                else float((r.get("reads_filtered") or {}).get("mean_len") or mean_len)
         except (OSError, ValueError, TypeError):
             pass
-        info = run_sample(reads, out, dbs, a.threads, mean_len, find=find)
+        info = run_sample(reads, out, dbs, a.threads, mean_len, find=find, short=short)
         done += any(t["status"] == "ok" for t in info["tools"])
     W.progress(100, "Read-based taxonomy done")
     return 0 if done else 1

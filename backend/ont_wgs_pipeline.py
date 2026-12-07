@@ -77,7 +77,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wgs_taxonomy as WT  # noqa: E402
 import wgs_extras as WX  # noqa: E402
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Logging / progress (same wire format as the other pipelines: main.py parses
@@ -231,6 +231,186 @@ def group_assemblies(files: list[str], folders: dict | None = None,
     return groups
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  Read technology: Oxford Nanopore, PacBio (HiFi / CLR), Illumina — and hybrids
+# ══════════════════════════════════════════════════════════════════════════════
+# PacBio read names: m64011_190830_220126/1/ccs (HiFi), m54006_…/22/0_9361 (CLR subread),
+# m84xxx_…_s1/123/ccs/fwd (Revio)
+PACBIO_RE = re.compile(r"^m\d{5,6}[A-Za-z]?_\d{6}_\d{6}(?:_s\d)?/\d+/(ccs|\d+_\d+)", re.I)
+# Illumina read names: <instrument>:<run>:<flowcell>:<lane>:<tile>:<x>:<y>
+ILLUMINA_HDR_RE = re.compile(r"^[\w-]+:\d+:[\w-]+:\d+:\d+:\d+:\d+")
+# mate in an Illumina file name: BV_S1_L001_R1_001, BV_R2, BV_1 (lane and S-number dropped)
+MATE_RE = re.compile(r"^(.*?)(?:[_.-]S\d{1,3})?(?:[_.-]L\d{3})?[_.-](R?)([12])(?:[_.-]\d{3})?$", re.I)
+SHORT_MAX_MEAN = 600          # mean read length below this = short reads
+KIND_LABEL = {"ont": "Oxford Nanopore", "pacbio-hifi": "PacBio HiFi", "pacbio-clr": "PacBio CLR",
+              "short": "Illumina"}
+
+
+def sniff_fastq(path: Path, n: int = 2000) -> dict:
+    """First n records of a FASTQ: mean / max length, mean Q, first read name."""
+    lens, qs, name = [], [], ""
+    try:
+        op = gzip.open if str(path).lower().endswith(".gz") else open
+        with op(path, "rt", errors="replace") as fh:
+            while len(lens) < n:
+                h = fh.readline()
+                if not h:
+                    break
+                seq = fh.readline().strip()
+                fh.readline()
+                q = fh.readline().strip()
+                if not h.startswith("@"):
+                    break
+                if not name:
+                    name = h[1:].strip()
+                lens.append(len(seq))
+                if q:
+                    qs.append(sum(ord(c) - 33 for c in q[:2000]) / min(len(q), 2000))
+    except (OSError, EOFError, ValueError):
+        pass
+    if not lens:
+        return {}
+    return {"n": len(lens), "mean_len": sum(lens) / len(lens), "max_len": max(lens),
+            "mean_q": round(sum(qs) / len(qs), 1) if qs else 0.0, "name": name}
+
+
+def read_kind(path: Path, info: dict | None = None) -> str:
+    """'short' (Illumina / other short reads), 'pacbio-hifi', 'pacbio-clr' or 'ont'."""
+    info = info if info is not None else sniff_fastq(path)
+    nm = info.get("name", "").split()[0] if info.get("name") else ""
+    if not info:                                   # unreadable: go by the file name
+        return "short" if re.search(r"[_.-]R[12](?:[_.-]\d{3})?\.f(ast)?q", Path(path).name, re.I) \
+            else "ont"
+    m = PACBIO_RE.match(nm)
+    if m:
+        return "pacbio-hifi" if m.group(1).lower() == "ccs" or info.get("mean_q", 0) >= 20 \
+            else "pacbio-clr"
+    if info["mean_len"] < SHORT_MAX_MEAN and info["max_len"] <= 1000:
+        return "short"
+    if ILLUMINA_HDR_RE.match(nm) and info["max_len"] <= 1000:
+        return "short"
+    if "/ccs" in nm:
+        return "pacbio-hifi"
+    return "ont"
+
+
+def sniff_kinds(input_dir: Path, files: list[str]) -> dict:
+    return {f: read_kind(Path(input_dir) / f) for f in files}
+
+
+def group_short(files: list[str], folders: dict | None = None,
+                overrides: dict | None = None) -> list[dict]:
+    """Short-read files → samples: R1 / R2 mates (and lanes L001, L002…) of one library
+    together. The name is the sample folder when it holds one library, else the file name
+    without the Illumina suffixes (BV_S1_L001_R1_001.fastq.gz → BV)."""
+    folders = folders or {}
+    overrides = overrides or {}
+    raw: "OrderedDict[str, dict]" = OrderedDict()
+    for f in sorted(files, key=natural_key):
+        stem = FASTQ_RE.sub("", Path(f).name)
+        folder = folders.get(f, "") or ""
+        m = MATE_RE.match(stem)
+        unit, mate = (m.group(1) or stem, m.group(3)) if m else (stem, "0")
+        key = f"sr|{folder}|{unit}"
+        g = raw.setdefault(key, {"key": key, "folder": folder, "barcode": "", "unit": unit,
+                                 "files": [], "short": {"r1": [], "r2": [], "se": []}})
+        g["short"]["r1" if mate == "1" else "r2" if mate == "2" else "se"].append(f)
+    per_folder = Counter(g["folder"] for g in raw.values())
+    out, used = [], set()
+    for g in raw.values():
+        sh = g["short"]
+        if len(sh["r1"]) != len(sh["r2"]):            # unmatched mates: use every file unpaired
+            sh["se"] = sh["r1"] + sh["r2"] + sh["se"]
+            sh["r1"], sh["r2"] = [], []
+        dname = Path(g["folder"]).name if g["folder"] else ""
+        if dname and per_folder[g["folder"]] == 1 and not GENERIC_DIR_RE.match(dname):
+            name = _clean_name(dname)
+        else:
+            name = _clean_name(g["unit"])
+        if g["key"] in overrides and str(overrides[g["key"]]).strip():
+            name = _clean_name(str(overrides[g["key"]]))
+        b, i = name, 2
+        while name in used:
+            name = f"{b}_{i}"
+            i += 1
+        used.add(name)
+        g["sample"] = name
+        g["mode"] = "short"
+        out.append(g)
+    return out
+
+
+def _sr_files(sh: dict) -> list[str]:
+    return list(sh.get("r1", [])) + list(sh.get("r2", [])) + list(sh.get("se", []))
+
+
+def group_reads(files: list[str], folders: dict | None = None, overrides: dict | None = None,
+                kinds: dict | None = None) -> list[dict]:
+    """FASTQ files of any technology → samples. Long reads (ONT, PacBio) are grouped as
+    MinKNOW deliveries are; short reads by library. A long-read sample and a short-read
+    library with the same name — folder, file name, or a name typed in the UI for either
+    row — become one hybrid sample."""
+    kinds = kinds or {}
+    overrides = overrides or {}
+    short = [f for f in files if kinds.get(f) == "short"]
+    longf = [f for f in files if kinds.get(f) != "short"]
+    lg = group_fastqs(longf, folders) if longf else []
+    for g in lg:
+        c = Counter(kinds.get(f, "ont") for f in g["files"])
+        g["long_kind"] = c.most_common(1)[0][0] if c else "ont"
+        g["mode"] = "long"
+        g["keys"] = [g["key"]]
+    sg = group_short(short, folders) if short else []
+    for g in sg:
+        g["keys"] = [g["key"]]
+
+    def join(groups):
+        out, by = [], {}
+        for g in groups:
+            o = by.get(g["sample"])
+            if o is not None and ((o["mode"] == "long" and g["mode"] == "short")
+                                  or (o["mode"] == "short" and g["mode"] == "long")):
+                L, S_ = (o, g) if o["mode"] == "long" else (g, o)
+                L["short"], L["mode"] = S_["short"], "hybrid"
+                L["keys"] = L["keys"] + S_["keys"]
+                if L is not o:                       # keep the long-read group in o's place
+                    out[out.index(o)] = L
+                by[g["sample"]] = L
+                continue
+            by.setdefault(g["sample"], g)
+            out.append(g)
+        return out
+
+    groups = join(lg + sg)                         # pair by the names the files give
+    for g in groups:                               # then the names typed in the UI
+        for k in g["keys"]:
+            if k in overrides and str(overrides[k]).strip():
+                g["sample"] = _clean_name(str(overrides[k]))
+                break
+    groups = join(groups)                          # renaming two rows alike pairs them
+    used = set()
+    for g in groups:
+        b, i = g["sample"], 2
+        while g["sample"] in used:
+            g["sample"] = f"{b}_{i}"
+            i += 1
+        used.add(g["sample"])
+    return groups
+
+
+def group_summary(g: dict) -> str:
+    """'ONT', 'Illumina PE', 'ONT + Illumina PE (hybrid)', 'assembly' — for logs and the UI."""
+    if g.get("assembly"):
+        return "assembly"
+    sh = g.get("short") or {}
+    sr = ("Illumina PE" if sh.get("r1") else "Illumina SE") if sh else ""
+    lk = KIND_LABEL.get(g.get("long_kind", ""), "") if g.get("mode") != "short" else ""
+    lk = {"Oxford Nanopore": "ONT"}.get(lk, lk)
+    if lk and sr:
+        return f"{lk} + {sr} (hybrid)"
+    return lk or sr
+
+
 def load_groups(input_dir: Path, overrides: dict, input_type: str = "auto") -> list[dict]:
     allf = sorted([p.name for p in input_dir.iterdir()
                    if p.is_file() or p.is_symlink()], key=natural_key)
@@ -249,21 +429,36 @@ def load_groups(input_dir: Path, overrides: dict, input_type: str = "auto") -> l
             by: "OrderedDict[str, dict]" = OrderedDict()
             for r in rows:
                 s, f1 = str(r.get("sample", "")).strip(), str(r.get("file1", "")).strip()
+                f2 = str(r.get("file2", "") or "").strip()
                 if s and f1 and (input_dir / f1).exists():
                     is_asm = bool(FASTA_RE.search(f1))
                     if is_asm != use_asm:
                         continue
                     g = by.setdefault(s, {"key": f"manifest|{s}", "folder": "",
-                                          "barcode": "", "unit": s,
+                                          "barcode": "", "unit": s, "mode": "long",
                                           "sample": _clean_name(s), "files": []})
                     if is_asm:
                         g["assembly"] = True
                         g["files"] = [f1]           # one genome per sample
                         continue
+                    k = read_kind(input_dir / f1)
+                    if k == "short":
+                        sh = g.setdefault("short", {"r1": [], "r2": [], "se": []})
+                        if f2 and (input_dir / f2).exists():
+                            sh["r1"].append(f1)
+                            sh["r2"].append(f2)
+                        else:
+                            sh["se"].append(f1)
+                        continue
+                    g["long_kind"] = k
                     g["files"].append(f1)
                     m = BARCODE_RE.search(f1)
                     if m and not g["barcode"]:
                         g["barcode"] = m.group(1).lower()
+                for g in by.values():
+                    if not g.get("assembly"):
+                        g["mode"] = ("hybrid" if g["files"] and g.get("short") else
+                                     "short" if g.get("short") else "long")
             if by:
                 log(f"  Using sample_manifest.json ({len(by)} sample(s))")
                 return list(by.values())
@@ -279,7 +474,11 @@ def load_groups(input_dir: Path, overrides: dict, input_type: str = "auto") -> l
             folders = {}
     if use_asm:
         return group_assemblies(fastas, folders, overrides)
-    return group_fastqs(files, folders, overrides)
+    return group_reads(files, folders, overrides, sniff_kinds(input_dir, files))
+
+
+def merge_files(input_dir: Path, files: list[str], dest: Path) -> None:
+    merge_group(input_dir, {"files": files}, dest)
 
 
 def merge_group(input_dir: Path, g: dict, dest: Path) -> None:
@@ -334,6 +533,8 @@ TOOL_ENVS = {
     # core-gene tree / genome maps (setup_wgs.sh: ngamp-typing)
     **{t: ["ngamp-typing", "ngamp-phylo", "phylo"] for t in ("prodigal", "hmmsearch", "cgview",
                                                            "COGclassifier")},
+    # short reads + hybrid polishing (setup_wgs.sh: ngamp-short)
+    **{t: ["ngamp-short"] for t in ("fastp", "spades.py", "bwa", "polypolish", "pypolca")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
     "samtools": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
 }
@@ -444,7 +645,7 @@ def tool_version(name: str) -> str:
         return ""
     flags = {"medaka_consensus": None, "seqkit": ["version"], "blastn": ["-version"],
              "nucmer": ["-version"], "prodigal": ["-v"], "hmmsearch": ["-h"], "cgview": None,
-             "COGclassifier": ["-v"]}
+             "COGclassifier": ["-v"], "bwa": []}
     f = flags.get(name, ["--version"])
     if f is None:
         return _conda_version(t, name)
@@ -471,7 +672,8 @@ def tool_version(name: str) -> str:
 
 _CONDA_PKG = {"hmmsearch": "hmmer", "iqtree3": "iqtree", "iqtree2": "iqtree", "mob_recon": "mob_suite",
               "amrfinder": "ncbi-amrfinderplus", "medaka_consensus": "medaka", "blastn": "blast",
-              "nucmer": "mummer4", "makeblastdb": "blast", "COGclassifier": "cogclassifier"}
+              "nucmer": "mummer4", "makeblastdb": "blast", "COGclassifier": "cogclassifier",
+              "spades.py": "spades"}
 
 
 def _conda_version(t: "Tool", name: str) -> str:
@@ -842,6 +1044,179 @@ def run_medaka(reads: Path, draft: Path, outdir: Path, threads: int, model: str,
         log(f"    medaka ({label}) did not finish — trying next option")
     warn("medaka failed with every model — assembly NOT polished (Flye consensus only)")
     return None, "failed"
+
+
+# ── short reads: fastp, SPAdes, Polypolish + Pypolca ─────────────────────────
+def _mem_gb() -> int:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return max(4, int(int(line.split()[1]) / 1048576 * 0.85))
+    except OSError:
+        pass
+    return 16
+
+
+def parse_fastp(js: Path) -> dict:
+    try:
+        d = json.loads(js.read_text())
+    except (OSError, ValueError):
+        return {}
+    s = d.get("summary", {})
+    b, a = s.get("before_filtering", {}), s.get("after_filtering", {})
+
+    def side(x):
+        n = x.get("total_reads") or 0
+        return {"reads": n, "bases": x.get("total_bases") or 0,
+                "mean_len": round(((x.get("read1_mean_length") or 0) + (x.get("read2_mean_length")
+                                    or x.get("read1_mean_length") or 0)) / 2, 1),
+                "q30": round(100 * (x.get("q30_rate") or 0), 2),
+                "q20": round(100 * (x.get("q20_rate") or 0), 2),
+                "gc": round(100 * (x.get("gc_content") or 0), 2)}
+    fr = d.get("filtering_result", {})
+    return {"before": side(b), "after": side(a),
+            "duplication": round(100 * (d.get("duplication", {}).get("rate") or 0), 2),
+            "insert_peak": (d.get("insert_size") or {}).get("peak"),
+            "adapter_trimmed_reads": (d.get("adapter_cutting") or {}).get("adapter_trimmed_reads"),
+            "low_quality_reads": fr.get("low_quality_reads"), "too_short_reads": fr.get("too_short_reads"),
+            "too_many_N_reads": fr.get("too_many_N_reads")}
+
+
+def prepare_short(g: dict, input_dir: Path, wdir: Path, sdir: Path, args, logs: Path, P) -> dict:
+    """Merge the library's files per mate (lanes), trim / filter with fastp.
+    Returns {"r1", "r2" (None when unpaired), "qc": fastp summary, "sig"}."""
+    sh = g["short"]
+    fastp = find_tool("fastp")
+    if not fastp:
+        raise StepFailed("fastp is required for short reads — run setup_wgs.sh (ngamp-short)")
+    paired = bool(sh.get("r1"))
+    d = wdir / "short"
+    d.mkdir(parents=True, exist_ok=True)
+    msig = _sig([sorted(sh.get("r1", [])), sorted(sh.get("r2", [])), sorted(sh.get("se", []))])
+    r1, r2 = d / "R1.fastq.gz", d / "R2.fastq.gz"
+    if not is_done(wdir, "sr_merge", msig) or not (r1.exists() or r1.is_symlink()):
+        clear_done(wdir, "fastp")
+        P(0.01, "Merging short-read files")
+        if paired:
+            merge_files(input_dir, sorted(sh["r1"], key=natural_key), r1)
+            merge_files(input_dir, sorted(sh["r2"], key=natural_key), r2)
+        else:
+            merge_files(input_dir, sorted(sh["se"], key=natural_key), r1)
+        mark_done(wdir, "sr_merge", msig)
+    t1, t2 = d / "R1.trim.fastq.gz", d / "R2.trim.fastq.gz"
+    js, ht = d / "fastp.json", d / "fastp.html"
+    fsig = _sig([msig, args.short_min_len, args.short_min_q])
+    if not is_done(wdir, "fastp", fsig) or not t1.exists():
+        clear_done(wdir, "spades", "srpolish", "post")
+        P(0.03, "Short-read QC and trimming (fastp)")
+        a = ["-i", r1, "-o", t1, "-w", min(16, max(1, int(args.threads))), "-j", js, "-h", ht,
+             "-l", args.short_min_len, "-q", 15, "--cut_right",
+             "--cut_right_mean_quality", args.short_min_q]
+        if paired:
+            a += ["-I", r2, "-O", t2, "--detect_adapter_for_pe"]
+        if run(fastp, a, logs / "fastp.log", timeout=6 * 3600) != 0 or not t1.exists():
+            raise StepFailed("fastp failed — see logs/fastp.log")
+        mark_done(wdir, "fastp", fsig)
+    qcd = sdir / "short_read_qc"
+    qcd.mkdir(parents=True, exist_ok=True)
+    for f in (js, ht):
+        if f.exists():
+            shutil.copy(f, qcd / f.name)
+    return {"r1": t1, "r2": t2 if paired else None, "qc": parse_fastp(js), "sig": fsig,
+            "paired": paired}
+
+
+def run_spades(sr: dict, wdir: Path, args, logs: Path, P) -> tuple[Path, dict, str]:
+    """SPAdes --isolate on the trimmed short reads. Contigs < min_contig bp or with
+    k-mer coverage < 2 are dropped (as Shovill does); the k-mer coverage in the names is
+    turned into read depth (kcov · L / (L − k + 1))."""
+    sp = find_tool("spades.py")
+    if not sp:
+        raise StepFailed("SPAdes is required for short-read assembly — run setup_wgs.sh (ngamp-short)")
+    od = wdir / "spades"
+    sig = _sig([sr["sig"], args.min_contig, "isolate"])
+    if not is_done(wdir, "spades", sig) or not (od / "contigs.fasta").exists():
+        clear_done(wdir, "post")
+        P(0.10, "Assembling with SPAdes (--isolate)")
+        if od.exists():
+            shutil.rmtree(od, ignore_errors=True)
+        a = ["--isolate", "-o", od, "-t", args.threads, "-m", _mem_gb()]
+        a += (["-1", sr["r1"], "-2", sr["r2"]] if sr["paired"] else ["-s", sr["r1"]])
+        if run(sp, a, logs / "spades.log", timeout=24 * 3600) != 0 or not (od / "contigs.fasta").exists():
+            raise StepFailed("SPAdes assembly failed — see logs/spades.log in the work folder")
+        mark_done(wdir, "spades", sig)
+    ks = sorted(int(m.group(1)) for x in od.glob("K*") if (m := re.match(r"K(\d+)$", x.name)))
+    k = ks[-1] if ks else 77
+    L = (sr["qc"].get("after") or {}).get("mean_len") or 150
+    fac = L / max(1.0, L - k + 1)
+    keep, info = [], {}
+    for name, seq in read_fasta(od / "contigs.fasta"):
+        m = re.search(r"_cov_([\d.]+)", name)
+        kc = float(m.group(1)) if m else 0.0
+        if len(seq) < args.min_contig or (m and kc < 2):
+            continue
+        nm = name.split()[0]
+        keep.append((nm, seq))
+        info[nm] = {"cov": round(kc * fac, 1), "circular": False, "repeat": False}
+    if not keep:
+        raise StepFailed(f"SPAdes made no contig ≥ {args.min_contig} bp")
+    draft = od / "contigs.filtered.fasta"
+    write_fasta(draft, keep)
+    return draft, info, sig
+
+
+def short_polish(draft: Path, sr: dict, wdir: Path, args, logs: Path, P) -> tuple[Path | None, str]:
+    """Hybrid polishing after Wick et al. 2024: Polypolish (every short-read alignment of
+    each mate, repeat-aware) then Pypolca --careful. Returns (polished, label)."""
+    bwa, pp = find_tool("bwa"), find_tool("polypolish")
+    if not bwa or not pp:
+        warn("bwa / Polypolish not installed (setup_wgs.sh: ngamp-short) — short-read polishing skipped")
+        return None, ""
+    d = wdir / "srpolish"
+    if d.exists():
+        shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    ref = d / "draft.fasta"
+    shutil.copy(draft, ref)
+    t = max(1, int(args.threads))
+    P(0.60, "Polishing with short reads (Polypolish)")
+    if run(bwa, ["index", ref], logs / "polypolish.log") != 0:
+        return None, ""
+    sams = []
+    for i, rd in enumerate([sr["r1"]] + ([sr["r2"]] if sr["r2"] else []), 1):
+        sam = d / f"aln_{i}.sam"
+        if run(bwa, ["mem", "-t", t, "-a", ref, rd], logs / "polypolish.log", stdout_to=sam) != 0:
+            return None, ""
+        sams.append(sam)
+    if len(sams) == 2:
+        f1, f2 = d / "filt_1.sam", d / "filt_2.sam"
+        if run(pp, ["filter", "--in1", sams[0], "--in2", sams[1], "--out1", f1, "--out2", f2],
+               logs / "polypolish.log") == 0:
+            sams = [f1, f2]
+    out1 = d / "polypolish.fasta"
+    if run(pp, ["polish", ref] + sams, logs / "polypolish.log", stdout_to=out1) != 0 \
+            or not out1.exists() or out1.stat().st_size == 0:
+        warn("Polypolish failed — see logs/polypolish.log; the long-read assembly is kept")
+        return None, ""
+    for f in d.glob("*.sam"):
+        f.unlink()
+    label, final = "Polypolish", out1
+    pc = find_tool("pypolca")
+    if pc:
+        P(0.65, "Polishing with short reads (Pypolca)")
+        po = d / "pypolca"
+        a = ["run", "-a", out1, "-1", sr["r1"], "-t", t, "-o", po, "--careful", "-f"]
+        if sr["r2"]:
+            a += ["-2", sr["r2"]]
+        if run(pc, a, logs / "pypolca.log", timeout=6 * 3600) == 0:
+            cand = next(iter(sorted(po.glob("*corrected.fasta"))), None)
+            if cand and cand.stat().st_size > 0:
+                final, label = cand, "Polypolish + Pypolca"
+        if final == out1:
+            warn("Pypolca failed — see logs/pypolca.log; Polypolish result kept")
+    else:
+        warn("Pypolca not installed (setup_wgs.sh: ngamp-short) — Polypolish only")
+    return final, label
 
 
 def classify_contigs(contigs: list[dict]) -> None:
@@ -1461,15 +1836,34 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     logs = wdir / "logs"
     logs.mkdir(exist_ok=True)
     res: dict = {"sample": S, "barcode": g.get("barcode", ""), "folder": g.get("folder", ""),
-                 "n_files": len(g["files"]), "status": "ok", "warnings": []}
+                 "n_files": len(g["files"]) + len(_sr_files(g.get("short") or {})),
+                 "status": "ok", "warnings": []}
     w0 = len(WARNINGS)
 
     asm_input = bool(g.get("assembly"))
+    mode = "assembly" if asm_input else (g.get("mode") or "long")
+    long_kind = g.get("long_kind") or "ont"
+    res["seq_mode"] = mode
+    if mode in ("long", "hybrid"):
+        res["long_kind"] = long_kind
+    res["seq_label"] = group_summary(g)
+    sr = None
+    filt = None
+    if mode in ("short", "hybrid"):
+        sr = prepare_short(g, input_dir, wdir, sdir, args, logs, P)
+        res["short_qc"] = sr["qc"]
+        res["short_paired"] = sr["paired"]
+        res["short_files"] = _sr_files(g["short"])
     if asm_input:
         draft_final, flye_info, sig = supplied_assembly(g, input_dir, wdir, res, P)
         qsig = msig = sig
-        filt = None
         flye_dir, med_dir = wdir / "flye", wdir / "medaka"
+    elif mode == "short":
+        draft_final, flye_info, sig = run_spades(sr, wdir, args, logs, P)
+        qsig = msig = sig
+        flye_dir, med_dir = wdir / "spades", wdir / "medaka"
+        res["assembler"] = "SPAdes"
+        res["polish"] = "none (SPAdes consensus of the short reads)"
     else:
         seqkit = find_tool("seqkit")
         flye = find_tool("flye")
@@ -1493,11 +1887,14 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                                 logs / "seqkit.log")
         res["reads_raw"] = raw_prof
         filt = wdir / "reads.filtered.fastq.gz"
-        qsig = _sig([sig, args.min_read_len, args.min_read_q])
+        min_q = args.min_read_q if raw_prof["mean_q"] >= 3 else 0   # PacBio CLR: Q all '!'
+        if min_q != args.min_read_q:
+            log(f"  [{S}] reads carry no base qualities — length filter only")
+        qsig = _sig([sig, args.min_read_len, min_q])
         if not is_done(wdir, "qc", qsig) or not filt.exists():
             clear_done(wdir, "flye", "medaka", "post")
-            P(0.05, f"Filtering reads (≥{args.min_read_len} bp, ≥Q{args.min_read_q})")
-            rc = run(seqkit, ["seq", "-m", args.min_read_len, "-Q", args.min_read_q,
+            P(0.05, f"Filtering reads (≥{args.min_read_len} bp, ≥Q{min_q})")
+            rc = run(seqkit, ["seq", "-m", args.min_read_len, "-Q", min_q,
                               "-j", args.threads, reads, "-o", filt], logs / "seqkit.log")
             if rc != 0:
                 raise StepFailed("read filtering failed")
@@ -1520,11 +1917,17 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         gsize_txt = args.genome_size if args.genome_size != "auto" else "5m"
         gsize = parse_size(gsize_txt) or 5_000_000
         cov_est = filt_prof["bases"] / gsize
-        if cov_est < 20:
+        if cov_est < (10 if long_kind == "pacbio-hifi" else 20):
             warn(f"[{S}] only ~{cov_est:.0f}x coverage of a {human_bp(gsize)} genome after "
                  "filtering — expect a fragmented assembly")
         ri = res["run_info"]
         read_type = args.read_type
+        if long_kind.startswith("pacbio"):
+            want = "pacbio-hifi" if long_kind == "pacbio-hifi" else "pacbio-raw"
+            if not read_type.startswith("pacbio"):
+                read_type = want
+        elif read_type.startswith("pacbio"):
+            read_type = "auto"                      # a PacBio setting does not fit ONT reads
         if read_type == "auto":
             hq = ri.get("chemistry", "").startswith("R10") or ri.get("accuracy") == "sup" \
                 or raw_prof["mean_q"] >= 15
@@ -1553,7 +1956,13 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         msig = _sig([fsig, args.medaka_model, args.medaka_bacteria, args.skip_medaka,
                      args.medaka_max_cov])
         polished = med_dir / "consensus.fasta"
-        if args.skip_medaka:
+        if long_kind != "ont":
+            res["polish"] = ("none — Flye consensus (HiFi reads are accurate enough)"
+                             if long_kind == "pacbio-hifi" else
+                             "none — Flye consensus (no polisher for PacBio CLR here; add Illumina "
+                             "reads for hybrid polishing)")
+            draft_final = flye_dir / "assembly.fasta"
+        elif args.skip_medaka:
             res["polish"] = "skipped (by setting)"
             draft_final = flye_dir / "assembly.fasta"
         elif is_done(wdir, "medaka", msig) and polished.exists():
@@ -1594,6 +2003,29 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                 res["polish"] = f"none — medaka {label}"
                 draft_final = flye_dir / "assembly.fasta"
 
+        # ── 4b. hybrid: short-read polishing (Polypolish + Pypolca) ─────────
+        if mode == "hybrid" and not args.skip_short_polish:
+            hsig = _sig([msig, sr["sig"], "polypolish+pypolca"])
+            hp = wdir / "srpolish" / "final.fasta"
+            if is_done(wdir, "srpolish", hsig) and hp.exists():
+                lab = (wdir / ".srpolish_label").read_text() if (wdir / ".srpolish_label").exists() else ""
+                draft_final = hp
+            else:
+                clear_done(wdir, "post")
+                pol, lab = short_polish(draft_final, sr, wdir, args, logs, P)
+                if pol:
+                    shutil.copy(pol, hp)
+                    draft_final = hp
+                    (wdir / ".srpolish_label").write_text(lab)
+                    mark_done(wdir, "srpolish", hsig)
+            if lab:
+                old = res.get("polish", "")
+                res["polish"] = (f"{lab} (short reads)" + (f"; long-read polishing: {old}" if old else "")
+                                 if not old or old.startswith(("none", "skipped")) else
+                                 f"{old} + {lab} (short reads)")
+                res["short_polish"] = lab
+            msig = _sig([msig, hsig, bool(lab)])
+
     # ── 5. final assembly + contig table ─────────────────────────────────────
     P(0.70, "Assembly QC")
     contigs = []
@@ -1616,6 +2048,8 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         shutil.copy(flye_dir / "assembly_info.txt", sdir / "flye_assembly_info.txt")
     if (flye_dir / "assembly_graph.gfa").exists() and not asm_input:
         shutil.copy(flye_dir / "assembly_graph.gfa", sdir / f"{S}_assembly_graph.gfa")
+    if mode == "short" and (flye_dir / "assembly_graph_with_scaffolds.gfa").exists():
+        shutil.copy(flye_dir / "assembly_graph_with_scaffolds.gfa", sdir / f"{S}_assembly_graph.gfa")
     lens = [c["length"] for c in contigs]
     chrom = next((c for c in contigs if c["type"] == "chromosome"), None)
     tot = sum(lens) or 1
@@ -1826,13 +2260,18 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     # ── 7c. mapping to the closest reference genome ──────────────────────────
     if asm_input and not args.skip_mapping:
         log(f"  [{S}] assembly supplied without reads — read mapping skipped")
+    if mode == "short":                       # hybrid: the long reads span repeats better
+        map_reads, map_reads2, preset = (sr["r1"], sr["r2"], "sr")
+    else:
+        map_reads, map_reads2 = filt, None
+        preset = {"pacbio-hifi": "map-hifi", "pacbio-clr": "map-pb"}.get(long_kind, "map-ont")
     if not args.skip_mapping and not asm_input:
         if not map_ref and gtdb_ref:
             map_ref = {"accession": ident.get("accession", ""), "organism":
                        ident.get("gtdb_species") or ident.get("reference", ""),
                        "path": str(gtdb_ref), "type_strain": False}
         if map_ref and map_ref.get("path"):
-            msig2 = _sig([qsig, msig, map_ref["accession"], args.keep_bam, WT.MAP_VERSION])
+            msig2 = _sig([qsig, msig, map_ref["accession"], args.keep_bam, WT.MAP_VERSION, preset])
             msig2 = _sig([msig2, file_md5(asm)])
             cached = wdir / "mapping_result.json"
             mres = None
@@ -1844,9 +2283,10 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                     mres = None
             if mres is None:
                 P(0.795, f"Mapping reads to {map_ref['accession']} ({map_ref.get('organism', '')})")
-                mres = WT.reference_mapping(filt, asm, map_ref, sdir / "mapping",
+                mres = WT.reference_mapping(map_reads, asm, map_ref, sdir / "mapping",
                                             wdir / "mapping_tmp", args.threads,
-                                            logs / "mapping.log", args.keep_bam)
+                                            logs / "mapping.log", args.keep_bam,
+                                            preset=preset, reads2=map_reads2)
                 if mres:
                     cached.write_text(json.dumps(mres, default=str))
                     cache_store(wdir / ".cache", "mapping", msig2, [sdir / "mapping"])
@@ -1940,8 +2380,13 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         P(0.95, "Read-based taxonomy")
         try:
             import readtax
-            readtax.run_sample(filt, sdir / "readtax", dbp, args.threads,
-                               float(res["reads_filtered"].get("mean_len") or 5000), log=log)
+            if mode == "short":
+                readtax.run_sample(sr["r1"], sdir / "readtax", dbp, args.threads,
+                                   float((sr["qc"].get("after") or {}).get("mean_len") or 150),
+                                   log=log, short=True)
+            else:
+                readtax.run_sample(filt, sdir / "readtax", dbp, args.threads,
+                                   float(res["reads_filtered"].get("mean_len") or 5000), log=log)
         except Exception as e:                      # never lose the assembly over this step
             warn(f"[{S}] read-based taxonomy failed: {e}")
 
@@ -1955,6 +2400,14 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
             p.unlink()
         for p in med_dir.glob("*.hdf") if med_dir.exists() else []:
             p.unlink()
+        if mode == "short":                       # SPAdes: keep contigs, scaffolds, graph, log
+            for p in list(flye_dir.glob("K*")) + [flye_dir / x for x in (
+                    "corrected", "misc", "tmp", "pipeline_state", "split_input")]:
+                shutil.rmtree(p, ignore_errors=True)
+        if (wdir / "srpolish").is_dir():
+            for p in (wdir / "srpolish").glob("draft.fasta*"):
+                p.unlink()
+            shutil.rmtree(wdir / "srpolish" / "pypolca" / "logs", ignore_errors=True)
     for f in logs.glob("*.log"):
         shutil.copy(f, sdir / f"log_{f.name}")
     mark_done(wdir, "post", post_sig)
@@ -2079,7 +2532,15 @@ def parse_args(argv=None):
     p.add_argument("--genome_size", default="auto")
     p.add_argument("--asm_coverage", type=int, default=100)
     p.add_argument("--read_type", default="auto",
-                   choices=["auto", "nano-hq", "nano-raw", "nano-corr"])
+                   choices=["auto", "nano-hq", "nano-raw", "nano-corr", "pacbio-hifi", "pacbio-raw"],
+                   help="Flye read mode; auto = from the reads (ONT chemistry / PacBio read names)")
+    # short reads (Illumina): alone (SPAdes) or with long reads (hybrid polishing)
+    p.add_argument("--short_min_len", type=int, default=50, help="fastp: shortest read kept")
+    p.add_argument("--short_min_q", type=int, default=20,
+                   help="fastp: sliding-window (--cut_right) mean quality; bases < Q15 count as low")
+    p.add_argument("--min_contig", type=int, default=500, help="SPAdes: shortest contig kept")
+    p.add_argument("--skip_short_polish", action="store_true",
+                   help="hybrid samples: no Polypolish / Pypolca on the long-read assembly")
     p.add_argument("--flye_meta", action="store_true")
     p.add_argument("--medaka_model", default="auto")
     p.add_argument("--medaka_bacteria", type=lambda s: str(s).lower() in
@@ -2203,27 +2664,45 @@ def main(argv=None) -> int:
              "out (below the run's quality threshold)")
     map_rows = []
     for g in groups:
-        log(f"  {g['sample']:<24} {g.get('barcode') or '-':<14} {len(g['files']):>4} file(s)"
-            f"{'   from ' + g['folder'] if g.get('folder') else ''}")
+        sf = _sr_files(g.get("short") or {})
+        log(f"  {g['sample']:<24} {g.get('barcode') or '-':<14} {len(g['files']) + len(sf):>4} file(s)"
+            f"  {group_summary(g)}{'   from ' + g['folder'] if g.get('folder') else ''}")
         for f in g["files"]:
             map_rows.append({"sample": g["sample"], "barcode": g.get("barcode", ""),
-                             "source_folder": g.get("folder", ""), "file": f})
+                             "source_folder": g.get("folder", ""), "file": f,
+                             "reads": "assembly" if g.get("assembly") else
+                             KIND_LABEL.get(g.get("long_kind", "ont"), "")})
+        sh = g.get("short") or {}
+        for k, lab in (("r1", "Illumina R1"), ("r2", "Illumina R2"), ("se", "Illumina (unpaired)")):
+            for f in sh.get(k, []):
+                map_rows.append({"sample": g["sample"], "barcode": "", "source_folder": g.get("folder", ""),
+                                 "file": f, "reads": lab})
     write_csv(out / "sample_map.csv", map_rows)
     (out / "sample_groups.json").write_text(json.dumps(
-        [{k: g[k] for k in ("key", "sample", "barcode", "folder")} | {"n_files": len(g["files"])}
+        [{k: g[k] for k in ("key", "sample", "barcode", "folder")}
+         | {"n_files": len(g["files"]) + len(_sr_files(g.get("short") or {})),
+            "mode": g.get("mode", "assembly" if g.get("assembly") else "long"),
+            "reads": group_summary(g), "keys": g.get("keys", [g["key"]])}
          for g in groups], indent=1))
 
     versions = {}
     for t in ("seqkit", "flye", "medaka", "sourmash", "skani", "barrnap", "vsearch", "mlst",
               "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "filtlong",
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
-              "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier"):
+              "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier",
+              "fastp", "spades.py", "bwa", "polypolish", "pypolca"):
         v = tool_version(t)
         if v:
             versions[t] = v
     log("  tools: " + ", ".join(f"{k} {v}" for k, v in versions.items()))
-    if "flye" not in versions and not asm_mode:
+    if "flye" not in versions and any(g.get("mode") in ("long", "hybrid") for g in groups):
         log("ERROR: Flye not found — run setup_wgs.sh to install the WGS tools")
+        return 3
+    if any(g.get("mode") in ("short", "hybrid") for g in groups) and "fastp" not in versions:
+        log("ERROR: fastp not found — run setup_wgs.sh to add the short-read tools (ngamp-short)")
+        return 3
+    if any(g.get("mode") == "short" for g in groups) and "spades.py" not in versions:
+        log("ERROR: SPAdes not found — run setup_wgs.sh to add the short-read tools (ngamp-short)")
         return 3
 
     results = []
@@ -2282,8 +2761,10 @@ def main(argv=None) -> int:
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
             "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
             "ts_max", "ts_download_max", "keep_bam", "input_type", "skip_card",
-            "skip_mlst_tree", "skip_core_tree", "skip_cog", "skip_cgview")},
+            "skip_mlst_tree", "skip_core_tree", "skip_cog", "skip_cgview",
+            "short_min_len", "short_min_q", "min_contig", "skip_short_polish")},
         "input": "assembly" if asm_mode else "reads",
+        "seq_modes": dict(Counter(r.get("seq_mode", "") for r in results if r.get("seq_mode"))),
         "extras": extras,
         "databases": {k: dbp.get(k, "") for k in ("gtdb_sourmash", "gtdb_lineages",
                                                   "ncbi_16s_type", "bakta_db", "checkm2_db",

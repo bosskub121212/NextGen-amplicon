@@ -634,7 +634,7 @@ def section_cog(r: dict) -> str:
                f"background:{esc(col)};border-radius:2px'></span>")
         rows.append([esc(g) if g != last else "", f"<b>{esc(x.get('letter', ''))}</b>",
                      esc(x.get("description", "")), fmt(x["count"]),
-                     pct(100 * x["count"] / tot, 1), bar])
+                     "&lt; 0.1%" if 100 * x["count"] / tot < 0.05 else pct(100 * x["count"] / tot, 1), bar])
         last = g
     src = "Bakta proteins" if c.get("source") == "Bakta proteins" else "proteins predicted with prodigal"
     return ("<h3>Functional categories (COG)</h3>"
@@ -726,7 +726,7 @@ def section_mapping(r: dict) -> str:
     cv = svg_coverage(m)
     if cv:
         out.append(f"<figure>{cv}<figcaption>Read depth along the reference "
-                   f"(minimap2 map-ont, {fmt(m.get('bin_size'))}-bp windows). Gaps mark "
+                   f"(minimap2 {esc(m.get('preset') or 'map-ont')}, {fmt(m.get('bin_size'))}-bp windows). Gaps mark "
                    f"reference genes the isolate lacks; peaks mark repeats or plasmid "
                    f"copy number.</figcaption></figure>")
     dp = svg_dotplot(m)
@@ -757,18 +757,48 @@ def kpis(items) -> str:
         for v, l in items) + "</div>"
 
 
+def _short_qc(r) -> str:
+    q = r.get("short_qc") or {}
+    if not q:
+        return ""
+    b, a = q.get("before") or {}, q.get("after") or {}
+    rows = [[lab, fmt(d.get("reads")), bp(d.get("bases")), fmt(d.get("mean_len")), pct(d.get("q20")),
+             pct(d.get("q30")), pct(d.get("gc"))] for lab, d in (("raw", b), ("after fastp", a))]
+    extra = []
+    if q.get("insert_peak"):
+        extra.append(f"insert size peak {fmt(q['insert_peak'])} bp")
+    if q.get("duplication") is not None:
+        extra.append(f"duplication {pct(q['duplication'])}")
+    if q.get("adapter_trimmed_reads"):
+        extra.append(f"{fmt(q['adapter_trimmed_reads'])} reads adapter-trimmed")
+    alen = (r.get("assembly") or {}).get("total_length") or 0
+    cov = f"; ≈ {a.get('bases', 0) / alen:.0f}x of the assembly" if alen and a.get("bases") else ""
+    return ("<p><b>Illumina reads</b> (" + ("paired-end" if r.get("short_paired") else "single-end")
+            + f", {len(r.get('short_files') or [])} file(s){cov})</p>"
+            + _tbl(["Reads", "Count", "Bases", "Mean len", "≥Q20", "≥Q30", "GC"], rows,
+                   "fastp: adapters removed, 3′ ends trimmed at a sliding-window mean quality, short reads "
+                   "dropped (see Methods)" + (" — " + ", ".join(extra) if extra else "") + ". Full fastp "
+                   f"report: samples/{esc(r['sample'])}/short_read_qc/fastp.html."))
+
+
 def _seq_data(r, rq, fq, ri, a) -> str:
     out = []
     rows = []
+    lk = r.get("long_kind") or "ont"
+    if r.get("seq_mode") == "hybrid":
+        out.append("<p><b>" + esc({"ont": "Oxford Nanopore", "pacbio-hifi": "PacBio HiFi",
+                                    "pacbio-clr": "PacBio CLR"}.get(lk, "Long")) + " reads</b></p>")
     for lab, d in (("raw (merged)", rq), ("after filtering", fq)):
         rows.append([lab, fmt(d.get("reads")), bp(d.get("bases")), fmt(d.get("mean_len")),
                      fmt(d.get("n50")), num(d.get("mean_q")), pct(d.get("pct_q20")),
                      pct(d.get("gc"))])
     out.append(_tbl(["Reads", "Count", "Bases", "Mean len", "N50", "Mean Q", "≥Q20",
                      "GC"], rows,
-                    f"Basecall model {esc(ri.get('basecall_model') or 'not recorded')}; "
-                    f"flow cell {esc(ri.get('flow_cell_id') or '—')}. Filter: reads "
-                    f"≥ min length and ≥ min mean Q (see Methods)."))
+                    ((f"Basecall model {esc(ri.get('basecall_model') or 'not recorded')}; "
+                      f"flow cell {esc(ri.get('flow_cell_id') or '—')}. ") if lk == "ont" else
+                     ("PacBio HiFi (CCS) reads. " if lk == "pacbio-hifi" else
+                      "PacBio CLR subreads (no base qualities: length filter only). "))
+                    + "Filter: reads ≥ min length and ≥ min mean Q (see Methods)."))
     peaks = rq.get("gc_peaks", [])
     out.append('<figure><div style="display:flex;gap:6mm;align-items:flex-end">'
                f'{svg_length_hist(rq)}{svg_gc_hist(rq, a.get("gc"))}</div>'
@@ -785,9 +815,21 @@ def _asm_text(r, a, asm_in) -> str:
     out = []
     # assembly
     out.append("<h3>Assembly</h3>")
-    out.append((f"<p>Supplied assembly, analysed as given. " if asm_in else
-                f"<p>Flye (<span class='mono'>--{esc(r.get('flye_mode', ''))}</span>) "
-                f"followed by {esc(a.get('polish', ''))}. ") + f"N50 {bp(a.get('n50'))}, "
+    if asm_in:
+        how = "<p>Supplied assembly, analysed as given. "
+    elif r.get("seq_mode") == "short":
+        how = ("<p>SPAdes (<span class='mono'>--isolate</span>) from the trimmed Illumina reads; contigs "
+               "shorter than the minimum length or with k-mer coverage below 2 were removed, and the "
+               "depth column is read depth estimated from SPAdes' k-mer coverage. A short-read assembly "
+               "breaks at every repeat longer than the reads (rRNA operons, IS elements), so many "
+               "contigs are expected. ")
+    else:
+        how = (f"<p>Flye (<span class='mono'>--{esc(r.get('flye_mode', ''))}</span>) "
+               f"followed by {esc(a.get('polish', ''))}. ")
+        if r.get("seq_mode") == "hybrid" and r.get("short_polish"):
+            how += ("The long reads give the structure (repeats spanned, replicons closed); the short "
+                    "reads correct the remaining small errors (Polypolish, then Pypolca). ")
+    out.append(how + f"N50 {bp(a.get('n50'))}, "
                f"GC {pct(a.get('gc'), 2)}. "
                + ("The chromosome closed into a single circular contig." if
                   a.get("chromosome_closed") else
@@ -817,6 +859,17 @@ def _n_content(fa: Path):
     return round(100 * seq.count("N") / len(seq), 2), len(re.findall(r"N{10,}", seq))
 
 
+def _tech_line(ok, ri) -> str:
+    """'Oxford Nanopore R10.4.1 SUP · flow cell …' for an ONT-only run, else the read
+    technologies of the samples: '2 × ONT + Illumina PE (hybrid) · 1 × Illumina PE'."""
+    from collections import Counter
+    labs = Counter(r.get("seq_label") or "Oxford Nanopore" for r in ok)
+    if not labs or set(labs) <= {"ONT", "Oxford Nanopore"}:
+        return (f'Oxford Nanopore {esc(ri.get("chemistry", ""))} {esc(ri.get("accuracy", "").upper())} · '
+                f'flow cell {esc(ri.get("flow_cell_id") or "—")}')
+    return " · ".join(f"{n} × {esc(l)}" for l, n in labs.most_common())
+
+
 def section_sample(r: dict, out_dir=None) -> str:
     S = r["sample"]
     if r.get("status") != "ok":
@@ -838,7 +891,8 @@ def section_sample(r: dict, out_dir=None) -> str:
         if npct is not None:
             a = dict(a, n_pct=npct, n_gaps=ngaps)
     src.append(f"assembly supplied: <span class='mono'>{esc(r.get('input_file', ''))}</span>"
-               if asm_in else f"{r.get('n_files', 0)} FASTQ file(s) merged")
+               if asm_in else f"{esc(r.get('seq_label') or 'Oxford Nanopore')} · "
+               f"{r.get('n_files', 0)} FASTQ file(s) merged")
     out.append(f'<p class="sub">{" · ".join(src)}</p>')
     ani = idn.get("ani")
     out.append(kpis([
@@ -864,7 +918,9 @@ def section_sample(r: dict, out_dir=None) -> str:
                    "were left out; depth and circularity are taken from the FASTA headers where "
                    "the assembler wrote them (Flye, Unicycler, SPAdes, NCBI 'complete genome').</p>")
     else:
-        out.append(_seq_data(r, rq, fq, ri, a))
+        if rq:
+            out.append(_seq_data(r, rq, fq, ri, a))
+        out.append(_short_qc(r))
     out.append(_asm_text(r, a, asm_in))
     crow = []
     for c in r.get("contigs", [])[:40]:
@@ -1127,9 +1183,7 @@ def build_html(out_dir, title: str | None = None, company: str = "",
             f'{esc(summ.get("timestamp", "")[:10])}</div>', f"<h1>{esc(title)}</h1>",
             f'<p class="sub">{esc(subtitle) if subtitle else ""}'
             f'{len(results)} sample(s) · ' + ('genome assemblies supplied (FASTA)' if summ.get("input") == "assembly" else
-            f'Oxford Nanopore '
-            f'{esc(ri.get("chemistry", ""))} {esc(ri.get("accuracy", "").upper())} · '
-            f'flow cell {esc(ri.get("flow_cell_id") or "—")}') + '</p>']
+            _tech_line(ok, ri)) + '</p>']
     closed = sum(1 for r in ok if r["assembly"].get("chromosome_closed"))
     sp_ok = sum(1 for r in ok if str(r["identification"].get("call", "")).startswith("species"))
     body.append(kpis([(f"{len(ok)}/{len(results)}", "samples analysed" if summ.get("input") == "assembly"
@@ -1192,6 +1246,38 @@ def build_html(out_dir, title: str | None = None, company: str = "",
            f"disjointigs" if st.get("asm_coverage") else "")
         + f", and polished with Medaka{tv('medaka')} "
         "(bacterial methylation-aware model where compatible with the basecaller). ")
+    modes = {r.get("seq_mode") or "long" for r in ok}
+    kinds = {r.get("long_kind") or "ont" for r in ok if (r.get("seq_mode") or "long") in ("long", "hybrid")}
+    if modes - {"long"} or kinds - {"ont"}:
+        parts = []
+        if modes & {"long", "hybrid"}:
+            parts.append(
+                "Long reads were merged per sample (file list in <span class='mono'>sample_map.csv</span>), "
+                f"profiled and filtered with seqkit{tv('seqkit')} (length ≥ {esc(st.get('min_read_len'))} bp, "
+                f"mean Q ≥ {esc(st.get('min_read_q'))}; PacBio CLR subreads, which carry no qualities, by "
+                f"length only) and assembled de novo with Flye{tv('flye')} in the mode of the read type "
+                "(--nano-hq / --nano-raw for Oxford Nanopore, --pacbio-hifi, --pacbio-raw)"
+                + (f", using the longest {esc(st.get('asm_coverage'))}x of reads for the initial "
+                   "disjointigs" if st.get("asm_coverage") else "") + ". "
+                + (f"Nanopore assemblies were polished with Medaka{tv('medaka')} (bacterial methylation-"
+                   "aware model where compatible with the basecaller); PacBio assemblies keep Flye's "
+                   "consensus. " if "ont" in kinds else "PacBio assemblies keep Flye's consensus. "))
+        if modes & {"short", "hybrid"}:
+            parts.append(
+                "Illumina reads were merged per mate (lanes), and adapters, low-quality 3′ ends "
+                f"(sliding-window mean Q &lt; {esc(st.get('short_min_q', 20))}) and reads shorter than "
+                f"{esc(st.get('short_min_len', 50))} bp removed with fastp{tv('fastp')}. ")
+        if "short" in modes:
+            parts.append(
+                f"Samples with short reads only were assembled with SPAdes{tv('spades.py')} (--isolate); "
+                f"contigs &lt; {esc(st.get('min_contig', 500))} bp or with k-mer coverage &lt; 2 were removed. ")
+        if "hybrid" in modes:
+            parts.append(
+                "Hybrid samples (long + short reads of the same isolate) were assembled from the long "
+                "reads as above and then polished with the short reads, following Bouras et al. (2024): "
+                f"Polypolish{tv('polypolish')} on all-alignment BWA-MEM{tv('bwa')} mappings of each mate "
+                f"(pairs filtered by insert size), then Pypolca{tv('pypolca')} --careful. ")
+        reads_part = "<p>" + "".join(parts)
     if asm_run:
         reads_part = ("<p>Genome assemblies were supplied (one FASTA per sample) and analysed as "
                       "given: contigs shorter than 200 bp were left out; no reads were analysed, so "
@@ -1231,7 +1317,8 @@ def build_html(out_dir, title: str | None = None, company: str = "",
     if any(r.get("mapping") for r in ok):
         body.append(
             f"<p><b>Reference mapping</b>: filtered reads were mapped with minimap2"
-            f"{tv('minimap2')} (-ax map-ont) to the closest genome found above (the most "
+            f"{tv('minimap2')} (-ax map-ont for Nanopore, map-hifi / map-pb for PacBio, sr for "
+            "Illumina-only samples; hybrid samples map their long reads) to the closest genome found above (the most "
             f"complete assembly within 0.3 % ANI of the best), sorted and summarised with "
             f"samtools{tv('samtools')} (depth, flagstat; ≥ 1 kb at ≤ 2x = absent region). "
             "The polished assembly was aligned to the same genome with minimap2 -cx asm20 "
@@ -1270,6 +1357,8 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         body.append("<p><b>Typing trees, CARD, COG and genome maps</b>: " + " ".join(ex) + "</p>")
     dbrows = [[esc(k), f"<span class='mono'>{esc(Path(p).name if p else ('bundled default' if k == 'amrfinder_db' else 'not configured'))}</span>"]
               for k, p in dbs.items()]
+    if any((r.get("cog") or {}).get("status") == "ok" for r in ok):
+        dbrows.append(["cog (COGclassifier)", "<span class='mono'>COG 2020 + NCBI CDD COG PSSMs (Cog_LE)</span>"])
     if dbrows:
         body.append(_tbl(["Database", "Version / file"], dbrows))
     body.append(
@@ -1291,7 +1380,9 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         "<li><span class='mono'>samples/&lt;sample&gt;/&lt;sample&gt;_assembly.fasta</span>"
         + (" — the supplied genome (contigs ≥ 200 bp, renamed); " if asm_run else " — polished genome; ")
         + "<span class='mono'>_16S.fasta</span> — 16S copies; "
-        "<span class='mono'>bakta/</span> — annotation (GenBank, GFF3, proteins)</li>"
+        "<span class='mono'>bakta/</span> — annotation (GenBank, GFF3, proteins)"
+        + ("; <span class='mono'>short_read_qc/</span> — fastp report (HTML, JSON)"
+           if any(r.get("short_qc") for r in ok) else "") + "</li>"
         "<li><span class='mono'>assembly_contigs.csv, species_id_gtdb.csv, "
         "rrna_16S_hits.csv, mlst.csv, amr_stress_virulence_amrfinder.csv, "
         "virulence_vfdb.csv, plasmids_mobsuite.csv, "

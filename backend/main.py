@@ -221,7 +221,11 @@ class RunParams(BaseModel):
     wgs_min_read_q:       float = 10.0     # drop reads with mean Q below this
     wgs_genome_size:      str   = "auto"   # e.g. "5m"; auto = 5 Mb working estimate
     wgs_asm_coverage:     int   = 100      # Flye --asm-coverage (0 = use all reads)
-    wgs_read_type:        str   = "auto"   # auto | nano-hq | nano-raw
+    wgs_read_type:        str   = "auto"   # auto | nano-hq | nano-raw | pacbio-hifi | pacbio-raw
+    wgs_short_min_len:    int   = 50       # Illumina: fastp, shortest read kept
+    wgs_short_min_q:      int   = 20       # Illumina: fastp sliding-window mean quality
+    wgs_min_contig:       int   = 500      # Illumina-only: shortest SPAdes contig kept
+    wgs_short_polish:     bool  = True     # hybrid: Polypolish + Pypolca with the Illumina reads
     wgs_medaka_model:     str   = "auto"   # auto = taken from the read headers
     wgs_medaka_bacteria:  bool  = True     # bacterial methylation-aware model
     wgs_skip_medaka:      bool  = False
@@ -445,11 +449,19 @@ def _wgs_groups_preview(job_dir: Path, saved: list) -> list:
             folders = json.loads(fm.read_text())
         fq = [f for f in saved if f.lower().endswith(FASTQ_EXTS)]
         fa = [f for f in saved if f.lower().endswith(ASM_EXTS)]
-        groups = w.group_fastqs(fq, folders) if fq else w.group_assemblies(fa, folders)
-        return [{"key": g["key"], "sample": g["sample"], "barcode": g.get("barcode", ""),
-                 "folder": g.get("folder", ""), "n_files": len(g["files"]),
-                 "files": list(g["files"]), "assembly": bool(g.get("assembly"))}
-                for g in groups]
+        # each FASTQ is read briefly (first reads) to tell Nanopore / PacBio / Illumina apart
+        groups = (w.group_reads(fq, folders, {}, w.sniff_kinds(job_dir, fq)) if fq
+                  else w.group_assemblies(fa, folders))
+        out = []
+        for g in groups:
+            sf = w._sr_files(g.get("short") or {})
+            out.append({"key": g["key"], "keys": g.get("keys", [g["key"]]), "sample": g["sample"],
+                        "barcode": g.get("barcode", ""), "folder": g.get("folder", ""),
+                        "n_files": len(g["files"]) + len(sf), "files": list(g["files"]) + sf,
+                        "assembly": bool(g.get("assembly")),
+                        "mode": "assembly" if g.get("assembly") else g.get("mode", "long"),
+                        "reads": w.group_summary(g)})
+        return out
     except Exception as e:
         print(f"[upload] group preview failed: {e}")
         return []
@@ -1400,6 +1412,11 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--sample_names", json.dumps(params.wgs_sample_names, ensure_ascii=False)]
         if (params.wgs_input_type or "auto") in ("reads", "assembly"):
             cmd += ["--input_type", params.wgs_input_type]
+        cmd += ["--short_min_len", str(max(20, int(params.wgs_short_min_len or 50))),
+                "--short_min_q", str(max(5, min(40, int(params.wgs_short_min_q or 20)))),
+                "--min_contig", str(max(200, int(params.wgs_min_contig or 500)))]
+        if not params.wgs_short_polish:
+            cmd += ["--skip_short_polish"]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
                            ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
                            ("--skip_cgview", params.wgs_run_cgview)):
@@ -2850,7 +2867,8 @@ def wgs_readtax_status(job_id: str):
             info = json.loads((sd / "readtax" / "readtax_info.json").read_text())
         except Exception:
             pass
-        rows.append({"sample": sd.name, "reads_available": (work / sd.name / "reads.filtered.fastq.gz").exists(),
+        rows.append({"sample": sd.name, "reads_available": (work / sd.name / "reads.filtered.fastq.gz").exists()
+                     or (work / sd.name / "short" / "R1.trim.fastq.gz").exists(),
                      "done": (sd / "readtax" / "read_taxonomy.tsv").exists(),
                      "tools": [{k: x.get(k) for k in ("label", "status", "note")} for x in info.get("tools", [])],
                      "note": info.get("note", "")})
@@ -2873,7 +2891,8 @@ def wgs_readtax_start(job_id: str, req: Optional[ReadtaxRequest] = None):
         return JSONResponse(status_code=400, content={"error": f"not in this run: {', '.join(bad)}" if bad
                                                       else "pick at least one sample"})
     work = UPLOAD_DIR / job_id / "_wgs_work"
-    gone = [s for s in want if not (work / s / "reads.filtered.fastq.gz").exists()]
+    gone = [s for s in want if not ((work / s / "reads.filtered.fastq.gz").exists()
+                                    or (work / s / "short" / "R1.trim.fastq.gz").exists())]
     if len(gone) == len(want):
         return JSONResponse(status_code=400, content={
             "error": "the filtered reads of these samples are no longer in the upload folder — run the job again "

@@ -5,7 +5,7 @@
 out_dir/<sample>/ gets eight numbered folders (the lab's layout) holding that sample's
 result files, plus tables the app derives from them:
 
-    1.QcReads            read_statistics.tsv (before / after filtering)
+    1.QcReads            read_statistics.tsv (before / after filtering); Illumina: fastp report + table
     2.Assembly           assembly FASTA + graph + Flye info, assembly_statistics.tsv (QUAST-style)
     3.Completeness       CheckM2 quality report
     4.Taxonomy           identification.tsv, Contig-based Taxonomy/, 16S/, MLST/, Phylogeny/,
@@ -151,6 +151,20 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
               ["Median read length", raw.get("median_len", ""), flt.get("median_len", ""), ""],
               ["Read N50", raw.get("n50", ""), flt.get("n50", ""), ""],
               ["Mean read quality (Q)", raw.get("mean_q", ""), flt.get("mean_q", ""), ""]])
+    q = res.get("short_qc") or {}
+    if q:
+        bq, aq = q.get("before") or {}, q.get("after") or {}
+        pct2 = lambda a, b: round(100 * a / b, 2) if a is not None and b else ""
+        _tsv(F["1.QcReads"] / "illumina_read_statistics.tsv", ["Metric", "Before fastp", "After fastp", "% kept"],
+             [["Reads", bq.get("reads", ""), aq.get("reads", ""), pct2(aq.get("reads"), bq.get("reads"))],
+              ["Total bases", bq.get("bases", ""), aq.get("bases", ""), pct2(aq.get("bases"), bq.get("bases"))],
+              ["Mean read length", bq.get("mean_len", ""), aq.get("mean_len", ""), ""],
+              ["Bases >= Q30 (%)", bq.get("q30", ""), aq.get("q30", ""), ""],
+              ["GC (%)", bq.get("gc", ""), aq.get("gc", ""), ""],
+              ["Insert size peak (bp)", q.get("insert_peak", ""), "", ""],
+              ["Duplication (%)", q.get("duplication", ""), "", ""]])
+        for f in ("fastp.html", "fastp.json"):
+            take(f"short_read_qc/{f}", "1.QcReads")
     # 2. assembly
     asm = sd / f"{S}_assembly.fasta"
     if take(f"{S}_assembly.fasta", "2.Assembly"):

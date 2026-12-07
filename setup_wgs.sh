@@ -35,6 +35,9 @@
 #    checkm2   checkm2               (completeness / contamination)
 #    ngamp-phylo blast mummer mafft iqtree fastme minimap2 samtools
 #              (type strains: ANIb / ANIm, 16S + genome trees, reference mapping)
+#    ngamp-short fastp spades bwa polypolish pypolca
+#              (Illumina reads: QC / trimming, SPAdes assembly of short-read-only samples,
+#               short-read polishing of hybrid long + short assemblies)
 #    ngamp-typing prodigal hmmer cgview cogclassifier
 #              (core-gene tree after autoMLST, COG categories, CGView genome maps — own env: cgview
 #               brings Java and BioPerl, which must not disturb ngamp-phylo)
@@ -167,6 +170,19 @@ if [[ $DO_TOOLS == 1 ]]; then
     "${SOLVER[@]}" create -y -n ngamp-phylo "${CH[@]}" python=3.12 blast mummer mafft \
       iqtree fastme minimap2 samtools || fail "ngamp-phylo create failed"
     for b in "${PHY_PROBES[@]}"; do has ngamp-phylo "$b" || fail "ngamp-phylo: $b missing"; done
+  fi
+  # Illumina / hybrid — own env; a failure here only stops short-read and hybrid samples
+  SR_PROBES=(fastp spades.py bwa polypolish pypolca)
+  SMISS=0
+  for b in "${SR_PROBES[@]}"; do has ngamp-short "$b" || SMISS=1; done
+  if [[ $SMISS == 0 ]]; then
+    ok "ngamp-short: all tools present"
+  else
+    [[ -d "$CONDA_BASE/envs/ngamp-short" ]] && { info "rebuilding incomplete ngamp-short"; \
+      "${SOLVER[@]}" env remove -y -n ngamp-short >/dev/null 2>&1 || true; }
+    info "creating ngamp-short (fastp, SPAdes, bwa, Polypolish, Pypolca — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-short "${CH[@]}" python=3.11 fastp spades bwa polypolish pypolca \
+      || warn "ngamp-short create failed — Illumina-only and hybrid samples cannot run (Nanopore / PacBio / assemblies still can)"
   fi
   # core-gene tree + genome maps — own env; a failure here only skips those two steps
   TYP_PROBES=(prodigal hmmsearch cgview COGclassifier)
@@ -488,7 +504,8 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          bakta:bakta mobsuite:mob_recon checkm2:checkm2 ngamp-phylo:blastn \
          ngamp-phylo:nucmer ngamp-phylo:mafft ngamp-phylo:iqtree ngamp-phylo:fastme \
          ngamp-phylo:minimap2 ngamp-phylo:samtools ngamp-typing:prodigal \
-         ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier; do
+         ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier \
+         ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then warn "$b missing ($e) — that step will be skipped"
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then

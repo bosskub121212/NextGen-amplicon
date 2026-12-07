@@ -1012,7 +1012,9 @@ def gaps_of(iv, length, min_len):
 
 
 def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Path,
-                      threads: int, logf: Path, keep_bam: bool = False) -> dict:
+                      threads: int, logf: Path, keep_bam: bool = False,
+                      preset: str = "map-ont", reads2: Path | None = None) -> dict:
+    """preset: minimap2 -x (map-ont, map-hifi, map-pb, sr); reads2 = mate 2 of paired short reads."""
     mm, st = H.find_tool("minimap2"), H.find_tool("samtools")
     if not mm or not st:
         H.warn("minimap2 / samtools not installed — reference mapping skipped "
@@ -1026,13 +1028,14 @@ def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Pat
     ref_len = sum(L for _, L in ref_seqs)
     res = {"reference": ref["organism"], "accession": ref["accession"],
            "strain": ref.get("strain", ""), "type_strain": bool(ref.get("type_strain")),
-           "ref_length": ref_len, "ref_contigs": len(ref_seqs)}
+           "ref_length": ref_len, "ref_contigs": len(ref_seqs), "preset": preset}
 
     # ── reads → reference ───────────────────────────────────────────────────
     bam = work / "reads_vs_ref.bam"
     t = max(1, int(threads))
-    rc = run_shell(f"minimap2 -ax map-ont -t {t} --secondary=no {_q(ref_plain)} {_q(reads)} "
-                   f"| samtools sort -@ {min(4, t)} -m 768M -o {_q(bam)} - && "
+    rc = run_shell(f"minimap2 -ax {preset} -t {t} --secondary=no {_q(ref_plain)} {_q(reads)} "
+                   + (f"{_q(reads2)} " if reads2 else "")
+                   + f"| samtools sort -@ {min(4, t)} -m 768M -o {_q(bam)} - && "
                    f"samtools index {_q(bam)}", [st, mm], logf)
     if rc == 0 and bam.exists():
         cnt = work / "flagstat.txt"

@@ -319,6 +319,10 @@ def main():
     test_wgs_extras_fast.main()
     FAILS.extend(test_wgs_extras_fast.FAILS)
 
+    import test_wgs_reads_fast               # Bacterial WGS: Nanopore / PacBio / Illumina / hybrid input
+    test_wgs_reads_fast.main()
+    FAILS.extend(test_wgs_reads_fast.FAILS)
+
     import test_report_panel_fast            # Report (PDF / Word) for every pipeline: samples per run, several WGS runs
     test_report_panel_fast.main()
     FAILS.extend(test_report_panel_fast.FAILS)
