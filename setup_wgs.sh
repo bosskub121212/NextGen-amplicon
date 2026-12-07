@@ -38,6 +38,8 @@
 #    ngamp-short fastp spades bwa polypolish pypolca
 #              (Illumina reads: QC / trimming, SPAdes assembly of short-read-only samples,
 #               short-read polishing of hybrid long + short assemblies)
+#    ngamp-fungi compleasm augustus
+#              (fungal isolates: BUSCO completeness, gene prediction)
 #    ngamp-typing prodigal hmmer cgview cogclassifier
 #              (core-gene tree after autoMLST, COG categories, CGView genome maps — own env: cgview
 #               brings Java and BioPerl, which must not disturb ngamp-phylo)
@@ -50,6 +52,8 @@
 #    ncbi_16s_type   NCBI RefSeq 16S, type material only                   8 MB
 #    busco/bacteria_odb10  124 single-copy marker HMMs (core-gene tree)     6 MB
 #    cog/            COG profiles of NCBI CDD for COGclassifier               ≈ 600 MB
+#    its_refseq/     NCBI ITS RefSeq (fungal type / reference material) BLAST db  ≈ 60 MB
+#    busco_lineages/ BUSCO fungi set for compleasm (other lineages on first use) ≈ 0.3 GB
 #                    (Bakta's light database carries no COG; the full one is ≈ 70 GB)
 #    (type-strain genomes are downloaded per genus at run time and cached in
 #     ~/.ngamp_wgs_refs)
@@ -183,6 +187,19 @@ if [[ $DO_TOOLS == 1 ]]; then
     info "creating ngamp-short (fastp, SPAdes, bwa, Polypolish, Pypolca — a few minutes)"
     "${SOLVER[@]}" create -y -n ngamp-short "${CH[@]}" python=3.11 fastp spades bwa polypolish pypolca \
       || warn "ngamp-short create failed — Illumina-only and hybrid samples cannot run (Nanopore / PacBio / assemblies still can)"
+  fi
+  # fungal isolates — own env; a failure here only skips BUSCO / gene prediction for fungi
+  FG_PROBES=(compleasm augustus)
+  FMISS=0
+  for b in "${FG_PROBES[@]}"; do has ngamp-fungi "$b" || FMISS=1; done
+  if [[ $FMISS == 0 ]]; then
+    ok "ngamp-fungi: all tools present"
+  else
+    [[ -d "$CONDA_BASE/envs/ngamp-fungi" ]] && { info "rebuilding incomplete ngamp-fungi"; \
+      "${SOLVER[@]}" env remove -y -n ngamp-fungi >/dev/null 2>&1 || true; }
+    info "creating ngamp-fungi (compleasm, AUGUSTUS — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-fungi "${CH[@]}" python=3.11 compleasm augustus \
+      || warn "ngamp-fungi create failed — fungal isolates run without BUSCO / gene prediction"
   fi
   # core-gene tree + genome maps — own env; a failure here only skips those two steps
   TYP_PROBES=(prodigal hmmsearch cgview COGclassifier)
@@ -482,6 +499,28 @@ if [[ $DO_DBS == 1 ]]; then
       warn "BUSCO markers download failed — the core-gene tree will try again at run time"
     fi
   fi
+  # NCBI ITS RefSeq (fungal type / reference material) as a BLAST database — fungal isolates
+  # (and Sanger ITS) are identified offline with it
+  ITSD="$WGS_DB/its_refseq"
+  if [[ -s "$ITSD/ITS_RefSeq_Fungi.nsq" || -s "$ITSD/ITS_RefSeq_Fungi.ndb" ]]; then
+    ok "NCBI ITS RefSeq present"
+  else
+    mkdir -p "$ITSD"
+    if fetch "https://ftp.ncbi.nlm.nih.gov/blast/db/ITS_RefSeq_Fungi.tar.gz" "$ITSD/ITS_RefSeq_Fungi.tar.gz" \
+       && tar -xzf "$ITSD/ITS_RefSeq_Fungi.tar.gz" -C "$ITSD"; then
+      rm -f "$ITSD/ITS_RefSeq_Fungi.tar.gz"; ok "NCBI ITS RefSeq ready"
+    else
+      warn "NCBI ITS RefSeq download failed — fungal ITS goes to NCBI web BLAST instead"
+    fi
+  fi
+  [[ -s "$ITSD/ITS_RefSeq_Fungi.nsq" || -s "$ITSD/ITS_RefSeq_Fungi.ndb" ]] && register its_refseq "$ITSD/ITS_RefSeq_Fungi"
+  # BUSCO fungi set for compleasm (narrower lineages download on first use)
+  if has ngamp-fungi compleasm; then
+    mkdir -p "$WGS_DB/busco_lineages"
+    if ls -d "$WGS_DB"/busco_lineages/fungi_odb* >/dev/null 2>&1; then ok "BUSCO fungi set present"
+    else "$(env_bin ngamp-fungi compleasm)" download fungi -L "$WGS_DB/busco_lineages" >/dev/null 2>&1 \
+         && ok "BUSCO fungi set ready" || warn "BUSCO fungi set download failed — compleasm fetches it at run time"; fi
+  fi
   # COG / CDD resources for COGclassifier (≈ 600 MB; the pipeline would fetch them on first use —
   # downloaded here, by classifying one protein, so an offline machine has them)
   COGD="$WGS_DB/cog"
@@ -505,7 +544,8 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          ngamp-phylo:nucmer ngamp-phylo:mafft ngamp-phylo:iqtree ngamp-phylo:fastme \
          ngamp-phylo:minimap2 ngamp-phylo:samtools ngamp-typing:prodigal \
          ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier \
-         ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca; do
+         ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca \
+         ngamp-fungi:compleasm ngamp-fungi:augustus; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then warn "$b missing ($e) — that step will be skipped"
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then

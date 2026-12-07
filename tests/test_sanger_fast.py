@@ -165,15 +165,36 @@ def main():
               "MOLECULAR IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F / 1492R" in one_html
               and "<i>Bacillus</i>" in one_html and m["consensus"][:60] in one_html)
 
-        # ── wiring ─────────────────────────────────────────────────────────
+        # ── customer delivery zip (layout of the lab's Example_result) ───────
         main_py = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        a_, b_ = main_py.index("# Sanger delivery package:"), main_py.index('@app.get("/results/{job_id}/sanger_package")')
+        import re as _re, threading as _th, os as _os, zipfile as _zf
+        ns = {"re": _re, "json": json, "os": _os, "shutil": shutil, "threading": _th, "Path": Path,
+              "jobs": {"J1": {"job_name": "U2BI-1"}}, "_ZIP_LOCKS": {}, "__file__": str(ROOT / "backend" / "main.py")}
+        exec(main_py[a_:b_], ns)
+        st = {}
+        zp = ns["_sg_pkg_build"]("J1", out, st)
+        names = _zf.ZipFile(zp).namelist()
+        check("delivery zip: one sample = the example's flat folder (report, workbook, FASTA)",
+              zp.name == "U2BI-1.zip" and st.get("done") == 1
+              and any(n.startswith("U2BI-1/MOLECULAR IDENTIFICATION REPORT.") for n in names)
+              and "U2BI-1/U2Bio_Sanger_QC_Merge_Results.xlsx" in names
+              and "U2BI-1/U2Bio_Sanger_QC_Merge_Results_consensus.fasta" in names,
+              names)
+        check("delivery zip: cached (ready) until the results change",
+              ns["_sg_pkg_view"]("J1", out)["state"] == "ready")
+        _os.utime(out / "sanger_results.json")
+        _os.utime(zp, (1, 1))
+        check("delivery zip: rebuilt after the results change", ns["_sg_pkg_view"]("J1", out)["state"] == "none")
+
+        # ── wiring ─────────────────────────────────────────────────────────
         check("main.py: SANGER run, upload preview, results, package, report",
               all(x in main_py for x in ('marker == "SANGER"', "sanger_pipeline.py", "_sanger_preview",
                                          "/sanger_package.zip", "sanger_results.json", "SANGER_EXTS")))
         fe = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
         check("console: Sanger form, results page, report kind",
               all(x in fe for x in ('key:"Sanger"', 'marker:"SANGER"', "renderSangerForm", "renderSangerResults", 'KIND === "sanger"',
-                                    "sanger_accessions")))
+                                    "sanger_accessions", "sgDownload(", "/sanger_package\"")))
         lic = (ROOT / "backend" / "license.py").read_text()
         check("licence: Sanger on bit 11 (name = the console key, matched to marker SANGER)",
               '("Sanger",    11)' in lic and '("PopGen",    10)' in lic)

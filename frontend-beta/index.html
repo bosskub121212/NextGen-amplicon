@@ -2418,7 +2418,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       var are = document.getElementById("ampRe");
       if(are) are.addEventListener("click", function(){ ampRerun(jid, are); });
       var dlr = document.getElementById("dlRes");
-      if(dlr) dlr.addEventListener("click", function(){ openDownloadDialog(jid, "dlBox"); });
+      if(dlr) dlr.addEventListener("click", function(){ isSg ? sgDownload(jid, dlr) : openDownloadDialog(jid, "dlBox"); });
 
       var cb = document.getElementById("cancelBtn");
       if(cb) cb.addEventListener("click", function(){
@@ -10009,6 +10009,34 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       .catch(function(e){ SG.busy = false; SG.err = "The backend refused this run — " + (e.message || e); sgPreflight(); });
   }
 
+  /* Sanger "Download results": the customer delivery zip. Built once on the server (a PDF per
+     sample × locus, a few seconds each) with progress on the button, then served from the cache. */
+  function sgDownload(jid, btn){
+    if(btn.dataset.busy) return;
+    var enc = encodeURIComponent(jid), label = btn.textContent;
+    btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = "Preparing…";
+    function done(msg){ delete btn.dataset.busy; btn.disabled = false; btn.textContent = msg || label;
+                        if(msg) setTimeout(function(){ if(!btn.dataset.busy) btn.textContent = label; }, 8000); }
+    function show(v){
+      if(v.state === "ready"){
+        done();
+        var a = document.createElement("a");
+        a.href = "/results/" + enc + "/sanger_package.zip"; a.download = v.file || "";
+        document.body.appendChild(a); a.click(); a.remove();
+        return;
+      }
+      if(v.state === "error"){ done("Failed — " + (v.error || "see the log")); return; }
+      btn.textContent = "Building… " + (v.n ? (v.done || 0) + " / " + v.n + " reports" : "");
+      setTimeout(function(){
+        fetch("/results/" + enc + "/sanger_package").then(function(r){ return r.json(); }).then(show)
+          .catch(function(e){ done("Failed — " + (e.message || e)); });
+      }, 1500);
+    }
+    fetch("/results/" + enc + "/sanger_package", {method:"POST"})
+      .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || ("HTTP " + r.status)); return d; }); })
+      .then(show).catch(function(e){ done("Failed — " + (e.message || e)); });
+  }
+
   function renderSangerResults(id){
     var listed = STATE.jobs.filter(function(j){ return j.job_id === id; })[0] || {job_id:id};
     var enc = encodeURIComponent(id);
@@ -10020,13 +10048,15 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '(MOLECULAR IDENTIFICATION REPORT) below.</p></div><div class="thr">'
         + '<a class="btn" href="/results/' + enc + '/sanger_report" target="_blank" rel="noopener">Open in new tab</a>'
         + '<button class="btn" id="sgPdf">Report (PDF / Word)</button>'
-        + '<a class="btn pri" href="/results/' + enc + '/sanger_package.zip" title="One folder per sample: customer PDF, consensus, BLAST table, chromatograms, tree; plus the workbook and the full report">Delivery package (.zip)</a>'
+        + '<button class="btn pri" id="sgPkg" title="As delivered to the customer: per sample × locus Alignment-Descriptions.csv, MOLECULAR IDENTIFICATION REPORT.pdf, U2Bio_Sanger_QC_Merge_Results.xlsx / _consensus.fasta and Tree/">Download results (.zip)</button>'
         + '<a class="btn" href="/download/' + enc + '">Everything (.zip)</a>'
       + '</div></div><div id="sgRepBox"></div><div id="sgTab"><div class="panel"><div class="skel">Loading…</div></div></div>'
       + '<div class="panel" style="padding:0;overflow:hidden;margin-top:14px"><iframe src="/results/' + enc + '/sanger_report" title="Sanger report" '
       + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe></div>';
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
     document.getElementById("sgPdf").addEventListener("click", function(){ openReport(id, "sgRepBox"); });
+    var sgk = document.getElementById("sgPkg");
+    sgk.addEventListener("click", function(){ sgDownload(id, sgk); });
     api("/results/" + enc + "/sanger").then(function(D){
       var col = {PASS:"var(--ok)", WARNING:"var(--warn)", FAIL:"var(--err)"};
       var rows = (D.samples || []).map(function(r){

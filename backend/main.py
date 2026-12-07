@@ -4227,59 +4227,185 @@ def sanger_sample_pdf(job_id: str, sid: str):
         return JSONResponse(status_code=500, content={"error": f"PDF failed: {e}"})
 
 
-@app.get("/results/{job_id}/sanger_package.zip")
-def sanger_package(job_id: str):
-    """Delivery: one folder per sample (customer PDF, consensus, BLAST table, chromatograms, its
-    tree) + the run-level workbook, FASTA and full report."""
-    out = _sanger_out(job_id)
-    if not out:
-        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
-    import importlib
-    import tempfile
-    import zipfile as _zf
-    sr = importlib.reload(importlib.import_module("sanger_report"))
-    D = json.loads((out / "sanger_results.json").read_text())
+# Sanger delivery package: built once in a background thread (a customer PDF per sample takes a
+# few seconds each), kept in results/<job>/packages/ and served at once while nothing changed.
+_SG_PKG: dict = {}          # job_id -> {"state": building|ready|error, "done", "n", "label", "error"}
+
+
+def _sg_pkg_paths(job_id: str, out: Path):
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", (jobs.get(job_id) or {}).get("job_name") or job_id)
-    zpath = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{name}_Sanger.zip"
-    zpath.parent.mkdir(exist_ok=True)
+    return name, out / "packages" / f"{name}.zip"
+
+
+def _sg_pkg_fresh(out: Path, zpath: Path) -> bool:
+    """The cached zip is newer than the results and the report code that made it."""
+    if not zpath.exists():
+        return False
+    deps = [out / "sanger_results.json", Path(__file__).with_name("sanger_report.py")]
+    newest = max((d.stat().st_mtime for d in deps if d.exists()), default=0)
+    return zpath.stat().st_mtime >= newest
+
+
+SG_PREFIX = "U2Bio_Sanger_QC_Merge_Results"     # file names of the lab's customer delivery
+
+
+def _sg_csv(path: Path) -> list:
+    import csv as _csv
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return list(_csv.DictReader(fh))
+
+
+def _sg_pkg_build(job_id: str, out: Path, st: dict):
+    """The lab's customer delivery (Example_result/U2BI-180): <order>/ holding, per sample × locus,
+    Alignment-Descriptions.csv, MOLECULAR IDENTIFICATION REPORT.pdf, U2Bio_Sanger_QC_Merge_Results.xlsx,
+    U2Bio_Sanger_QC_Merge_Results_consensus.fasta and Tree/. One sample × locus: those files directly
+    in <order>/ (exactly the example); several: a folder each, plus the whole order's workbook and FASTA."""
+    import importlib
+    import zipfile as _zf
+    from collections import OrderedDict
+    sr = importlib.reload(importlib.import_module("sanger_report"))
+    sp = importlib.import_module("sanger_pipeline")
+    D = json.loads((out / "sanger_results.json").read_text())
+    S = D.get("summary") or {}
+    name, zpath = _sg_pkg_paths(job_id, out)
+    zpath.parent.mkdir(parents=True, exist_ok=True)
+    tmp = zpath.with_suffix(".part")
+    work = zpath.parent / "_sg_tmp"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
     co = "NextGen Network Corporation Company Limited"
+    order = (jobs.get(job_id) or {}).get("job_name") or ""
     try:
         from weasyprint import HTML as _WH
     except ImportError:
         _WH = None
-    with _zf.ZipFile(zpath, "w", _zf.ZIP_DEFLATED) as z:
-        for f in ("Sanger_QC_Merge_Results.xlsx", "consensus_sequences.fasta"):
-            if (out / f).exists():
-                z.write(out / f, f"{name}/{f}")
-        try:
-            full = sr.build_html(out, company=co)
-            if _WH:
-                z.writestr(f"{name}/Sanger_report.pdf", _WH(string=full, base_url=str(out)).write_pdf())
-            else:
-                z.writestr(f"{name}/Sanger_report.html", full)
-        except Exception as e:
-            z.writestr(f"{name}/REPORT_ERROR.txt", str(e))
-        for r in D["samples"]:
-            base = f"{name}/{r['id']}"
+    summ, reads = _sg_csv(out / "sample_summary.csv"), _sg_csv(out / "read_qc.csv")
+    hits, refs = _sg_csv(out / "blast_hits.csv"), _sg_csv(out / "tree_references.csv")
+    params = [{"Parameter": k, "Value": v} for k, v in (S.get("parameters") or {}).items()]
+    params.append({"Parameter": "BLAST", "Value": (S.get("blast") or {}).get("label", (S.get("blast") or {}).get("mode", ""))})
+    samples = D["samples"]
+    used = {f for r in samples for f in (r.get("F_file"), r.get("R_file")) if f}
+
+    def fname_errors(rs):
+        rows = [{"file": f, "problem": "not assigned to a sample (name not in the request form)"}
+                for f in (S.get("unassigned_files") or [])] if rs is samples else []
+        for r in rs:
+            for d, k in (("forward", "F_file"), ("reverse", "R_file")):
+                if not r.get(k):
+                    rows.append({"file": "", "sample": r["sample"], "target": r["locus"],
+                                 "problem": f"no {d} read found for this sample"})
+        return rows
+
+    def workbook(dest: Path, rs):
+        keys = {(r["sample"], r["locus"]) for r in rs}
+        trees_ = {r.get("tree") for r in rs if r.get("tree")}
+        sel = (lambda rows: [x for x in rows if (x.get("sample"), x.get("target")) in keys])
+        sp.write_xlsx(dest, OrderedDict([
+            ("Sample_Summary", sel(summ)), ("Read_QC", sel(reads)), ("BLAST_Hits", sel(hits)),
+            ("Tree_References", [x for x in refs if x.get("tree") in trees_]),
+            ("Filename_Errors", fname_errors(rs)), ("Parameters", params)]))
+
+    def fasta(rs):
+        return "".join(f">{r['id']} {r['locus']} {r.get('assembly_status', '')}\n"
+                       + "\n".join(r["consensus"][i:i + 60] for i in range(0, len(r["consensus"]), 60)) + "\n"
+                       for r in rs if r.get("consensus"))
+
+    flat = len(samples) == 1
+    st["n"] = len(samples)
+    with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
+        if not flat:
+            workbook(work / "all.xlsx", samples)
+            z.write(work / "all.xlsx", f"{name}/{SG_PREFIX}.xlsx")
+            z.writestr(f"{name}/{SG_PREFIX}_consensus.fasta", fasta(samples))
+        for i, r in enumerate(samples):
+            st["label"] = r["id"]
+            base = name if flat else f"{name}/{r['id']}"
             sd = out / "samples" / r["id"]
-            if sd.is_dir():
-                for f in sd.iterdir():
-                    if f.is_file() and not f.name.endswith("_detail.svg"):
-                        z.write(f, f"{base}/{f.name}")
+            if (sd / "Alignment-Descriptions.csv").exists():
+                z.write(sd / "Alignment-Descriptions.csv", f"{base}/Alignment-Descriptions.csv")
             try:
-                html = sr.build_sample_html(out, r["id"], company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or "")
+                html = sr.build_sample_html(out, r["id"], company=co, order_id=order)
                 if _WH:
                     z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.pdf", _WH(string=html, base_url=str(out)).write_pdf())
                 else:
                     z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.html", html)
             except Exception as e:
                 z.writestr(f"{base}/REPORT_ERROR.txt", str(e))
+            wb = work / f"s{i}.xlsx"
+            workbook(wb, [r])
+            z.write(wb, f"{base}/{SG_PREFIX}.xlsx")
+            if r.get("consensus"):
+                z.writestr(f"{base}/{SG_PREFIX}_consensus.fasta", fasta([r]))
             t = r.get("tree")
             td = out / "Tree" / re.sub(r"[^A-Za-z0-9.-]+", "_", t or "").strip("_") if t else None
             if td and td.is_dir():
-                for f in td.iterdir():
+                for f in sorted(td.iterdir()):
                     if f.is_file() and not f.name.startswith("round"):
                         z.write(f, f"{base}/Tree/{f.name}")
+            st["done"] = i + 1
+    shutil.rmtree(work, ignore_errors=True)
+    os.replace(tmp, zpath)
+    return zpath
+
+
+def _sg_pkg_view(job_id: str, out: Path) -> dict:
+    name, zpath = _sg_pkg_paths(job_id, out)
+    st = _SG_PKG.get(job_id) or {}
+    if st.get("state") == "building":
+        return {"state": "building", "done": st.get("done", 0), "n": st.get("n", 0), "label": st.get("label", "")}
+    if _sg_pkg_fresh(out, zpath):
+        return {"state": "ready", "file": zpath.name, "size": zpath.stat().st_size}
+    if st.get("state") == "error":
+        return {"state": "error", "error": st.get("error", "")}
+    return {"state": "none"}
+
+
+@app.get("/results/{job_id}/sanger_package")
+def sanger_package_status(job_id: str):
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    return _sg_pkg_view(job_id, out)
+
+
+@app.post("/results/{job_id}/sanger_package")
+def sanger_package_start(job_id: str):
+    """Start building the delivery package (nothing to do when the cached one is current)."""
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    with _ZIP_LOCKS.setdefault("sg~" + job_id, threading.Lock()):
+        v = _sg_pkg_view(job_id, out)
+        if v["state"] in ("building", "ready"):
+            return v
+        st = _SG_PKG[job_id] = {"state": "building", "done": 0, "n": 0, "label": "starting"}
+
+    def _run():
+        try:
+            _sg_pkg_build(job_id, out, st)
+            st["state"] = "ready"
+        except Exception as e:
+            st.update(state="error", error=f"{type(e).__name__}: {e}")
+    threading.Thread(target=_run, daemon=True).start()
+    return _sg_pkg_view(job_id, out)
+
+
+@app.get("/results/{job_id}/sanger_package.zip")
+def sanger_package(job_id: str):
+    """Delivery: one folder per sample (customer PDF, consensus, BLAST table, chromatograms, its
+    tree) + the run-level workbook, FASTA and full report. Served from the cache; built here
+    (slow) only when the page did not build it first."""
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    name, zpath = _sg_pkg_paths(job_id, out)
+    with _ZIP_LOCKS.setdefault("sg~" + job_id, threading.Lock()):
+        if (_SG_PKG.get(job_id) or {}).get("state") == "building":
+            return JSONResponse(status_code=409, content={"error": "the package is still being built"})
+        if not _sg_pkg_fresh(out, zpath):
+            _sg_pkg_build(job_id, out, _SG_PKG.setdefault(job_id, {}))
     return FileResponse(str(zpath), media_type="application/zip", filename=zpath.name)
 
 

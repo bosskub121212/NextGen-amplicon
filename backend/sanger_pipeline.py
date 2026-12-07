@@ -1782,7 +1782,12 @@ def main(argv=None) -> int:
          {"Parameter": "EXCLUDE_UNCULTURED", "Value": not a.keep_uncultured}]
     write_xlsx(out / "Sanger_QC_Merge_Results.xlsx", OrderedDict(
         [("Sample_Summary", summ_rows), ("Read_QC", read_rows), ("BLAST_Hits", hit_rows),
-         ("Tree_References", ref_rows), ("Parameters", params)]))
+         ("Tree_References", ref_rows),
+         ("Filename_Errors", [{"file": f, "sample": "", "target": "",
+                               "problem": "not assigned to a sample (name not in the request form)"} for f in unused]
+          + [{"file": "", "sample": r["sample"], "target": r["locus"], "problem": f"no {d} read found for this sample"}
+             for r in results for d, k in (("forward", "F_file"), ("reverse", "R_file")) if not r.get(k)]),
+         ("Parameters", params)]))
     tools = {}
     for t in ("mafft", "iqtree3", "iqtree2", "iqtree", "blastn"):
         v = W.tool_version(t)
