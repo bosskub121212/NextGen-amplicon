@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Sanger identification / phylogeny (sanger_pipeline.py, sanger_report.py): AB1 reading, trimming,
+secondary peaks, F+R merging, sample / locus / direction from names and the request form, BLAST XML,
+identification levels, tree references, reports, wiring. No network, no external tools."""
+import json
+import shutil
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+FAILS = []
+
+
+def check(name, cond, detail=""):
+    print(("  ok    " if cond else "  FAIL  ") + name + ("" if cond else f"  {str(detail)[:300]}"))
+    if not cond:
+        FAILS.append(name)
+
+
+SEQ = ("AGAGTTTGATCCTGGCTCAGGACGAACGCTGGCGGCGTGCCTAATACATGCAAGTCGAGCGGACAGATGGGAGCTTGCTCCCTGATGTTAGCGGCGGACGG"
+       "GTGAGTAACACGTGGGTAACCTGCCTGTAAGACTGGGATAACTCCGGGAAACCGGGGCTAATACCGGATGGTTGTCTGAACCGCATGGTTCAGACATAAAA"
+       "GGTGGCTTCGGCTACCACTTACAGATGGACCCGCGGCGCATTAGCTAGTTGGTGAGGTAACGGCTCACCAAGGCGACGATGCGTAGCCGACCTGAGAGGGT"
+       "GATCGGCCACACTGGGACTGAGACACGGCCCAGACTCCTACGGGAGGCAGCAGTAGGGAATCTTCCGCAATGGACGAAAGTCTGACGGAGCAACGCCGCGT"
+       "GAGTGATGAAGGTTTTCGGATCGTAAAGCTCTGTTGTTAGGGAAGAACAAGTGCCGTTCAAATAGGGCGGCACCTTGACGGTACCTAACCAGAAAGCCACG"
+       "GCTAACTACGTGCCAGCAGCCGCGGTAATACGTAGGTGGCAAGCGTTGTCCGGAATTATTGGGCGTAAAGGGCTCGCAGGCGGTTTCTTAAGTCTGATGTGA"
+       "AAGCCCCCGGCTCAACCGGGGAGGGTCATTGGAAACTGGGGAACTTGAGTGCAGAAGAGGAGAGTGGAATTCCACGTGTAGCGGTGAAATGCGTAGAGATGT"
+       "GGAGGAACACCAGTGGCGAAGGCGACTCTCTGGTCTGTAACTGACGCTGAGGAGCGAAAGCGTGGGGAGCGAACAGGATTAGATACCCTGGTAGTCCACGCC")
+
+
+def main():
+    print("Sanger: AB1, QC, merge, names / form, BLAST parsing, identification, reports")
+    tmp = Path(tempfile.mkdtemp(prefix="sanger_"))
+    try:
+        import sanger_pipeline as SP
+        import sanger_report as SR
+        import sanger_testdata as T
+
+        # ── AB1 round trip, trimming, secondary peaks ─────────────────────
+        (f, fq), (r, rq) = T.read_pair(SEQ, (0, 560), (240, 800), seed=4, err_pos=(400,))
+        T.write_ab1(tmp / "S1-16S-27F.ab1", f, fq, "S1")
+        T.write_ab1(tmp / "S1-16S-1492R.ab1", r, rq, "S1")
+        a = SP.read_abif(tmp / "S1-16S-27F.ab1")
+        check("ABIF: bases, qualities, peaks and four traces read back",
+              a["seq"] == f and a["qual"] == fq and len(a["ploc"]) == len(f) and set(a["traces"]) == set("ACGT")
+              and a["sample_name"] == "S1", (len(a["seq"]), a["sample_name"]))
+        P = dict(SP.DEFAULTS)
+        qf = SP.read_qc(a, P)
+        check("end trimming removes the noisy 25 bases at both ends",
+              qf["trim_start"] == 25 and qf["trim_end"] == len(f) - 25 and qf["status"] == "PASS", qf["reason"])
+        check("trimming never starts on a poor base", SP.end_trim([5] * 3 + [40] * 30, 20, 20)[0] == 3)
+        T.write_ab1(tmp / "mix.ab1", r, rq, "mix", mixed=set(range(30, 500, 8)))
+        qm = SP.read_qc(SP.read_abif(tmp / "mix.ab1"), P)
+        check("secondary peaks counted (mixed template) → WARNING", qm["secondary_peak_percent"] > 5
+              and qm["status"] == "WARNING", (qm["secondary_peak_percent"], qm["status"]))
+
+        # ── merge: the low-quality error in F is corrected from R ─────────
+        qr = SP.read_qc(SP.read_abif(tmp / "S1-16S-1492R.ab1"), P)
+        m = SP.merge_pair(qf, qr, P)
+        check("F + reverse-complemented R merge into the original sequence",
+              m["overlap_ok"] and m["consensus"] == SEQ[:800] and m["reverse_orientation_used"] == "REVERSE_COMPLEMENTED"
+              and m["consensus_conflicts"] == 1, (m["overlap_length"], m["overlap_identity"], len(m["consensus"])))
+        m2 = SP.merge_pair(qf, dict(qr, seq=SP.revcomp(qr["seq"]), qual=qr["qual"][::-1]), P)
+        check("a reverse read already in forward orientation is detected", m2["reverse_orientation_used"] == "AS_GIVEN"
+              and m2["consensus"] == SEQ[:800])
+
+        # ── samples from names / form ─────────────────────────────────────
+        names = ["54-1-rbcL724_R.ab1", "54-1-rbcL_1F.ab1", "54-10-matK_1326R.ab1", "54-10-matK_390F.ab1",
+                 "54-19-trnH-psbAR.ab1", "54-19-trnH-psbA_F.ab1", "MH-518F.ab1", "MH-800R.ab1",
+                 "PY-02-ITS-ITS-1F.ab1", "PY-02-ITS-ITS-4.ab1", "B2_skru-COI-F (1).ab1", "B2_skru-CoI-R (1).ab1"]
+        g = {(x["sample"], x["locus"]): x for x in SP.group_reads(names)}
+        check("names: sample, locus, F / R for every naming style",
+              g[("54-1", "rbcL")]["F"] == "54-1-rbcL_1F.ab1" and g[("54-10", "matK")]["R"] == "54-10-matK_1326R.ab1"
+              and g[("54-19", "trnH-psbA")]["R"] == "54-19-trnH-psbAR.ab1" and g[("MH", "16S rRNA")]["R"] == "MH-800R.ab1"
+              and g[("PY-02", "ITS region")]["R"] == "PY-02-ITS-ITS-4.ab1" and g[("B2_skru", "COI")]["F"].startswith("B2_skru-COI-F"),
+              sorted(g))
+        check("primer pairs split", SP.split_primers("trnH_psbAF-trnH_psbAR") == ("trnH_psbAF", "trnH_psbAR")
+              and SP.split_primers("ITS-1F-ITS-4") == ("ITS-1F", "ITS-4") and SP.split_primers("27F/1492R") == ("27F", "1492R"))
+        from collections import OrderedDict
+        SP.write_xlsx_plain(tmp / "form.xlsx", OrderedDict([("Phylogenetics", [
+            ["[Sequencing] Phylogenetics Tree Analysis Request Form"],
+            ["No.", "*Sample Name", "*Sample Name in result file", "*Primer Name",
+             "Description (also add any relevant reference)", "Additional Request "],
+            [1, "1_NN", "54-1", "rbcL_1F-rbcL724_R", "rbcL_1F: ATG / rbcL724_R: TCG", "ref MK123456.1"],
+            [2, "1_NN", "54-10", "matK390F-matK1326R", "", "outgroup NR_024570.1"],
+            [3, "", "", "", "", "AB000001.1"]])]))
+        plain = SP._xlsx_plain(tmp / "form.xlsx")
+        check("xlsx without openpyxl: written and read back by the built-in reader",
+              plain[0][0] == "Phylogenetics" and plain[0][1][2][:3] == ["1", "1_NN", "54-1"], plain[0][1][:3])
+        form = SP.read_request_form(tmp / "form.xlsx")
+        check("request form: rows, primer pair, locus, accessions, outgroup",
+              len(form["samples"]) == 2 and form["samples"][0]["locus"] == "rbcL"
+              and form["accessions"] == ["MK123456.1", "AB000001.1"] and form["outgroup"] == ["NR_024570.1"], form)
+        gf = {(x["sample"], x["locus"]): x for x in SP.group_reads(names[:4], form)}
+        check("form: reported names; 54-1 does not take 54-10's files",
+              gf[("1_NN", "rbcL")]["F"] == "54-1-rbcL_1F.ab1" and gf[("1_NN", "matK")]["F"] == "54-10-matK_390F.ab1", gf)
+        check("accessions per locus", SP.parse_accessions("rbcL: AB1234567.1, MK123456.1; matK: KX000001.1")
+              == {"rbcL": ["AB1234567.1", "MK123456.1"], "matK": ["KX000001.1"]})
+
+        # ── BLAST XML → hits → identification ─────────────────────────────
+        def hit(acc, title, ident, alen=500, qf=1, qt=500, bits=900):
+            return (f"<Hit><Hit_id>gi|1|gb|{acc}|</Hit_id><Hit_def>{title}</Hit_def><Hit_accession>{acc.split('.')[0]}</Hit_accession>"
+                    f"<Hit_len>1500</Hit_len><Hit_hsps><Hsp><Hsp_bit-score>{bits}</Hsp_bit-score><Hsp_evalue>0</Hsp_evalue>"
+                    f"<Hsp_query-from>{qf}</Hsp_query-from><Hsp_query-to>{qt}</Hsp_query-to><Hsp_hit-from>10</Hsp_hit-from>"
+                    f"<Hsp_hit-to>509</Hsp_hit-to><Hsp_identity>{ident}</Hsp_identity><Hsp_gaps>0</Hsp_gaps>"
+                    f"<Hsp_align-len>{alen}</Hsp_align-len></Hsp></Hit_hsps></Hit>")
+        xml = ("<BlastOutput><BlastOutput_iterations><Iteration><Iteration_query-def>S1_16S</Iteration_query-def>"
+               "<Iteration_query-len>500</Iteration_query-len><Iteration_hits>"
+               + hit("NR_075005.2", "Bacillus velezensis strain FZB42 16S ribosomal RNA, complete sequence", 500, bits=920)
+               + hit("MZ1.1", "Uncultured bacterium clone X 16S", 500, bits=925)
+               + hit("CP171208.1", "Bacillus amyloliquefaciens strain HN11 chromosome &gt;gi|9|gb|X| other", 499, bits=915)
+               + "</Iteration_hits></Iteration></BlastOutput_iterations></BlastOutput>")
+        hits = SP.parse_blast_xml(xml)["S1_16S"]["hits"]
+        check("BLAST XML: accession, species, strain, identity, coverage, type material, first title only",
+              hits[0]["accession"] == "NR_075005.2" and hits[0]["species"] == "Bacillus velezensis"
+              and hits[0]["strain"] == "FZB42" and hits[0]["pident"] == 100.0 and hits[0]["query_coverage"] == 100.0
+              and hits[0]["type_material"] and ">gi" not in hits[2]["title"], hits[:1])
+        idn = SP.identify(hits, P, "16S rRNA")
+        check("identification: uncultured ignored, 16S ties → genus level with both species named",
+              idn["top"]["accession"] == "NR_075005.2" and idn["level"] == "species (ambiguous)"
+              and "Bacillus amyloliquefaciens" in idn["tied_species"] and idn["species_threshold"] == 98.65, idn)
+        one = SP.identify([dict(hits[0], pident=97.0)], P, "16S rRNA")
+        check("identification: below the 16S species threshold → genus", one["level"] == "genus" and one["call"] == "Bacillus sp.")
+        cal = dict(hits[0], accession="NR_180225.1", species="Calidifontibacillus erzurumensis", strain="P2",
+                   title="Calidifontibacillus erzurumensis strain P2 16S ribosomal RNA", bitscore=919)
+        mi = SP.identify(hits + [cal], P, "16S rRNA")
+        check("a lone record from another genus at the same identity is a minority match, not a second genus",
+              mi["genus"] == "Bacillus" and mi["minority_matches"] == ["Calidifontibacillus erzurumensis"]
+              and mi["level"] == "species (ambiguous)", mi)
+        sv = SP.svg_tree("((A:0.001,B:0.002):0.001,Q1:0.001,O1:0.9);", {"A": "Bacillus a X1.1", "B": "Bacillus b X2.1",
+                         "Q1": "S1", "O1": "Escherichia coli X3.1"}, {"Q1": "query", "O1": "outgroup"})
+        check("a distant outgroup is drawn with a shortened, marked branch", "branch 0.90, cut" in sv and "outgroup" in sv)
+        refs = SP.pick_refs([{"hits": hits, "consensus_length": 500}], dict(P, TREE_REFERENCE_COUNT=5))
+        check("tree references: type material first, uncultured left out",
+              [h["accession"] for h in refs] == ["NR_075005.2", "CP171208.1"], [h["accession"] for h in refs])
+        check("tree split by genus (auto)", [n for n, _l, _i in SP.tree_sets(
+            [{"locus": "16S rRNA", "identification": {"genus": "Bacillus"}},
+             {"locus": "16S rRNA", "identification": {"genus": "Escherichia"}}], "auto")]
+              == ["16S rRNA - Bacillus", "16S rRNA - Escherichia"])
+
+        # ── reports from a results JSON ───────────────────────────────────
+        out = tmp / "res"
+        (out / "samples" / "S1_16S_rRNA").mkdir(parents=True)
+        res = {"id": "S1_16S_rRNA", "sample": "S1", "locus": "16S rRNA", "F_file": "S1-16S-27F.ab1",
+               "R_file": "S1-16S-1492R.ab1", "F_qc": {k: v for k, v in qf.items() if k not in ("seq", "qual")},
+               "R_qc": {k: v for k, v in qr.items() if k not in ("seq", "qual")},
+               "merge": {k: v for k, v in m.items() if k not in ("consensus", "consensus_qual")},
+               "consensus": m["consensus"], "consensus_length": len(m["consensus"]), "consensus_n_percent": 0,
+               "assembly_status": "PAIRED_CONSENSUS", "qc_status": "PASS", "warnings": [], "hits": hits,
+               "identification": idn, "primers": ["27F", "1492R"], "tree": "16S rRNA"}
+        (out / "sanger_results.json").write_text(json.dumps({"summary": {
+            "n_files": 2, "parameters": P, "tools": {"mafft": "7.526"}, "warnings": [],
+            "blast": {"label": "NCBI web BLAST (megablast) — core_nt"}, "timestamp": "2026-12-07T10:00:00"},
+            "samples": [res], "trees": {"16S rRNA": {"status": "too few sequences for a tree (3; at least 4 needed)",
+                                                     "samples": ["S1_16S_rRNA"]}}}, default=str))
+        full = SR.build_html(out)
+        check("full report: summary, chromatogram QC, BLAST table, methods",
+              "Sanger sequencing" in full and "S1-16S-27F.ab1" in full and "NR_075005.2" in full
+              and "Kim et al. 2014" in full and "No tree" in full)
+        one_html = SR.build_sample_html(out, "S1_16S_rRNA")
+        check("customer report: sample info, top hit, conclusion, consensus",
+              "MOLECULAR IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F / 1492R" in one_html
+              and "<i>Bacillus</i>" in one_html and m["consensus"][:60] in one_html)
+
+        # ── wiring ─────────────────────────────────────────────────────────
+        main_py = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        check("main.py: SANGER run, upload preview, results, package, report",
+              all(x in main_py for x in ('marker == "SANGER"', "sanger_pipeline.py", "_sanger_preview",
+                                         "/sanger_package.zip", "sanger_results.json", "SANGER_EXTS")))
+        fe = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+        check("console: Sanger form, results page, report kind",
+              all(x in fe for x in ('key:"Sanger"', 'marker:"SANGER"', "renderSangerForm", "renderSangerResults", 'KIND === "sanger"',
+                                    "sanger_accessions")))
+        lic = (ROOT / "backend" / "license.py").read_text()
+        check("licence: Sanger on bit 11 (name = the console key, matched to marker SANGER)",
+              '("Sanger",    11)' in lic and '("PopGen",    10)' in lic)
+    except Exception:
+        traceback.print_exc()
+        FAILS.append("sanger: exception")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
+    sys.exit(1 if FAILS else 0)

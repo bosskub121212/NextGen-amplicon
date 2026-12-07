@@ -219,6 +219,19 @@ if [[ -x "$VENV_PY" ]]; then
       warn "PDF reports will come back as HTML until then."
     fi
   fi
+  # openpyxl (backend/requirements.txt): Excel workbooks — amplicon tables, the Sanger request form
+  # and Sanger_QC_Merge_Results.xlsx. A venv built before it was listed lacks it.
+  if "$VENV_PY" -c "import openpyxl" >/dev/null 2>&1; then
+    ok "openpyxl present in the backend venv — Excel workbooks available"
+  else
+    warn "openpyxl missing from the backend venv — installing it there"
+    if "$VENV_PY" -m pip install --quiet "openpyxl>=3.1" >/dev/null 2>&1 \
+       && "$VENV_PY" -c "import openpyxl" >/dev/null 2>&1; then
+      ok "openpyxl installed into $VENV_PY"
+    else
+      warn "Could not install it automatically. Run:  $VENV_PY -m pip install openpyxl"
+    fi
+  fi
 else
   warn "No venv at $APP_DIR/venv — cannot check weasyprint against the backend's interpreter"
 fi

@@ -41,11 +41,11 @@ def main():
               and "sg_kraken_db" not in f)
         import license as LI
         check("licence: bit 9 stays reserved (issued keys decode as before)",
-              ("Shotgun", 9) in LI.PIPELINES and LI.ALL_MASK == 2047)
+              ("Shotgun", 9) in LI.PIPELINES and LI.ALL_MASK == 4095)   # v2.53.0: + Sanger bit 11
         import hashlib
         check("licence: license.py pinned (v2.48.0 adds PopGen bit 10), Shotgun dropped only from what the "
               "console is told (/license/status, /license/activate)",
-              hashlib.md5((ROOT / "backend" / "license.py").read_bytes()).hexdigest()[:8] == "e1e9ca89"
+              hashlib.md5((ROOT / "backend" / "license.py").read_bytes()).hexdigest()[:8] == "f8d44708"
               and m.count("_drop_removed(check_license())") == 2 and m.count("_drop_removed(activate_license(") == 2
               and '_REMOVED_PIPELINES = {"Shotgun"}' in m)
         rb = (ROOT / "backend" / "report_builder.py").read_text()

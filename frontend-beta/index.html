@@ -1150,6 +1150,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       {key:"ONT-WGS",  label:"Bacterial WGS isolate", marker:"ONT-WGS",
        desc:"Complete genomes of bacterial isolates from Oxford Nanopore, PacBio (HiFi / CLR) or Illumina reads — or long + short reads together (hybrid), or finished assemblies. Flye + Medaka, SPAdes, Polypolish + Pypolca; species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
     ]},
+    {grp:"Sanger", items:[
+      {key:"Sanger",   label:"Sanger ID + phylogeny", marker:"SANGER",
+       desc:"Sanger chromatograms (.ab1) of any primer pair — 16S, ITS, COI, rbcL, matK, trnH-psbA …: peak QC and trimming, forward + reverse merged into a consensus, BLAST identification (NCBI or local) and a maximum-likelihood tree with the closest references and any accession numbers the customer asks for."}
+    ]},
     {grp:"Population genomics", items:[
       {key:"PopGen",   label:"Population genomics (SNP)", marker:"POPGEN",
        desc:"Whole-genome or reduced-representation Illumina reads of many individuals against a reference genome: SNP calling (bcftools or GATK), maximum-likelihood tree, PCA, ADMIXTURE and STRUCTURE, Ho / He / FIS and pairwise FST, clonality (MLG, index of association). Haploid (most fungi) or diploid."}
@@ -1372,6 +1376,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(view.name === "results"){
       var lj = STATE.jobs.filter(function(j){ return j.job_id === view.id; })[0];
       if(lj && lj.marker === "ONT-WGS") return renderWgsResults(view.id);
+      if(lj && String(lj.marker || "").toUpperCase() === "SANGER") return renderSangerResults(view.id);
       return renderResults(view.id);
     }
     if(view.name === "charts")   return renderCharts(view.id);
@@ -2296,6 +2301,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       var acts = document.getElementById("dActs");
       var isWgs = M.marker === "ONT-WGS";
       var isPg  = String(M.marker || "").toUpperCase() === "POPGEN";
+      var isSg  = String(M.marker || "").toUpperCase() === "SANGER";
       var ej    = encodeURIComponent(jid);
       if(acts && isPg) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
@@ -2314,7 +2320,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             + '<button class="btn" id="ampPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
             + '<button class="btn" id="dlRes" title="Pick samples: one zip per sample (folders + report) or one zip">Download results</button>'
             + '<a class="btn" href="/download/' + encodeURIComponent(jid) + '" title="Every file of the job, as the pipeline wrote it">Everything (.zip)</a>'
-            + '<button class="btn pri" id="resBtn">' + (isWgs ? "View genome report" : "View results") + '</button>'
+            + '<button class="btn pri" id="resBtn">' + (isWgs ? "View genome report" : isSg ? "View identification + trees" : "View results") + '</button>'
           : M.live
           ? '<button class="btn" id="cancelBtn" title="The log updates as the pipeline writes it. '
               + 'Closing this page does not affect the run.">Cancel job</button>'
@@ -2357,7 +2363,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
               + '</div>'
             + '</div>';
           })()
-        + (M.st === "completed" && !isWgs && !isPg ? '<div id="prevBox"></div>' : "");
+        + (M.st === "completed" && !isWgs && !isPg && !isSg ? '<div id="prevBox"></div>' : "");
 
       lastPipe = "";
       paintPipe(M);
@@ -2367,7 +2373,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         doneOpen = !doneOpen;
         if(lastM) paintPipe(lastM);
       });
-      if(M.st === "completed" && !isWgs && !isPg) loadPreview(jid);
+      if(M.st === "completed" && !isWgs && !isPg && !isSg) loadPreview(jid);
 
       var box = document.getElementById("logBox");
       if(box){
@@ -2596,6 +2602,19 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             + (p.wgs_ts_max ? " · " + p.wgs_ts_max + " type strains" : ""));
       if(p.wgs_sample_names && Object.keys(p.wgs_sample_names).length)
         row("Samples", Object.keys(p.wgs_sample_names).map(function(k){ return p.wgs_sample_names[k]; }).join(", "));
+      row("CPU threads",         p.nThreads);
+    } else if(String(p.marker || "").toUpperCase() === "SANGER"){
+      var oo = function(v){ return v === true ? "on" : (v === false ? "off" : ""); };
+      row("BLAST",               p.sanger_blast);
+      row("Locus (when unnamed)", p.sanger_target);
+      row("Read QC",             "≥ " + (p.sanger_min_length || 200) + " bp after trimming, mean Q ≥ " + (p.sanger_min_q || 20));
+      row("Species identity",    p.sanger_species_identity ? p.sanger_species_identity + " %" : "by locus (16S 98.65, ITS 98.41, else 99)");
+      row("Trees",               oo(p.sanger_tree) + (p.sanger_tree ? " · one per " + (p.sanger_tree_scope || "auto") + " · "
+                                  + (p.sanger_blast_refs === false ? "requested accessions only" : (p.sanger_tree_refs || 18) + " BLAST references") : ""));
+      row("Reference accessions", p.sanger_accessions);
+      row("Outgroup",            p.sanger_outgroup);
+      if(p.sanger_samples && p.sanger_samples.length)
+        row("Samples", p.sanger_samples.length + " sample × locus");
       row("CPU threads",         p.nThreads);
     } else if(p.marker === "ONT-16S" || p.marker === "ONT16S" || p.marker === "ONT"){
     /* Emu runs: only what emu_pipeline.py actually takes — the DADA2 fields
@@ -6735,6 +6754,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(!it) return go({name:"history"});
     if(!STATE.unlocked[key]) return renderLocked(it);
     if(key === "ONT-WGS") return renderWgsForm(it);
+    if(key === "Sanger") return renderSangerForm(it);
     return renderForm(it);
   }
 
@@ -9350,7 +9370,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   function jobOf(id){ return STATE.jobs.filter(function(x){ return x.job_id === id; })[0] || {}; }
   function repKind(id){
     var m = String(jobOf(id).marker || "").toUpperCase();
-    return m === "ONT-WGS" ? "wgs" : m === "POPGEN" ? "popgen" : "amplicon";
+    return m === "ONT-WGS" ? "wgs" : m === "POPGEN" ? "popgen" : m === "SANGER" ? "sanger" : "amplicon";
   }
   function openReport(jid, boxId){
     var box = document.getElementById(boxId);
@@ -9382,7 +9402,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(box.dataset.open === "1" && !R.busy) paint();
     }).catch(function(){ R.meta = {cols: [], G: {}}; });
     function loadSamples(id){
-      if(KIND === "popgen") return;
+      if(KIND === "popgen" || KIND === "sanger") return;
       var S = R.smp[id] || (R.smp[id] = {list:null, sel:{}, err:"", loading:false});
       if(S.list !== null || S.loading) return;
       S.loading = true;
@@ -9425,6 +9445,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             + 'Upload metadata there.</div>');
     }
     function samplesHtml(){
+      if(KIND === "sanger")
+        return '<div class="lab">Samples</div><div class="what">Every sample of the run. One sample\u2019s customer '
+          + 'report (MOLECULAR IDENTIFICATION REPORT) is on the results page.</div>';
       if(KIND === "popgen")
         return '<div class="lab">Samples</div><div class="what">The population statistics (PCA, tree, ADMIXTURE / '
           + 'STRUCTURE, Ho · He · FIS · FST, clonality) are computed over every sample of the run, so this '
@@ -9459,6 +9482,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       /* runs of the same kind; the job this was opened from is always listed, even if the job list was
          fetched before it finished. Population genomics: one run per report. */
       if(KIND === "popgen") return [jobOf(jid).job_id ? jobOf(jid) : {job_id:jid, job_name:jid, marker:"POPGEN"}];
+      if(KIND === "sanger") return [jobOf(jid).job_id ? jobOf(jid) : {job_id:jid, job_name:jid, marker:"SANGER"}];
       return STATE.jobs.filter(function(j){
         return (j.status === "completed" || j.job_id === jid) && repKind(j.job_id) === KIND; });
     }
@@ -9466,6 +9490,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(KIND === "wgs") return 'One run = the genome report of the ticked samples: identification against type '
         + 'strains, 16S, MLST and core-gene trees, AMR (AMRFinderPlus, CARD), virulence, plasmids, annotation and genome '
         + 'maps. Tick more ONT-WGS runs to put their isolates into one report.';
+      if(KIND === "sanger") return 'The Sanger report of this run: chromatogram QC, forward + reverse consensus, BLAST '
+        + 'identification and the phylogenetic trees, with methods and references.';
       if(KIND === "popgen") return 'The population-genomics report of this run: read mapping, SNPs, PCA, the ML tree, '
         + 'ADMIXTURE / STRUCTURE, diversity and FST, clonality.';
       return 'One run = full report (QC, charts, ASV table, diversity). '
@@ -9480,13 +9506,14 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     }
     function paint(){
       var list = runs();
-      var custPk = KIND !== "popgen";
+      var custPk = KIND !== "popgen" && KIND !== "sanger";
       box.innerHTML = '<div class="rep">'
         + '<h4>Build report</h4>'
         + '<div class="what">' + intro() + '</div>'
         + '<div class="lab">Report title</div>'
         + '<input type="text" id="repTitle" placeholder="' + (KIND === "wgs" ? "e.g. Whole-genome sequencing report — isolates BV, GM51"
-            : KIND === "popgen" ? "e.g. Population genomics of Pterocarpus" : "e.g. Reference database comparison")
+            : KIND === "popgen" ? "e.g. Population genomics of Pterocarpus"
+            : KIND === "sanger" ? "e.g. Molecular identification — U2BI-194" : "e.g. Reference database comparison")
         + '" value="' + esc(R.title) + '">'
         + '<div class="lab">File type</div><div class="segs">'
           + [["pdf", "PDF"], ["docx", "Word (.docx) — editable"]].map(function(f){
@@ -9504,7 +9531,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
               + '<input type="checkbox" id="repArch"' + (R.arch ? "" : " checked") + '>'
               + 'Leave out the Archaeal community section (a Bacteria-only project). Without it ticked the '
               + 'section appears only when archaeal reads were found.</label>' : "")
-        + (KIND === "popgen" ? "" :
+        + (KIND === "popgen" || KIND === "sanger" ? "" :
             '<div class="lab">Runs to include (' + R.pick.length + ')</div>'
           + '<div class="runs">' + (list.length ? list.map(function(j){
               var i = R.pick.indexOf(j.job_id), on = i >= 0;
@@ -9753,6 +9780,276 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
                                      + (fmt === "docx" ? ".docx" : ".pdf")); })
       .catch(function(e){ window.alert((fmt === "docx" ? "Word" : "PDF") + " report failed — " + (e.message || e)); })
       .then(function(){ if(btn){ btn.disabled = false; btn.textContent = label; } });
+  }
+
+  /* ═══ Sanger: chromatograms → consensus → BLAST → tree ═══════════════════
+     The backend pairs the .ab1 files (sample × locus, forward / reverse) from the request form
+     when the upload holds one, else from the file names; the table here shows that pairing and
+     every cell can be corrected before the run. */
+  var SG = null;
+  function sangerSpec(){
+    return [
+      {n:1, title:"Identification", why:"The consensus of every sample is searched with BLAST. Web searches go to NCBI (needs internet; a run waits in NCBI's queue, usually a few minutes). Uncultured / environmental records are never used for the call.",
+       fields:[
+         ["sanger_blast", "BLAST database", "select", "web:core_nt", [
+           ["web:core_nt", "NCBI core nucleotide (core_nt) — any locus"],
+           ["web:rRNA_typestrains/16S_ribosomal_RNA", "NCBI 16S rRNA of type strains (bacteria / archaea)"],
+           ["web:ITS_RefSeq_Fungi", "NCBI ITS RefSeq of fungal type / reference material"],
+           ["web:LSU_eukaryote_rRNA", "NCBI 28S / LSU (fungal type material)"],
+           ["web:SSU_eukaryote_rRNA", "NCBI 18S / SSU (eukaryotes)"],
+           ["local:16S_type", "Offline: NCBI 16S type material on this machine"],
+           ["none", "No BLAST (QC and consensus only)"]]],
+         ["sanger_target", "Locus when the names do not say", "text", "", "e.g. 16S rRNA — used for files like MH-518F.ab1 whose locus is not in the name"],
+         ["sanger_species_identity", "Species-level identity (%)", "num", "0", "0 = by locus: 16S 98.65, ITS 98.41, other loci 99"]
+       ]},
+      {n:2, title:"Phylogenetic tree", why:"References: the closest BLAST hits (type material first, one per species) plus the accession numbers you add above. MAFFT, query-anchored trimming, IQ-TREE with ModelFinder and 1000 UFBoot.",
+       fields:[
+         ["sanger_tree", "Build trees", "bool", "true", ""],
+         ["sanger_tree_scope", "One tree per", "select", "auto", [
+           ["auto", "locus, split by the samples' genus (auto)"], ["locus", "locus (all samples of a locus together)"],
+           ["sample", "sample"]]],
+         ["sanger_tree_refs", "BLAST references per tree", "int", "18", ""],
+         ["sanger_blast_refs", "Add BLAST references", "bool", "true", "off = only the accession numbers given"]
+       ]},
+      {n:3, title:"Read QC", why:"Ends are trimmed until a 20-base window reaches mean Q20; a read must keep this much to be used.",
+       fields:[
+         ["sanger_min_length", "Minimum length after trimming", "int", "200", "bp"],
+         ["sanger_min_q", "Minimum mean quality", "int", "20", "Q"]
+       ]}
+    ];
+  }
+
+  function renderSangerForm(it){
+    SG = {jobId:null, groups:[], files:[], form:{}, busy:false, err:"", picked:[]};
+    work.innerHTML =
+        '<div class="crumb">New job · ' + esc(it.label) + '</div>'
+      + '<h2 class="ttl">New ' + esc(it.label) + ' job</h2>'
+      + '<p class="sub">Sanger chromatograms (.ab1) of any primer pair. Add the request form (.xlsx) to the folder and the '
+      + 'sample names, primer pairs and reference accession numbers are read from it; otherwise samples are paired from '
+      + 'the file names (54-1-rbcL_1F + 54-1-rbcL724_R → sample 54-1, rbcL). Zip files of .ab1 are opened.</p>'
+      + '<div class="panel"><div class="sechdr"><h3>Input</h3><span class="hint">.ab1 files, the request form, or zips of them</span></div>'
+        + '<div class="grid2" style="padding-bottom:0"><div class="f"><label for="jn">Job name</label>'
+        + '<input type="text" id="jn" placeholder="e.g. U2BI-194"></div></div>'
+        + '<div class="up"><div class="drop"><div class="t">Folder on this computer</div>'
+          + '<div class="s">The delivery folder; .ab1 inside zip files are taken too. Files are linked, not copied.</div>'
+          + '<div class="pathrow"><input type="text" class="mono" id="sgPath" placeholder="C:\\Claude\\1.ResultNextgenApp\\Sanger_app\\input\\U2BI_195"></div>'
+          + '<div class="row"><button class="btn pri" id="sgUse">Use this folder</button><span class="s" id="sgPathState"></span></div></div>'
+        + '<div class="drop"><div class="t">Or upload</div><div class="s">.ab1 files, a .zip of them, and the request form (.xlsx).</div>'
+          + '<div class="row"><input type="file" id="sgIn" multiple accept=".ab1,.abi,.zip,.xlsx" hidden>'
+          + '<button class="btn pri" id="sgPick">Choose files</button><button class="btn" id="sgUp" disabled>Upload</button></div>'
+          + '<div class="s" id="sgUpState">Nothing chosen yet</div></div></div>'
+        + '<div class="pre" id="sgPre"></div></div>'
+      + '<div id="sgSamples"></div>'
+      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Reference accessions for the trees</h3>'
+        + '<span class="hint" id="sgAccHint">optional — filled from the request form when it lists any</span></div>'
+        + '<div class="grid2"><div class="f wide"><label for="sgAcc">Accession numbers</label>'
+        + '<textarea id="sgAcc" rows="2" class="mono" placeholder="CP114281.1, GU475462.1   — or per locus:  rbcL: MK123456.1, AB000001.1; matK: …"></textarea>'
+        + '<span class="note">Fetched from NCBI and trimmed to the region your samples cover (whole genomes too). Duplicates are dropped.</span></div>'
+        + '<div class="f"><label for="sgOut">Outgroup accession(s)</label><input type="text" id="sgOut" class="mono" placeholder="optional, e.g. NR_024570.1">'
+        + '<span class="note">Roots the tree; without one the tree is shown midpoint-rooted.</span></div></div></div>'
+      + '<div class="panel adv"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="sgBody">'
+        + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
+        + 'Pipeline settings<span class="hint">every value is recorded with the run</span></button>'
+        + '<div class="advbody" id="sgBody">' + sangerSpec().map(function(st){ return stepCard(st, [], it.key); }).join("") + '</div></div>'
+      + '<div id="runErr"></div><div class="runbar"><span class="msg" id="runMsg"></span><span class="sp"></span>'
+        + '<button class="btn pri" id="runBtn" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l14 8-14 8z"/></svg>Start analysis</button></div>';
+    var ab = document.getElementById("advBtn"), abody = document.getElementById("sgBody");
+    ab.addEventListener("click", function(){
+      var open = ab.getAttribute("aria-expanded") === "true";
+      ab.setAttribute("aria-expanded", String(!open)); abody.hidden = open;
+    });
+    var inp = document.getElementById("sgIn");
+    document.getElementById("sgPick").addEventListener("click", function(){ inp.click(); });
+    inp.addEventListener("change", function(){
+      SG.picked = Array.prototype.slice.call(inp.files); inp.value = "";
+      document.getElementById("sgUpState").textContent = SG.picked.length + " file(s) chosen — not uploaded yet";
+      document.getElementById("sgUp").disabled = !SG.picked.length;
+    });
+    document.getElementById("sgUp").addEventListener("click", sgUpload);
+    document.getElementById("sgUse").addEventListener("click", sgUseFolder);
+    document.getElementById("sgPath").addEventListener("keydown", function(ev){ if(ev.key === "Enter") sgUseFolder(); });
+    document.getElementById("runBtn").addEventListener("click", sgRun);
+    sgPreflight();
+    mountStepper("sgBody");
+  }
+
+  function sgAccept(j){
+    SG.jobId = j.job_id;
+    var S = j.sanger || {};
+    SG.files = S.files || [];
+    SG.form = S.form || {};
+    SG.groups = (S.groups || []).map(function(g){
+      return {key:g.key, sample:g.sample, locus:g.locus || "", F:g.F || "", R:g.R || "", extra:g.extra || [],
+              primers:g.primers || []};
+    });
+    var jn = document.getElementById("jn");
+    if(jn && !jn.value.trim() && j.source) jn.value = String(j.source).split(/[\\/]/).filter(Boolean).pop() || "";
+    var acc = document.getElementById("sgAcc");
+    if(acc && !acc.value.trim() && (SG.form.accessions || []).length){
+      acc.value = SG.form.accessions.join(", ");
+      document.getElementById("sgAccHint").textContent = "from the request form " + (SG.form.file || "") + " — edit freely";
+    }
+    var og = document.getElementById("sgOut");
+    if(og && !og.value.trim() && (SG.form.outgroup || []).length) og.value = SG.form.outgroup.join(", ");
+    sgPaint(); sgPreflight();
+  }
+
+  function sgUseFolder(){
+    var path = (document.getElementById("sgPath").value || "").trim(), st = document.getElementById("sgPathState");
+    if(!path || SG.busy) return;
+    SG.busy = true; SG.err = ""; st.textContent = "Reading the folder…";
+    fetch("/upload/from_path", {method:"POST", headers:{"Content-Type":"application/json"},
+                                body: JSON.stringify({path: path, input_type: "sanger"})})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(j){ sgAccept(j); st.textContent = (j.sanger && j.sanger.files || []).length + " chromatograms · linked"; })
+      .catch(function(e){ SG.err = "Folder not usable — " + (e.message || e); st.textContent = ""; })
+      .then(function(){ SG.busy = false; sgPreflight(); });
+  }
+
+  function sgUpload(){
+    if(!SG.picked.length || SG.busy) return;
+    SG.busy = true; SG.err = "";
+    var st = document.getElementById("sgUpState");
+    st.textContent = "Uploading…";
+    var fd = new FormData();
+    SG.picked.forEach(function(f){ fd.append("files", f, f.name); });
+    fetch("/upload", {method:"POST", body: fd})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(j){ sgAccept(j); st.textContent = "Uploaded · " + (j.files || []).length + " files"; })
+      .catch(function(e){ SG.err = "Upload failed — " + (e.message || e); st.textContent = "Upload failed"; })
+      .then(function(){ SG.busy = false; sgPreflight(); });
+  }
+
+  function sgPaint(){
+    var box = document.getElementById("sgSamples");
+    if(!box) return;
+    if(!SG.jobId){ box.innerHTML = ""; return; }
+    var opts = function(cur){
+      return '<option value="">—</option>' + SG.files.map(function(f){
+        return '<option value="' + esc(f) + '"' + (f === cur ? " selected" : "") + '>' + esc(f) + '</option>'; }).join("");
+    };
+    var used = {};
+    SG.groups.forEach(function(g){ if(g.F) used[g.F] = 1; if(g.R) used[g.R] = 1; });
+    var unused = SG.files.filter(function(f){ return !used[f]; });
+    var rows = SG.groups.map(function(g, i){
+      return '<tr><td><input type="text" data-sg="sample" data-i="' + i + '" value="' + esc(g.sample) + '" style="width:100%;min-width:90px"></td>'
+        + '<td><input type="text" data-sg="locus" data-i="' + i + '" value="' + esc(g.locus) + '" style="width:100%;min-width:80px"></td>'
+        + '<td><select data-sg="F" data-i="' + i + '" style="max-width:240px">' + opts(g.F) + '</select></td>'
+        + '<td><select data-sg="R" data-i="' + i + '" style="max-width:240px">' + opts(g.R) + '</select></td>'
+        + '<td><button class="btn" data-sgdel="' + i + '" title="Leave this row out">×</button></td></tr>';
+    }).join("");
+    box.innerHTML = '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Samples</h3><span class="hint">'
+      + SG.groups.length + ' sample × locus · ' + SG.files.length + ' chromatograms'
+      + (SG.form.file ? ' · request form ' + esc(SG.form.file) + ' (' + (SG.form.rows || 0) + ' rows)' : ' · paired from the file names')
+      + ' — every cell can be changed</span></div>'
+      + '<table class="parms samples"><thead><tr><th>Sample (as reported)</th><th>Locus</th><th>Forward read</th><th>Reverse read</th><th></th></tr></thead>'
+      + '<tbody>' + rows + '</tbody></table>'
+      + '<div style="padding:8px 14px"><button class="btn" id="sgAdd">Add a row</button>'
+      + (unused.length ? ' <span class="hint">not in any row: ' + unused.slice(0, 8).map(esc).join(", ") + (unused.length > 8 ? " …" : "") + '</span>' : "")
+      + '</div></div>';
+    Array.prototype.forEach.call(box.querySelectorAll("[data-sg]"), function(el){
+      el.addEventListener(el.tagName === "SELECT" ? "change" : "input", function(){
+        SG.groups[parseInt(el.dataset.i, 10)][el.dataset.sg] = el.value;
+        sgPreflight();
+        if(el.tagName === "SELECT") sgPaint();
+      });
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-sgdel]"), function(el){
+      el.addEventListener("click", function(){ SG.groups.splice(parseInt(el.dataset.sgdel, 10), 1); sgPaint(); sgPreflight(); });
+    });
+    document.getElementById("sgAdd").addEventListener("click", function(){
+      SG.groups.push({key:"ui|" + Date.now(), sample:"", locus:"", F:"", R:"", extra:[], primers:[]}); sgPaint(); sgPreflight();
+    });
+  }
+
+  function sgPreflight(){
+    var pre = document.getElementById("sgPre");
+    var rows = SG.groups.filter(function(g){ return g.F || g.R; });
+    var keys = rows.map(function(g){ return (g.sample || "").trim() + "|" + (g.locus || "").trim(); });
+    var dup = keys.filter(function(k, i){ return keys.indexOf(k) !== i; });
+    var blank = rows.some(function(g){ return !(g.sample || "").trim(); });
+    var single = rows.filter(function(g){ return !(g.F && g.R); }).length;
+    if(pre) pre.innerHTML = pf(SG.jobId ? rows.length > 0 : null, rows.length + " sample × locus ready",
+                               "No chromatogram paired", "No chromatograms yet")
+      + pf(rows.length ? !(dup.length || blank) : null, "Names unique per locus", dup.length ? "Duplicate: " + dup[0] : "A row has no sample name", "Names — nothing yet")
+      + (rows.length ? pf(single === 0, "Every sample has forward + reverse", single + " sample(s) with one read only (used alone)") : "");
+    var why = !SG.jobId ? "Choose the folder, or upload the .ab1 files." : !rows.length ? "No sample row with a chromatogram."
+            : blank ? "Every row needs a sample name." : dup.length ? "Two rows share sample + locus " + dup[0].replace("|", " / ") + "." : "";
+    var run = document.getElementById("runBtn"), msg = document.getElementById("runMsg");
+    if(run) run.disabled = !!why || SG.busy;
+    if(msg) msg.innerHTML = why ? esc(why) : "Ready — " + rows.length + " sample × locus into job <span class=\"mono\">" + esc(SG.jobId) + "</span>.";
+    var err = document.getElementById("runErr");
+    if(err) err.innerHTML = SG.err ? '<div class="note bad"><b>' + esc(SG.err) + '</b></div>' : "";
+  }
+
+  function sgRun(){
+    if(SG.busy || !SG.jobId) return;
+    var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "SANGER", sequencerType: "sanger",
+             sanger_accessions: (document.getElementById("sgAcc").value || "").trim(),
+             sanger_outgroup: (document.getElementById("sgOut").value || "").trim(),
+             sanger_samples: SG.groups.filter(function(g){ return g.F || g.R; }).map(function(g){
+               return {key:g.key, sample:(g.sample || "").trim(), locus:(g.locus || "").trim(), F:g.F || "", R:g.R || "",
+                       primers:g.primers || []}; }),
+             metadata: SG.groups.map(function(g){ return {sampleId: (g.sample || "").trim(), group: g.locus || "", description: ""}; })};
+    Array.prototype.forEach.call(document.querySelectorAll("#sgBody [data-k]"), function(el){
+      var k = el.dataset.k, v = el.value;
+      if(k.charAt(0) === "_") return;
+      if(el.dataset.bool)                  p[k] = (v === "true");
+      else if(el.dataset.kind === "int")   p[k] = parseInt(v, 10);
+      else if(el.dataset.kind === "num")   p[k] = parseFloat(v);
+      else                                 p[k] = v;
+    });
+    SG.busy = true; SG.err = "";
+    document.getElementById("runBtn").disabled = true;
+    document.getElementById("runMsg").textContent = "Starting…";
+    var jobId = SG.jobId;
+    fetch("/run/" + encodeURIComponent(jobId), {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(p)})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(){ SG.busy = false; return refreshJobs().then(function(){ go({name:"job", id:jobId}); }); })
+      .catch(function(e){ SG.busy = false; SG.err = "The backend refused this run — " + (e.message || e); sgPreflight(); });
+  }
+
+  function renderSangerResults(id){
+    var listed = STATE.jobs.filter(function(j){ return j.job_id === id; })[0] || {job_id:id};
+    var enc = encodeURIComponent(id);
+    work.innerHTML = '<div class="dhdr"><button class="back" id="backBtn">'
+        + '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 6l-6 6 6 6"/></svg>'
+        + 'Back to the job</button></div>'
+      + '<div class="tophead"><div class="thl"><h2 class="ttl">' + esc(listed.job_name || id) + ' — Sanger identification</h2>'
+      + '<p class="sub">Chromatogram QC, consensus, BLAST identification and trees. Each sample has its customer report '
+      + '(MOLECULAR IDENTIFICATION REPORT) below.</p></div><div class="thr">'
+        + '<a class="btn" href="/results/' + enc + '/sanger_report" target="_blank" rel="noopener">Open in new tab</a>'
+        + '<button class="btn" id="sgPdf">Report (PDF / Word)</button>'
+        + '<a class="btn pri" href="/results/' + enc + '/sanger_package.zip" title="One folder per sample: customer PDF, consensus, BLAST table, chromatograms, tree; plus the workbook and the full report">Delivery package (.zip)</a>'
+        + '<a class="btn" href="/download/' + enc + '">Everything (.zip)</a>'
+      + '</div></div><div id="sgRepBox"></div><div id="sgTab"><div class="panel"><div class="skel">Loading…</div></div></div>'
+      + '<div class="panel" style="padding:0;overflow:hidden;margin-top:14px"><iframe src="/results/' + enc + '/sanger_report" title="Sanger report" '
+      + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe></div>';
+    document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
+    document.getElementById("sgPdf").addEventListener("click", function(){ openReport(id, "sgRepBox"); });
+    api("/results/" + enc + "/sanger").then(function(D){
+      var col = {PASS:"var(--ok)", WARNING:"var(--warn)", FAIL:"var(--err)"};
+      var rows = (D.samples || []).map(function(r){
+        return '<tr><td><b>' + esc(r.sample) + '</b></td><td>' + esc(r.locus) + '</td>'
+          + '<td style="color:' + (col[r.qc] || "inherit") + '">' + esc(r.qc || "") + '</td>'
+          + '<td style="text-align:right">' + (r.length || 0) + '</td>'
+          + '<td>' + esc(r.call || "—") + (r.level ? '<br><span class="hint">' + esc(r.level) + '</span>' : "") + '</td>'
+          + '<td style="text-align:right">' + (r.identity != null ? Number(r.identity).toFixed(2) + " %" : "—") + '</td>'
+          + '<td class="mono">' + esc(r.accession || "") + '</td>'
+          + '<td><a href="/results/' + enc + '/sanger_sample/' + encodeURIComponent(r.id) + '.pdf">PDF</a> · '
+          + '<a href="/results/' + enc + '/sanger_report?sample=' + encodeURIComponent(r.id) + '" target="_blank" rel="noopener">view</a></td></tr>';
+      }).join("");
+      var trees = (D.trees || []).map(function(t){
+        return '<span class="file">' + (t.status === "ok"
+          ? '<a href="/results/' + enc + '/wgs_file/Tree/' + encodeURIComponent(t.dir) + '/' + (t.img || "tree.png") + '" target="_blank" rel="noopener">' + esc(t.name) + '</a> (' + esc(t.model || "") + ', ' + t.n_references + ' refs)'
+          : esc(t.name) + ': ' + esc(t.status || "")) + '</span>';
+      }).join("");
+      document.getElementById("sgTab").innerHTML = '<div class="panel"><div class="sechdr"><h3>Samples</h3><span class="hint">'
+        + esc((D.blast && D.blast.label) || "") + '</span></div><table class="dtab"><thead><tr><th>Sample</th><th>Locus</th><th>QC</th>'
+        + '<th style="text-align:right">Length</th><th>Identification</th><th style="text-align:right">Identity</th><th>Top hit</th>'
+        + '<th>Customer report</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        + (trees ? '<div class="files" style="padding:10px 14px">Trees: ' + trees + '</div>' : "") + '</div>';
+    }).catch(function(e){ document.getElementById("sgTab").innerHTML = '<div class="note bad">' + esc(e.message || e) + '</div>'; });
   }
 
   function renderWgsResults(id){
@@ -10203,6 +10500,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       ["QC · Bakta",     /CheckM2|Completeness|Bakta|annotation|Read-based/i],
       ["Trees · CARD",   /CARD|MLST tree|Core-gene|COG|CGView|typing trees/i],
       ["Report",           /Writing tables|Building report|Rebuilding|^Complete$|^Done$/i]
+    ],
+    "SANGER": [
+      ["Chromatograms",    /Reading the chromatograms|QC and merge/i],
+      ["BLAST",            /BLAST/i],
+      ["Trees",            /^Tree/i],
+      ["Report",           /Writing tables|Building the report|^Complete$/i]
     ]
   };
   function stageRows(M){
@@ -10298,7 +10601,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
      slowly; hover = what the pipeline does and its steps, click = its New job form; a running job
      sends dots along its strand. */
   var PIPE_SHORT = {"16S":"16S","12S":"12S","ITS1":"ITS1","ITS2":"ITS2","COX1":"COI","18S-nema":"18S",
-                    "PacBio":"HiFi","ONT-16S":"ONT","ONT-WGS":"WGS","PopGen":"SNP"};
+                    "PacBio":"HiFi","ONT-16S":"ONT","ONT-WGS":"WGS","PopGen":"SNP","Sanger":"ABI"};
   var PIPE_STEPS = {
     "16S":["Primer trimming (cutadapt)","Quality filtering and truncation","Error model + DADA2 denoising",
            "Pair merging + chimera removal","Taxonomy (SILVA)","Diversity and differential abundance",
@@ -10319,6 +10622,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
                "Abundance with Emu (rrnDB + NCBI)","Diversity","Report"],
     "ONT-WGS":["Chunk merging + read filtering","Assembly (Flye) + polishing (Medaka)","Species by ANI",
                "16S copies, MLST","AMR, virulence, plasmids","Annotation (Bakta)","Genome report"],
+    "Sanger":["Chromatogram QC and trimming (.ab1)","Forward + reverse consensus","BLAST identification (NCBI / local)",
+              "References: closest hits + requested accessions","MAFFT + IQ-TREE tree","Customer report per sample"],
     "PopGen":["Read QC (fastp)","Mapping to the reference (bwa-mem2)","Duplicate marking",
               "SNP calling (bcftools or GATK)","Filtering + LD pruning","PCA, ML tree, ADMIXTURE / STRUCTURE",
               "Ho · He · FIS · FST · clonality","Report (HTML / PDF)"]

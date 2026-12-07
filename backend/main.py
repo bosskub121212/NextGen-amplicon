@@ -319,6 +319,20 @@ class RunParams(BaseModel):
     controlSamples:     list[str] = []    # sample IDs that are blanks/negative controls
     mockSamples:        list[str] = []    # sample IDs that are mock communities (positive controls)
     mockStandard:       str   = "zymo_d6300"   # controls.STANDARDS key for the mock samples
+    # --- Sanger identification / phylogeny, marker "SANGER" → sanger_pipeline.py ---
+    sanger_blast:         str   = "web:core_nt"  # web:<NCBI db> | local:<db or FASTA> | none
+    sanger_target:        str   = ""        # locus when neither file names nor the form say (e.g. "16S rRNA")
+    sanger_accessions:    str   = ""        # reference accessions for the trees: "A, B" or "rbcL: A, B; matK: C"
+    sanger_outgroup:      str   = ""        # outgroup accession(s), same syntax
+    sanger_keep_uncultured: bool = False    # identification may use uncultured / environmental hits
+    sanger_tree:          bool  = True
+    sanger_tree_scope:    str   = "auto"    # auto (per locus, split by genus) | locus | sample
+    sanger_tree_refs:     int   = 18        # BLAST references per tree
+    sanger_blast_refs:    bool  = True      # off = trees from the requested accessions only
+    sanger_min_length:    int   = 200       # bp after end trimming
+    sanger_min_q:         int   = 20        # mean quality after trimming
+    sanger_species_identity: float = 0      # 0 = locus default (16S 98.65, ITS 98.41, else 99)
+    sanger_samples:       list  = []        # the sample table edited in the app [{key, sample, locus, F, R}]
     # --- Population genomics (SNP), marker "POPGEN" → popgen_pipeline.py ---
     pg_reference:       str   = ""        # FASTA path, a name in databases/popgen_refs/, or NCBI accession GCA_/GCF_
     pg_library:         str   = "wgs"       # wgs | ddrad (RAD-seq / GBS: no duplicate marking)
@@ -433,6 +447,52 @@ def classic_ui():
 
 # ── 1. Upload ─────────────────────────────────────────────────────────────────
 FASTQ_EXTS = (".fastq", ".fastq.gz", ".fq", ".fq.gz")
+# Sanger: chromatograms and the lab's request form
+SANGER_EXTS = (".ab1", ".abi", ".xlsx")
+
+
+def _sanger_preview(job_dir: Path, saved: list) -> dict:
+    """How sanger_pipeline.py will pair the chromatograms (sample × locus, F / R) — shown in
+    the form for correction — plus what the request form says."""
+    try:
+        import importlib
+        sp = importlib.import_module("sanger_pipeline")
+        importlib.reload(sp)
+        ab1 = [f for f in saved if f.lower().endswith((".ab1", ".abi"))]
+        form = {}
+        xl = [f for f in saved if f.lower().endswith(".xlsx") and not Path(f).name.startswith("~$")]
+        if xl:
+            form = sp.read_request_form(job_dir / xl[0])
+        groups = sp.group_reads(ab1, form)
+        return {"groups": groups, "form": {"file": xl[0] if xl else "", "sheet": form.get("sheet", ""),
+                                           "accessions": form.get("accessions", []),
+                                           "outgroup": form.get("outgroup", []),
+                                           "rows": len(form.get("samples", []))},
+                "files": ab1}
+    except Exception as e:
+        print(f"[upload] Sanger preview failed: {e}")
+        return {"groups": [], "form": {}, "files": [], "error": str(e)}
+
+
+def _sanger_blast(v: str) -> str:
+    """web:<db> as given; local:<name> → a FASTA / BLAST db under databases/sanger, or a path."""
+    v = (v or "web:core_nt").strip()
+    if v.startswith("local:"):
+        x = v[6:]
+        for cand in (Path(x), BASE_DIR / "databases" / "sanger" / x):
+            if cand.exists() or any(cand.parent.glob(cand.name + ".*")):
+                return f"local:{cand}"
+        if x == "16S_type":
+            try:
+                _dpf = BASE_DIR / "databases" / "db_paths.json"
+                dp = json.loads(_dpf.read_text()) if _dpf.exists() else {}
+            except Exception:
+                dp = {}
+            f16 = dp.get("ncbi_16s_type") or str(BASE_DIR / "databases" / "wgs" / "ncbi_16s" / "bacteria.16SrRNA.fna")
+            return f"local:{f16}"
+    return v
+
+
 # genome assemblies for ONT-WGS (annotation / typing without assembling again)
 ASM_EXTS = (".fasta", ".fa", ".fna", ".fas", ".fasta.gz", ".fa.gz", ".fna.gz")
 
@@ -520,7 +580,7 @@ async def upload_files(files: list[UploadFile] = File(...)):
                 with _zf.ZipFile(tmp_zip) as zf:
                     for member in zf.namelist():
                         bname = Path(member).name
-                        if not bname or not bname.lower().endswith(FASTQ_EXTS + ASM_EXTS):
+                        if not bname or not bname.lower().endswith(FASTQ_EXTS + ASM_EXTS + SANGER_EXTS):
                             continue
                         mdir = str(Path(member).parent)
                         mdir = "" if mdir == "." else mdir
@@ -544,8 +604,10 @@ async def upload_files(files: list[UploadFile] = File(...)):
     if folders:
         (job_dir / "upload_folders.json").write_text(json.dumps(folders, indent=1))
     _register_job(job_id, saved)
-    return {"job_id": job_id, "files": saved,
-            "wgs_groups": _wgs_groups_preview(job_dir, saved)}
+    res = {"job_id": job_id, "files": saved, "wgs_groups": _wgs_groups_preview(job_dir, saved)}
+    if any(f.lower().endswith((".ab1", ".abi")) for f in saved):
+        res["sanger"] = _sanger_preview(job_dir, saved)
+    return res
 
 
 class PathImportBody(BaseModel):
@@ -582,6 +644,8 @@ def upload_from_path(body: PathImportBody):
     fq = [f for f in files if f.name.lower().endswith(FASTQ_EXTS)]
     fa = [f for f in files if f.name.lower().endswith(ASM_EXTS)]
     kind = (body.input_type or "auto").lower()
+    if kind == "sanger":
+        return _sanger_from_path(src, files)
     found = sorted(fa if kind == "assembly" or (kind == "auto" and not fq) else fq,
                    key=lambda f: str(f))
     if not found:
@@ -607,6 +671,48 @@ def upload_from_path(body: PathImportBody):
     return {"job_id": job_id, "files": saved, "source": str(src),
             "total_mb": round(total / 1_048_576, 1),
             "wgs_groups": _wgs_groups_preview(job_dir, saved)}
+
+
+def _sanger_from_path(src: Path, files: list):
+    """Sanger delivery folder: .ab1 linked; .ab1 inside .zip files (as labs send them) copied out;
+    the first request form (.xlsx) linked too."""
+    import zipfile as _zf
+    ab1 = sorted((f for f in files if f.name.lower().endswith((".ab1", ".abi"))), key=lambda f: str(f))
+    zips = [f for f in files if f.name.lower().endswith(".zip")]
+    xl = sorted(f for f in files if f.name.lower().endswith(".xlsx") and not f.name.startswith("~$"))
+    job_id = str(uuid.uuid4())[:8]
+    job_dir = UPLOAD_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    saved, folders = [], {}
+    for f in ab1 + xl[:1]:
+        rel_dir = str(f.parent.relative_to(src.parent))
+        out_name = _unique_name(job_dir, f.name, rel_dir)
+        try:
+            (job_dir / out_name).symlink_to(f.resolve())
+        except OSError:
+            shutil.copy2(f, job_dir / out_name)
+        saved.append(out_name)
+        folders[out_name] = rel_dir
+    for z in zips:
+        try:
+            with _zf.ZipFile(z) as zf:
+                for m in zf.namelist():
+                    b = Path(m).name
+                    if b and b.lower().endswith((".ab1", ".abi")) and not m.startswith("__MACOSX"):
+                        out_name = _unique_name(job_dir, b, str(Path(m).parent))
+                        (job_dir / out_name).write_bytes(zf.read(m))
+                        saved.append(out_name)
+                        folders[out_name] = f"{z.name}/{Path(m).parent}"
+        except Exception as e:
+            print(f"[upload] {z}: {e}")
+    if not any(f.lower().endswith((".ab1", ".abi")) for f in saved):
+        return JSONResponse(status_code=400, content={
+            "error": "no_ab1", "message": f"No Sanger chromatograms (.ab1) under {src} (zip files included)"})
+    (job_dir / "upload_folders.json").write_text(json.dumps(folders, indent=1))
+    _register_job(job_id, saved, {"source_path": str(src)})
+    total = sum((job_dir / f).stat().st_size for f in saved)
+    return {"job_id": job_id, "files": saved, "source": str(src), "total_mb": round(total / 1_048_576, 1),
+            "sanger": _sanger_preview(job_dir, saved)}
 
 
 # ── 1b. Data preparation: read-orientation check / repair ─────────────────────
@@ -823,7 +929,7 @@ def prep_reorient(job_id: str, body: PrepBody):
 # ═══════════════════════════════════════════════════════════════════════════
 
 DADA2_TAXONOMY_MARKERS_EXCLUDED = ("ONT-16S", "ONT16S", "ONT", "PACBIO",
-                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN")
+                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN", "SANGER")
 
 
 _BLAST_LIMITS = ("fish", "vertebrates", "all")
@@ -1017,7 +1123,7 @@ async def run_analysis(job_id: str, params: RunParams):
         params.taxDatabase = {"ITS": "UNITE", "ITS1": "UNITE", "ITS2": "UNITE", "COX1": "MIDORI2",
                               "ONT-16S": "Emu database", "ONT16S": "Emu database",
                               "ONT": "Emu database", "ONT-WGS": "WGS databases",
-                              "POPGEN": "Reference genome"}.get(
+                              "POPGEN": "Reference genome", "SANGER": "NCBI BLAST"}.get(
                                   (params.marker or "").upper(), params.taxDatabase)
 
     # Snapshot the exact settings this run was submitted with, so it can be
@@ -1423,6 +1529,44 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             if not _on:
                 cmd += [_flag]
 
+    elif marker == "SANGER":
+        # ── Sanger chromatograms: QC, F+R consensus, BLAST, trees — sanger_pipeline.py ──
+        _pipe_kind = "sanger"
+        try:
+            _appv = json.loads((BASE_DIR.parent / "version.json").read_text())["version"]
+        except Exception:
+            _appv = ""
+        cmd = [
+            sys.executable, str(R_SCRIPTS_DIR.parent / "sanger_pipeline.py"),
+            "--input", input_dir, "--output", output_dir,
+            "--work_dir", str(Path(input_dir) / "_sanger_work"),
+            "--threads", str(params.nThreads), "--app_version", _appv,
+            "--blast", _sanger_blast(params.sanger_blast),
+            "--form", "auto",
+            "--tree_scope", params.sanger_tree_scope or "auto",
+            "--tree_reference_count", str(max(0, min(60, int(params.sanger_tree_refs or 18)))),
+            "--min_trimmed_length", str(max(50, int(params.sanger_min_length or 200))),
+            "--min_mean_q", str(max(5, int(params.sanger_min_q or 20))),
+        ]
+        if params.sanger_target:
+            cmd += ["--target", params.sanger_target]
+        if params.sanger_accessions:
+            cmd += ["--accessions", params.sanger_accessions]
+        if params.sanger_outgroup:
+            cmd += ["--outgroup", params.sanger_outgroup]
+        if params.sanger_keep_uncultured:
+            cmd += ["--keep_uncultured"]
+        if not params.sanger_tree:
+            cmd += ["--skip_tree"]
+        if not params.sanger_blast_refs:
+            cmd += ["--no_blast_refs"]
+        if params.sanger_species_identity and float(params.sanger_species_identity) > 0:
+            cmd += ["--species_identity", str(float(params.sanger_species_identity))]
+        if params.sanger_samples:
+            _sf = Path(input_dir) / "sanger_samples.json"
+            _sf.write_text(json.dumps(params.sanger_samples, ensure_ascii=False, indent=1))
+            cmd += ["--samples", str(_sf)]
+
     elif marker == "POPGEN":
         # ── Population genomics (SNP), reference-based — popgen_pipeline.py ─────
         # BAMs, per-sample reads and the calling parts stay on the upload side (_popgen_work), so the
@@ -1689,7 +1833,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
     # ── Read quality before the run (read_qc.py, a few seconds) ──────────────
     # Kept with the result so the report can show what the raw reads looked like
     # and whether truncLen matched them. Never stops a run.
-    if marker not in ("ONT-WGS", "POPGEN"):
+    if marker not in ("ONT-WGS", "POPGEN", "SANGER"):
         try:
             import read_qc
             with jobs_lock:
@@ -3288,6 +3432,31 @@ def build_report(req: ReportRequest):
             return JSONResponse(status_code=500, content={"error": f"PDF build failed: {e}"})
         return FileResponse(str(pdf_path), media_type="application/pdf", filename=pdf_path.name)
 
+    _sg_ids = [jid for jid in req.job_ids if (_out_of(jid) / "sanger_results.json").exists()]
+    if _sg_ids:
+        if len(_sg_ids) != 1 or len(req.job_ids) != 1:
+            return JSONResponse(status_code=400, content={"error": "A Sanger report covers one run on its own"})
+        jid = _sg_ids[0]
+        try:
+            sr = importlib.reload(importlib.import_module("sanger_report"))
+            doc = sr.build_html(_out_of(jid), title=req.title, company=req.company or "",
+                                subtitle=req.subtitle, samples=picks.get(jid) or None)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"error": f"Sanger report failed: {e}"})
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "", "sanger_report_" + ((jobs.get(jid) or {}).get("job_name") or jid).replace(" ", "_"))[:70]
+        if (req.format or "pdf").lower() in ("docx", "word"):
+            return _report_docx(doc, stem)
+        try:
+            from weasyprint import HTML as _WH
+            pdf_path = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{stem}.pdf"
+            pdf_path.parent.mkdir(exist_ok=True)
+            _WH(string=doc, base_url=str(_out_of(jid))).write_pdf(str(pdf_path))
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"error": f"PDF build failed: {e}"})
+        return FileResponse(str(pdf_path), media_type="application/pdf", filename=pdf_path.name)
+
     # ONT-WGS runs have their own report (genomes, not a taxonomy profile); several runs and a
     # choice of samples go into one report.
     _wgs_ids = [jid for jid in req.job_ids if (_out_of(jid) / "wgs_results.json").exists()]
@@ -3914,6 +4083,9 @@ def preview_tables(job_id: str):
     tables = sorted([f.name for f in tables_dir.glob("*.csv")]) if tables_dir.exists() else []
     plots  = sorted([f.name for f in plots_dir.glob("*.pdf")])  if plots_dir.exists()  else []
 
+    if (job_dir / "sanger_results.json").exists():
+        return {"tables": sorted(f.name for f in job_dir.glob("*.csv")), "plots": [],
+                "summary": None, "sanger": True}
     # ONT-WGS writes its tables at the job root and has no taxonomy plots.
     if (job_dir / "wgs_results.json").exists():
         return {
@@ -3982,6 +4154,133 @@ def wgs_report_html(job_id: str):
         if f.exists():
             return HTMLResponse(f.read_text(encoding="utf-8"))
         return JSONResponse(status_code=500, content={"error": f"report failed: {e}"})
+
+
+def _sanger_out(job_id: str):
+    out = Path((jobs.get(job_id) or {}).get("output_dir") or str(RESULTS_DIR / job_id))
+    return out if (out / "sanger_results.json").exists() else None
+
+
+@app.get("/results/{job_id}/sanger")
+def sanger_results(job_id: str):
+    """The run's summary for the job page: one row per sample × locus, the trees."""
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    D = json.loads((out / "sanger_results.json").read_text())
+    rows = []
+    for r in D["samples"]:
+        idn = r.get("identification") or {}
+        top = idn.get("top") or {}
+        rows.append({"id": r["id"], "sample": r["sample"], "locus": r["locus"], "qc": r.get("qc_status"),
+                     "assembly": r.get("assembly_status"), "length": r.get("consensus_length"),
+                     "level": idn.get("level", ""), "call": idn.get("call", ""),
+                     "identity": top.get("pident"), "coverage": top.get("query_coverage"),
+                     "accession": top.get("accession", ""), "tree": r.get("tree", ""),
+                     "warnings": r.get("warnings", [])})
+    trees = []
+    for k, v in (D.get("trees") or {}).items():
+        d = re.sub(r"[^A-Za-z0-9.-]+", "_", k).strip("_")
+        img = "tree.png" if (out / "Tree" / d / "tree.png").exists() else "tree.svg"
+        trees.append({"name": k, "status": v.get("status"), "model": v.get("model", ""),
+                      "n_references": v.get("n_references", 0), "dir": d, "img": img})
+    return {"samples": rows, "trees": trees, "blast": (D["summary"].get("blast") or {}),
+            "warnings": D["summary"].get("warnings", [])}
+
+
+@app.get("/results/{job_id}/sanger_report")
+def sanger_report_html(job_id: str, sample: str = ""):
+    """The whole-run report, or one sample's customer report (?sample=<id>), as a page."""
+    from fastapi.responses import HTMLResponse
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    try:
+        import importlib
+        sr = importlib.reload(importlib.import_module("sanger_report"))
+        co = "NextGen Network Corporation Company Limited"
+        html = (sr.build_sample_html(out, sample, company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or "")
+                if sample else sr.build_html(out, company=co))
+        return HTMLResponse(html)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"report failed: {e}"})
+
+
+@app.get("/results/{job_id}/sanger_sample/{sid}.pdf")
+def sanger_sample_pdf(job_id: str, sid: str):
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    try:
+        import importlib
+        sr = importlib.reload(importlib.import_module("sanger_report"))
+        html = sr.build_sample_html(out, sid, company="NextGen Network Corporation Company Limited",
+                                    order_id=(jobs.get(job_id) or {}).get("job_name") or "")
+        from weasyprint import HTML as _WH
+        pdf = out / "reports" / f"MOLECULAR_IDENTIFICATION_REPORT_{re.sub(r'[^A-Za-z0-9_.-]', '_', sid)}.pdf"
+        pdf.parent.mkdir(exist_ok=True)
+        _WH(string=html, base_url=str(out)).write_pdf(str(pdf))
+        return FileResponse(str(pdf), media_type="application/pdf", filename=pdf.name)
+    except ImportError:
+        return JSONResponse(status_code=501, content={"error": "weasyprint is not installed in the backend environment"})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"PDF failed: {e}"})
+
+
+@app.get("/results/{job_id}/sanger_package.zip")
+def sanger_package(job_id: str):
+    """Delivery: one folder per sample (customer PDF, consensus, BLAST table, chromatograms, its
+    tree) + the run-level workbook, FASTA and full report."""
+    out = _sanger_out(job_id)
+    if not out:
+        return JSONResponse(status_code=404, content={"error": "Not a Sanger result"})
+    import importlib
+    import tempfile
+    import zipfile as _zf
+    sr = importlib.reload(importlib.import_module("sanger_report"))
+    D = json.loads((out / "sanger_results.json").read_text())
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", (jobs.get(job_id) or {}).get("job_name") or job_id)
+    zpath = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{name}_Sanger.zip"
+    zpath.parent.mkdir(exist_ok=True)
+    co = "NextGen Network Corporation Company Limited"
+    try:
+        from weasyprint import HTML as _WH
+    except ImportError:
+        _WH = None
+    with _zf.ZipFile(zpath, "w", _zf.ZIP_DEFLATED) as z:
+        for f in ("Sanger_QC_Merge_Results.xlsx", "consensus_sequences.fasta"):
+            if (out / f).exists():
+                z.write(out / f, f"{name}/{f}")
+        try:
+            full = sr.build_html(out, company=co)
+            if _WH:
+                z.writestr(f"{name}/Sanger_report.pdf", _WH(string=full, base_url=str(out)).write_pdf())
+            else:
+                z.writestr(f"{name}/Sanger_report.html", full)
+        except Exception as e:
+            z.writestr(f"{name}/REPORT_ERROR.txt", str(e))
+        for r in D["samples"]:
+            base = f"{name}/{r['id']}"
+            sd = out / "samples" / r["id"]
+            if sd.is_dir():
+                for f in sd.iterdir():
+                    if f.is_file() and not f.name.endswith("_detail.svg"):
+                        z.write(f, f"{base}/{f.name}")
+            try:
+                html = sr.build_sample_html(out, r["id"], company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or "")
+                if _WH:
+                    z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.pdf", _WH(string=html, base_url=str(out)).write_pdf())
+                else:
+                    z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.html", html)
+            except Exception as e:
+                z.writestr(f"{base}/REPORT_ERROR.txt", str(e))
+            t = r.get("tree")
+            td = out / "Tree" / re.sub(r"[^A-Za-z0-9.-]+", "_", t or "").strip("_") if t else None
+            if td and td.is_dir():
+                for f in td.iterdir():
+                    if f.is_file() and not f.name.startswith("round"):
+                        z.write(f, f"{base}/Tree/{f.name}")
+    return FileResponse(str(zpath), media_type="application/zip", filename=zpath.name)
 
 
 @app.get("/results/{job_id}/wgs_files")
