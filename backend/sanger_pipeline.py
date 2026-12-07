@@ -973,6 +973,70 @@ def parse_blast_xml(xml: str) -> dict:
     return out
 
 
+def _binomial(name: str) -> bool:
+    w = (name or "").split()
+    return len(w) >= 2 and w[0][:1].isupper() and w[1][:1].islower() and w[1] not in ("sp.", "cf.", "aff.", "x")
+
+
+def current_names(hits: list[dict], work: Path | None = None) -> dict:
+    """GenBank titles keep the name a record was submitted under; NCBI Taxonomy follows later
+    revisions (Baphicacanthus cusia → Strobilanthes cusia). accession → taxid (nuccore esummary)
+    → current scientific name (taxonomy esummary), cached. Each renamed hit keeps the submitted
+    name in 'species_submitted'. Returns {submitted: current}; {} when NCBI is not reachable."""
+    accs = list(dict.fromkeys(h["accession"] for h in hits if h.get("accession")
+                              and not re.match(r"(?i)uncultured|unidentified|environmental", h.get("title", ""))))
+    if not accs:
+        return {}
+    cf = _cache_dir() / "current_names.json"
+    try:
+        cache = json.loads(cf.read_text())
+    except Exception:
+        cache = {}
+    need = [a for a in accs if a not in cache]
+    try:
+        for i in range(0, len(need), 150):
+            part = need[i:i + 150]
+            js = json.loads(_http(EUTILS + "esummary.fcgi", {"db": "nuccore", "id": ",".join(part),
+                                                             "retmode": "json", "tool": NCBI_TOOL, "email": NCBI_EMAIL}, timeout=60))
+            res = js.get("result") or {}
+            tax = {}
+            for uid in res.get("uids", []):
+                d = res.get(uid) or {}
+                a = d.get("accessionversion") or ""
+                if a and d.get("taxid"):
+                    tax[a] = str(d["taxid"])
+            names = {}
+            ids = sorted(set(tax.values()))
+            if ids:
+                tj = json.loads(_http(EUTILS + "esummary.fcgi", {"db": "taxonomy", "id": ",".join(ids),
+                                                                 "retmode": "json", "tool": NCBI_TOOL, "email": NCBI_EMAIL}, timeout=60))
+                tr = tj.get("result") or {}
+                for uid in tr.get("uids", []):
+                    names[uid] = (tr.get(uid) or {}).get("scientificname", "")
+            for a in part:
+                cache[a] = names.get(tax.get(a, ""), "")
+            time.sleep(0.4)
+    except Exception as e:
+        warn(f"current NCBI Taxonomy names not checked ({e}) — species names as in the GenBank titles")
+        return {}
+    try:
+        cf.write_text(json.dumps(cache))
+    except Exception:
+        pass
+    renamed = {}
+    for h in hits:
+        cur = cache.get(h.get("accession", ""), "")
+        old = h.get("species", "")
+        if not cur or not _binomial(cur) or not _binomial(old) or cur == old:
+            continue
+        # a subspecies / variety of the same species is not a rename
+        if " ".join(cur.split()[:2]) == " ".join(old.split()[:2]):
+            continue
+        h["species_submitted"], h["species"] = old, cur
+        renamed[old] = cur
+    return renamed
+
+
 def identify(hits: list[dict], P: dict, locus: str, exclude_uncultured: bool = True) -> dict:
     """Top hit and the call: species / genus / above genus, with ties between species."""
     sp_t, ge_t = LOCUS_THRESHOLDS.get(locus.split()[0] if locus else "", (P["SPECIES_IDENTITY"], P["GENUS_IDENTITY"]))
@@ -1301,6 +1365,7 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
         named = re.sub(rf"(?<=[(,]){re.escape(k)}(?=:)",
                        "'" + labels[k].replace("'", "") + (" (T)" if k in types else "") + "'", named)
     (tdir / ("tree_rooted_ufboot.nwk" if ogs else "tree_midpoint_ufboot.nwk")).write_text(named + "\n")
+    write_csv(tdir / "branch_length_audit.csv", branch_audit(root, labels))
     svg = svg_tree(disp, labels, kinds, title=f"{locus} — maximum likelihood ({model or 'IQ-TREE'})",
                    types=types)
     (tdir / "tree.svg").write_text(svg)
@@ -1308,6 +1373,27 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
     res.update({"status": "ok", "model": model, "rooting": rooted, "newick": disp,
                 "files": {"svg": str(tdir / "tree.svg"), "png": str(tdir / "tree.png")}})
     return res
+
+
+def branch_audit(root, labels: dict) -> list[dict]:
+    """Every branch: node (sample / reference name, INTERNAL), terminal, length (substitutions /
+    site) and a flag — LONG when > 5 × the median terminal branch and > 0.02 (a misidentified or
+    poor reference, a contaminated or chimeric read), ZERO when < 1e-5 (identical sequences)."""
+    rows = []
+
+    def walk(n):
+        for c in n.children:
+            rows.append({"node": labels.get(c.name, c.name) if not c.children else "INTERNAL",
+                         "terminal": not c.children, "branch_length_subs_per_site": round(c.length, 10)})
+            walk(c)
+    walk(root)
+    term = sorted(r["branch_length_subs_per_site"] for r in rows if r["terminal"])
+    med = term[len(term) // 2] if term else 0.0
+    for r in rows:
+        bl = r["branch_length_subs_per_site"]
+        r["flag"] = ("LONG — check before release" if bl > 0.02 and bl > 5 * max(med, 1e-6)
+                     else "ZERO (identical)" if bl < 1e-5 else "OK")
+    return rows
 
 
 def svg_tree(newick: str, labels: dict, kinds: dict, w: int = 760, title: str = "",
@@ -1407,7 +1493,8 @@ def alignment_descriptions(hits: list[dict]) -> list[dict]:
     """The columns of NCBI's 'Alignment-Descriptions.csv' download."""
     return [{"Description": h["title"], "Scientific Name": h["species"], "Max Score": round(h["bitscore"]),
              "Total Score": round(h.get("total_score") or h["bitscore"]),
-             "Query Cover": f"{h['query_coverage']:.0f}%", "E value": f"{h['evalue']:.3g}",
+             "Query Cover": f"{h['query_coverage']:.0f}%",
+             "E value": "0.0" if not h["evalue"] else f"{h['evalue']:.0e}",
              "Per. ident": f"{h['pident']:.2f}", "Acc. Len": h["subject_length"],
              "Accession": h["accession"]} for h in hits]
 
@@ -1683,6 +1770,10 @@ def main(argv=None) -> int:
             warn(f"BLAST failed: {e}")
             blast_info["error"] = str(e)
             parsed = {}
+        renamed = current_names([h for v in parsed.values() for h in v.get("hits", [])], work)
+        if renamed:
+            blast_info["renamed"] = renamed
+            log("  current NCBI Taxonomy names: " + "; ".join(f"{a} → {b}" for a, b in list(renamed.items())[:8]))
         for r in ok:
             hits = (parsed.get(r["id"]) or {}).get("hits", [])
             r["hits"] = hits
@@ -1766,7 +1857,8 @@ def main(argv=None) -> int:
                           "tree_status": r.get("tree_status", ""), "warnings": " | ".join(r["warnings"])})
     hit_rows = [dict(sample=r["sample"], target=r["locus"], rank=i + 1,
                      **{k: h[k] for k in ("accession", "species", "strain", "pident", "query_coverage", "alignment_length",
-                                          "evalue", "bitscore", "type_material", "title")})
+                                          "evalue", "bitscore", "type_material", "title")},
+                     name_in_genbank_title=h.get("species_submitted", ""))
                 for r in ok for i, h in enumerate(r.get("hits") or [])]
     ref_rows = [dict(tree=locus, **{k: h.get(k, "") for k in ("accession", "species", "strain", "source", "pident",
                                                                "query_coverage", "type_material", "title")},
@@ -1873,6 +1965,7 @@ iqtree_ml.*                          IQ-TREE output (.treefile, .iqtree report, 
 tree_*_ufboot.nwk                    tree with sample / reference names and UFBoot support
 tree.png / tree.svg                  tree figure (purple circles = UFBoot, samples in orange)
 post_alignment_qc.csv                identity / coverage of every reference against the samples
+branch_length_audit.csv              every branch length, long / zero branches flagged
 """
 
 

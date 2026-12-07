@@ -680,12 +680,26 @@ def _sanger_from_path(src: Path, files: list):
     ab1 = sorted((f for f in files if f.name.lower().endswith((".ab1", ".abi"))), key=lambda f: str(f))
     zips = [f for f in files if f.name.lower().endswith(".zip")]
     xl = sorted(f for f in files if f.name.lower().endswith(".xlsx") and not f.name.startswith("~$"))
+    if not xl:
+        # the .ab1 folder picked, the request form one or two levels up (U2BI_195/<code>/<code>/*.ab1
+        # with U2BI_195/U2BI-194.xlsx): take the nearest form above
+        for up in list(src.parents)[:3]:
+            try:
+                xl = sorted(f for f in up.iterdir() if f.is_file() and f.name.lower().endswith(".xlsx")
+                            and not f.name.startswith("~$"))
+            except OSError:
+                xl = []
+            if xl:
+                break
     job_id = str(uuid.uuid4())[:8]
     job_dir = UPLOAD_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     saved, folders = [], {}
     for f in ab1 + xl[:1]:
-        rel_dir = str(f.parent.relative_to(src.parent))
+        try:
+            rel_dir = str(f.parent.relative_to(src.parent))
+        except ValueError:                       # the form found above the chosen folder
+            rel_dir = ""
         out_name = _unique_name(job_dir, f.name, rel_dir)
         try:
             (job_dir / out_name).symlink_to(f.resolve())
@@ -3440,7 +3454,8 @@ def build_report(req: ReportRequest):
         try:
             sr = importlib.reload(importlib.import_module("sanger_report"))
             doc = sr.build_html(_out_of(jid), title=req.title, company=req.company or "",
-                                subtitle=req.subtitle, samples=picks.get(jid) or None)
+                                subtitle=req.subtitle, samples=picks.get(jid) or None,
+                                order_id=(jobs.get(jid) or {}).get("job_name") or "")
         except ValueError as e:
             return JSONResponse(status_code=400, content={"error": str(e)})
         except Exception as e:
@@ -4200,7 +4215,7 @@ def sanger_report_html(job_id: str, sample: str = ""):
         sr = importlib.reload(importlib.import_module("sanger_report"))
         co = "NextGen Network Corporation Company Limited"
         html = (sr.build_sample_html(out, sample, company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or "")
-                if sample else sr.build_html(out, company=co))
+                if sample else sr.build_html(out, company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or ""))
         return HTMLResponse(html)
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"report failed: {e}"})
@@ -4261,7 +4276,8 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
     """The lab's customer delivery (Example_result/U2BI-180): <order>/ holding, per sample × locus,
     Alignment-Descriptions.csv, MOLECULAR IDENTIFICATION REPORT.pdf, U2Bio_Sanger_QC_Merge_Results.xlsx,
     U2Bio_Sanger_QC_Merge_Results_consensus.fasta and Tree/. One sample × locus: those files directly
-    in <order>/ (exactly the example); several: a folder each, plus the whole order's workbook and FASTA."""
+    in <order>/ (exactly the example); several: a folder each, plus the whole order's workbook and FASTA.
+    Beside <order>/: Report/ with the order's summary report and every customer report."""
     import importlib
     import zipfile as _zf
     from collections import OrderedDict
@@ -4313,12 +4329,24 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
                        for r in rs if r.get("consensus"))
 
     flat = len(samples) == 1
-    st["n"] = len(samples)
+    st["n"] = len(samples) + 1
     with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
         if not flat:
             workbook(work / "all.xlsx", samples)
             z.write(work / "all.xlsx", f"{name}/{SG_PREFIX}.xlsx")
             z.writestr(f"{name}/{SG_PREFIX}_consensus.fasta", fasta(samples))
+        # Report/ beside the order folder: the whole order's summary report and every customer
+        # report of the order in one place (the same PDFs as in the sample folders)
+        st["label"] = "summary report"
+        try:
+            full = sr.build_html(out, company=co, order_id=order, detail=False)
+            if _WH:
+                z.writestr("Report/Sanger_Summary_Report.pdf", _WH(string=full, base_url=str(out)).write_pdf())
+            else:
+                z.writestr("Report/Sanger_Summary_Report.html", full)
+        except Exception as e:
+            z.writestr("Report/REPORT_ERROR.txt", str(e))
+        st["done"] = 1
         for i, r in enumerate(samples):
             st["label"] = r["id"]
             base = name if flat else f"{name}/{r['id']}"
@@ -4328,9 +4356,12 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
             try:
                 html = sr.build_sample_html(out, r["id"], company=co, order_id=order)
                 if _WH:
-                    z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.pdf", _WH(string=html, base_url=str(out)).write_pdf())
+                    pdf = _WH(string=html, base_url=str(out)).write_pdf()
+                    z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.pdf", pdf)
+                    z.writestr(f"Report/{r['id']}_MOLECULAR IDENTIFICATION REPORT.pdf", pdf)
                 else:
                     z.writestr(f"{base}/MOLECULAR IDENTIFICATION REPORT.html", html)
+                    z.writestr(f"Report/{r['id']}_MOLECULAR IDENTIFICATION REPORT.html", html)
             except Exception as e:
                 z.writestr(f"{base}/REPORT_ERROR.txt", str(e))
             wb = work / f"s{i}.xlsx"
@@ -4344,7 +4375,7 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
                 for f in sorted(td.iterdir()):
                     if f.is_file() and not f.name.startswith("round"):
                         z.write(f, f"{base}/Tree/{f.name}")
-            st["done"] = i + 1
+            st["done"] = i + 2
     shutil.rmtree(work, ignore_errors=True)
     os.replace(tmp, zpath)
     return zpath

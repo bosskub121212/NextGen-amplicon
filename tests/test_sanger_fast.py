@@ -160,10 +160,56 @@ def main():
         check("full report: summary, chromatogram QC, BLAST table, methods",
               "Sanger sequencing" in full and "S1-16S-27F.ab1" in full and "NR_075005.2" in full
               and "Kim et al. 2014" in full and "No tree" in full)
+        (tmp / "c.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 134" width="760" height="134"></svg>')
+        check("report figures get an explicit height (no SVG stretched to a whole page)",
+              "width:170mm;height:30.0mm" in SR._svg(tmp / "c.svg", 170))
+        compact = SR.build_html(out, detail=False, order_id="U2BI-1")
+        check("order summary report (delivery): summary + methods, no chromatogram pages, order ID in the header",
+              "U2BI-1" in compact and "Methods" in compact and "S1-16S-27F.ab1" not in compact
+              and len(compact) < len(full))
         one_html = SR.build_sample_html(out, "S1_16S_rRNA")
         check("customer report: sample info, top hit, conclusion, consensus",
               "MOLECULAR IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F / 1492R" in one_html
               and "<i>Bacillus</i>" in one_html and m["consensus"][:60] in one_html)
+
+        # ── names: current NCBI Taxonomy (offline: _http replaced) ─────────
+        _real = SP._http
+
+        def _fake(url, data=None, timeout=0):
+            if data and data.get("db") == "nuccore":
+                return json.dumps({"result": {"uids": ["1", "2"], "1": {"accessionversion": "KT1.1", "taxid": 222},
+                                              "2": {"accessionversion": "PX2.1", "taxid": 222}}})
+            return json.dumps({"result": {"uids": ["222"], "222": {"scientificname": "Strobilanthes cusia"}}})
+        SP._http = _fake
+        import os as _os2
+        _os2.environ["NGAMP_SANGER_CACHE"] = str(tmp / "cache")
+        try:
+            hh = [{"accession": "KT1.1", "title": "Baphicacanthus cusia voucher B1 psbA", "species": "Baphicacanthus cusia"},
+                  {"accession": "PX2.1", "title": "Strobilanthes cusia isolate Sc66 chloroplast", "species": "Strobilanthes cusia"}]
+            ren = SP.current_names(hh)
+        finally:
+            SP._http = _real
+        check("synonym: a record submitted under an old name gets the current NCBI Taxonomy name",
+              ren == {"Baphicacanthus cusia": "Strobilanthes cusia"} and hh[0]["species"] == "Strobilanthes cusia"
+              and hh[0]["species_submitted"] == "Baphicacanthus cusia" and "species_submitted" not in hh[1], (ren, hh))
+        check("Alignment-Descriptions: E value written like NCBI (0.0)",
+              SP.alignment_descriptions([{"title": "x", "species": "y", "bitscore": 900.0, "total_score": 900.0,
+                                          "query_coverage": 100.0, "evalue": 0.0, "pident": 99.5, "subject_length": 1,
+                                          "accession": "A1.1"}])[0]["E value"] == "0.0")
+        check("customer report without a form: primer names from the file names",
+              SR.primers_from_files({"sample": "54-19", "F_file": "54-19-trnH-psbA_F.ab1",
+                                     "R_file": "54-19-trnH-psbAR.ab1"}) == "trnH-psbA_F / trnH-psbAR")
+        cg = SR.conclusion({"sample": "X", "locus": "trnH-psbA", "identification": {
+            "level": "genus (ambiguous)", "call": "Baphicacanthus / Strobilanthes (genus unresolved)",
+            "top": {"species": "Baphicacanthus cusia", "strain": "", "pident": 99.8, "query_coverage": 100}}})
+        check("conclusion: genus (ambiguous) says several genera match (not 'below the genus threshold')",
+              "more than one genus" in cg and "below the genus threshold" not in cg, cg)
+        import wgs_taxonomy as _WT
+        aud = SP.branch_audit(_WT.parse_newick("((Q1:0.001,R1:0.002):0.001,(R2:0.001,R3:0.4):0.002);"),
+                              {"Q1": "sample", "R1": "ref one", "R2": "ref two", "R3": "far ref"})
+        check("branch_length_audit: a long branch is flagged",
+              any(r["node"] == "far ref" and r["flag"].startswith("LONG") for r in aud)
+              and any(r["node"] == "sample" and r["flag"] == "OK" for r in aud), aud)
 
         # ── customer delivery zip (layout of the lab's Example_result) ───────
         main_py = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
@@ -176,11 +222,26 @@ def main():
         zp = ns["_sg_pkg_build"]("J1", out, st)
         names = _zf.ZipFile(zp).namelist()
         check("delivery zip: one sample = the example's flat folder (report, workbook, FASTA)",
-              zp.name == "U2BI-1.zip" and st.get("done") == 1
+              zp.name == "U2BI-1.zip" and st.get("done") == st.get("n") == 2
               and any(n.startswith("U2BI-1/MOLECULAR IDENTIFICATION REPORT.") for n in names)
               and "U2BI-1/U2Bio_Sanger_QC_Merge_Results.xlsx" in names
               and "U2BI-1/U2Bio_Sanger_QC_Merge_Results_consensus.fasta" in names,
               names)
+        D2 = json.loads((out / "sanger_results.json").read_text())
+        r2 = json.loads(json.dumps(D2["samples"][0])); r2["id"], r2["sample"] = "S2_16S_rRNA", "S2"
+        D2["samples"].append(r2)
+        (out / "sanger_results.json").write_text(json.dumps(D2, default=str))
+        ns["_SG_PKG"].clear()
+        zp2 = ns["_sg_pkg_build"]("J1", out, {})
+        n2 = _zf.ZipFile(zp2).namelist()
+        check("delivery zip: several samples = a folder each + the order's workbook and FASTA; Report/ beside it",
+              any(n.startswith("Report/Sanger_Summary_Report.") for n in n2)
+              and any(n.startswith("Report/S2_16S_rRNA_MOLECULAR IDENTIFICATION REPORT.") for n in n2)
+              and "U2BI-1/U2Bio_Sanger_QC_Merge_Results.xlsx" in n2
+              and any(n.startswith("U2BI-1/S2_16S_rRNA/MOLECULAR IDENTIFICATION REPORT.") for n in n2), n2)
+        D2["samples"].pop()
+        (out / "sanger_results.json").write_text(json.dumps(D2, default=str))
+        zp = ns["_sg_pkg_build"]("J1", out, {})
         check("delivery zip: cached (ready) until the results change",
               ns["_sg_pkg_view"]("J1", out)["state"] == "ready")
         _os.utime(out / "sanger_results.json")

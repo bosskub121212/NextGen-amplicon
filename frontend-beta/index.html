@@ -2674,7 +2674,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     row("Manual sample map",   (p.sampleFileMap && Object.keys(p.sampleFileMap).length) ? "yes" : "no");
     row("Reads re-oriented",   D.reoriented ? "yes" : "");
     }
-    if(p.marker !== "ONT-WGS"){
+    if(p.marker !== "ONT-WGS" && p.marker !== "SANGER"){     /* amplicon-only rows */
       var csv = function(v){ return Array.isArray(v) ? v.join(", ") : (v || ""); };
       row("Negative controls",   csv(p.controlSamples));
       row("Mock community",      csv(p.mockSamples) ? csv(p.mockSamples) + " · " + (p.mockStandard || "") : "");

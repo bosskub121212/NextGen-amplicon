@@ -73,7 +73,12 @@ def _svg(path: Path, width_mm: int = 170) -> str:
         s = path.read_text()
     except OSError:
         return ""
-    s = re.sub(r'width="\d+" height="\d+"', f'style="width:{width_mm}mm;height:auto"', s, count=1)
+    # an explicit height: WeasyPrint gives an SVG with height:auto the height of the whole page,
+    # which put every chromatogram on a page of its own
+    m = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', s)
+    hm = width_mm * float(m.group(2)) / float(m.group(1)) if m and float(m.group(1)) else None
+    style = f"width:{width_mm}mm;height:{hm:.1f}mm" if hm else f"width:{width_mm}mm;height:auto"
+    s = re.sub(r'width="[\d.]+" height="[\d.]+"', f'style="{style};display:block"', s, count=1)
     return s
 
 
@@ -199,7 +204,10 @@ def section_tree(name: str, t: dict, out: Path) -> str:
 
 
 def build_html(out_dir, title=None, company: str = "", app: str = "NextGen-Amplicon", subtitle=None,
-               samples=None) -> str:
+               samples=None, order_id: str = "", detail: bool = True) -> str:
+    """The run report. detail=False: summary, trees, methods and references only — no per-sample
+    chromatogram pages (the order summary of the customer delivery; the full one runs to ~5 pages
+    per sample × locus)."""
     out = Path(out_dir)
     D = load(out)
     S, rs, trees = D["summary"], D["samples"], D.get("trees") or {}
@@ -210,7 +218,7 @@ def build_html(out_dir, title=None, company: str = "", app: str = "NextGen-Ampli
             raise ValueError("none of the chosen samples is in this run")
         trees = {k: v for k, v in trees.items() if set(v.get("samples", [])) & {r["id"] for r in rs}}
     title = title or "Sanger sequencing — identification and phylogeny"
-    job = S.get("job_name") or out.name
+    job = order_id or S.get("job_name") or out.name
     if S.get("app_version") and " v" not in app:
         app = f"{app} v{S['app_version']}"
     ok = [r for r in rs if r.get("consensus")]
@@ -241,7 +249,7 @@ def build_html(out_dir, title=None, company: str = "", app: str = "NextGen-Ampli
     gen = [w for w in S.get("warnings", []) if not w.startswith("[")]
     if gen:
         body.append('<div class="note"><b>Run notes:</b><ul>' + "".join(f"<li>{esc(w)}</li>" for w in gen) + "</ul></div>")
-    for i, r in enumerate(rs, 1):
+    for i, r in enumerate(rs if detail else [], 1):
         body.append(section_sample(r, out, i))
     for name, t in trees.items():
         body.append(section_tree(name, t, out))
@@ -306,8 +314,7 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
     idn = r.get("identification") or {}
     top = idn.get("top") or {}
     date = datetime.now().strftime("%d %B %Y")
-    prim = " / ".join(r.get("primers") or []) or " / ".join(
-        x for x in (Path(r.get("F_file") or "").stem, Path(r.get("R_file") or "").stem) if x)
+    prim = " / ".join(r.get("primers") or []) or primers_from_files(r)
     sp = (top.get("species") or "").split()
     genus = sp[0] if sp else "—"
     species = idn.get("call") if idn.get("level") == "species" else (
@@ -332,6 +339,11 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
                            f"{round(h['alignment_length'] * h['pident'] / 100)}/{h['alignment_length']}",
                            pct(h["pident"], 2)] for h in hits]))
     body.append(f'<div class="note" style="margin-top:4mm"><b>CONCLUSION:</b> {conclusion(r)}</div>')
+    ren = {h["species_submitted"]: h["species"] for h in (r.get("hits") or [])[:20] if h.get("species_submitted")}
+    if ren:
+        body.append("<p class='dim' style='font-size:8pt'>Species names follow the current NCBI Taxonomy; GenBank "
+                    "titles keep the name a record was submitted under: "
+                    + "; ".join(f"{ital(a)} = {ital(b)}" for a, b in list(ren.items())[:4]) + ".</p>")
     if r.get("warnings"):
         body.append("<p class='dim' style='font-size:8pt'>" + "; ".join(esc(w) for w in r["warnings"]) + ".</p>")
     tname = r.get("tree")
@@ -360,6 +372,20 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
             f'padding: 0 6mm; }} }}</style></head><body>' + "\n".join(body) + "</body></html>")
 
 
+def primers_from_files(r: dict) -> str:
+    """No request form: the primer part of the file names (54-19-trnH-psbA_F → trnH-psbA_F)."""
+    out = []
+    for k in ("F_file", "R_file"):
+        st = Path(r.get(k) or "").stem
+        if not st:
+            continue
+        smp = str(r.get("sample") or "")
+        if smp and st.lower().startswith(smp.lower()):
+            st = st[len(smp):].lstrip(" _-.") or st
+        out.append(st)
+    return " / ".join(out)
+
+
 def conclusion(r: dict) -> str:
     idn = r.get("identification") or {}
     top = idn.get("top") or {}
@@ -376,7 +402,13 @@ def conclusion(r: dict) -> str:
                     f"sample is identified as <b>{ital(idn['genus'] + ' sp.')}</b>; another locus is needed to name the species.")
     if lvl == "genus":
         return s + f"The identity is below the species threshold: identified as <b>{ital(idn['call'])}</b>."
-    return s + "The identity is below the genus threshold; the sample could not be identified reliably."
+    if lvl == "genus (ambiguous)":
+        gs = [x.strip() for x in str(idn.get("call", "")).replace("(genus unresolved)", "").split("/") if x.strip()]
+        return s + (f"Records of more than one genus ({', '.join(ital(g) for g in gs[:4])}) match equally well, so the "
+                    f"genus cannot be decided from {esc(r['locus'])} alone; another locus or a curated reference set "
+                    "is needed.")
+    return s + (f"The identity is below the genus threshold for {esc(r['locus'])} "
+                f"({idn.get('genus_threshold', '')} %); the sample could not be identified reliably.")
 
 
 if __name__ == "__main__":
