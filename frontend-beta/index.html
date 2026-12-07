@@ -2609,7 +2609,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       row("Locus (when unnamed)", p.sanger_target);
       row("Read QC",             "≥ " + (p.sanger_min_length || 200) + " bp after trimming, mean Q ≥ " + (p.sanger_min_q || 20));
       row("Species identity",    p.sanger_species_identity ? p.sanger_species_identity + " %" : "by locus (16S 98.65, ITS 98.41, else 99)");
-      row("Trees",               oo(p.sanger_tree) + (p.sanger_tree ? " · one per " + (p.sanger_tree_scope || "auto") + " · "
+      row("Trees",               oo(p.sanger_tree) + (p.sanger_tree ? " · one per " + (p.sanger_tree_scope === "locus" ? "locus" : "sample") + " · "
                                   + (p.sanger_blast_refs === false ? "requested accessions only" : (p.sanger_tree_refs || 18) + " BLAST references") : ""));
       row("Reference accessions", p.sanger_accessions);
       row("Outgroup",            p.sanger_outgroup);
@@ -9805,9 +9805,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       {n:2, title:"Phylogenetic tree", why:"References: the closest BLAST hits (type material first, one per species) plus the accession numbers you add above. MAFFT, query-anchored trimming, IQ-TREE with ModelFinder and 1000 UFBoot.",
        fields:[
          ["sanger_tree", "Build trees", "bool", "true", ""],
-         ["sanger_tree_scope", "One tree per", "select", "auto", [
-           ["auto", "locus, split by the samples' genus (auto)"], ["locus", "locus (all samples of a locus together)"],
-           ["sample", "sample"]]],
+         ["sanger_tree_scope", "One tree per", "select", "sample", [
+           ["sample", "sample (as in the customer report)"], ["locus", "locus (all samples of a locus together)"]]],
          ["sanger_tree_refs", "BLAST references per tree", "int", "18", ""],
          ["sanger_blast_refs", "Add BLAST references", "bool", "true", "off = only the accession numbers given"]
        ]},

@@ -163,13 +163,20 @@ def main():
         (tmp / "c.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 134" width="760" height="134"></svg>')
         check("report figures get an explicit height (no SVG stretched to a whole page)",
               "width:170mm;height:30.0mm" in SR._svg(tmp / "c.svg", 170))
+        cr = SR.build_sample_html(out, "S1_16S_rRNA", company="ACME Lab Co., Ltd.", order_id="SS-1")
+        check("customer report in the lab's layout: no company name, Page n, green top-hit table, NCBI link, 2 parts",
+              "ACME" not in cr and '"Page " counter(page)' in cr and 'class="top"' in cr
+              and "https://www.ncbi.nlm.nih.gov/nucleotide/" in cr and "Target: 16S rRNA Gene" in cr
+              and "SS-1" in cr and "CONSENSUS SEQUENCE" in cr.upper())
+        check("one tree per sample by default (the lab reports a tree per sample)",
+              "default=\"sample\"" in (ROOT / "backend" / "sanger_pipeline.py").read_text())
         compact = SR.build_html(out, detail=False, order_id="U2BI-1")
         check("order summary report (delivery): summary + methods, no chromatogram pages, order ID in the header",
               "U2BI-1" in compact and "Methods" in compact and "S1-16S-27F.ab1" not in compact
               and len(compact) < len(full))
         one_html = SR.build_sample_html(out, "S1_16S_rRNA")
         check("customer report: sample info, top hit, conclusion, consensus",
-              "MOLECULAR IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F / 1492R" in one_html
+              "IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F, 1492R" in one_html
               and "<i>Bacillus</i>" in one_html and m["consensus"][:60] in one_html)
 
         fo = {"samples": [{"sample": "1_NN", "file_name": "54-1", "primers": ["rbcL_1F", "rbcL724_R"], "locus": "rbcL"},

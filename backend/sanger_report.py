@@ -301,10 +301,73 @@ def build_html(out_dir, title=None, company: str = "", app: str = "NextGen-Ampli
             f'</style></head><body>' + "\n".join(body) + "</body></html>")
 
 
+LOCUS_LONG = {   # 'Target: … | Date' line and the figure caption
+    "ITS": ("ITS Gene", "the internal transcribed spacer (ITS) region"),
+    "16S": ("16S rRNA Gene", "the 16S rRNA gene"),
+    "18S": ("18S rRNA Gene", "the 18S rRNA gene"),
+    "28S": ("28S rRNA (LSU) Gene", "the large-subunit (28S) rRNA gene"),
+    "LSU": ("LSU rRNA Gene", "the large-subunit (LSU) rRNA gene"),
+    "COI": ("COI Gene", "the cytochrome c oxidase subunit I (COI) gene"),
+    "COX1": ("COI Gene", "the cytochrome c oxidase subunit I (COI) gene"),
+    "rbcL": ("rbcL Gene", "the rbcL gene (ribulose-1,5-bisphosphate carboxylase large subunit)"),
+    "matK": ("matK Gene", "the matK gene (maturase K)"),
+    "trnH-psbA": ("trnH-psbA Region", "the trnH-psbA intergenic spacer"),
+    "tef1": ("TEF1-α Gene", "the translation elongation factor 1-α (TEF1-α) gene"),
+    "TEF1": ("TEF1-α Gene", "the translation elongation factor 1-α (TEF1-α) gene"),
+    "rpb2": ("RPB2 Gene", "the RNA polymerase II second largest subunit (RPB2) gene"),
+    "tub2": ("β-tubulin Gene", "the β-tubulin gene"),
+}
+
+
+def locus_long(locus: str) -> tuple[str, str]:
+    l = (locus or "").strip()
+    for k in (l, l.split()[0] if l else ""):
+        if k in LOCUS_LONG:
+            return LOCUS_LONG[k]
+    return (f"{l} Gene" if l else "—"), (f"the {l} region" if l else "the target region")
+
+
+CUSTOMER_CSS = """
+@page { size: A4; margin: 18mm 20mm 18mm 20mm;
+  @top-right { content: "Page " counter(page); font-family: "Liberation Sans", Arial, Helvetica, sans-serif;
+               font-size: 10.5pt; color: #000; padding-top: 6mm; } }
+* { box-sizing: border-box; }
+body { font-family: "Liberation Sans", Arial, Helvetica, "DejaVu Sans", sans-serif; font-size: 10.5pt;
+       color: #000; margin: 0; line-height: 1.35; }
+.head { text-align: right; margin: 6mm 0 12mm; }
+.head .t { color: #0B7A0B; font-size: 20pt; font-weight: 700; line-height: 1.15; }
+.head .s { font-size: 10pt; margin-top: 1mm; }
+h2 { font-size: 11.5pt; font-weight: 700; text-transform: uppercase; margin: 9mm 0 3mm; break-after: avoid; }
+h3 { font-size: 11pt; font-weight: 400; font-style: italic; margin: 8mm 0 3mm; break-after: avoid; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th, td { border: 1px solid #000; padding: 1.4mm 2mm; text-align: center; vertical-align: top; }
+table.info th { background: #fff; font-weight: 700; }
+table.top th { background: #0B7A0B; color: #fff; font-weight: 700; }
+table.top td { font-weight: 700; }
+table.blast th { font-weight: 700; font-size: 9pt; }
+table.blast td { font-size: 9pt; }
+table.blast td.d { font-weight: 700; font-style: italic; }
+td.pass { background: #E6F4E6; color: #2E7D32; font-weight: 700; }
+td.warn { background: #FFF4E0; color: #B26A00; font-weight: 700; }
+td.fail { background: #FDE8E8; color: #B3261E; font-weight: 700; }
+a { color: #1F5FBF; font-weight: 700; }
+.concl { border: 1px solid #000; background: #F8F8F8; padding: 2.5mm 3mm; margin-top: 9mm; font-size: 10.5pt; }
+.note { font-size: 8pt; color: #555; margin-top: 2mm; }
+.pb { break-before: page; }
+figure { margin: 2mm 0 0; }
+figcaption { font-size: 10pt; text-align: justify; margin-top: 4mm; line-height: 1.45; }
+pre.fa { border: 1px solid #000; padding: 1.5mm 2.5mm; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+         font-size: 9.5pt; line-height: 1.25; margin: 0; white-space: pre-wrap; word-break: break-all; }
+i, em { font-style: italic; }
+"""
+
+
 def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-Amplicon",
                       order_id: str = "") -> str:
-    """The customer report of one sample, laid out like the lab's 'MOLECULAR IDENTIFICATION
-    REPORT': sample information, top hit, BLAST details, conclusion, tree, consensus."""
+    """The customer report of one sample × locus in the lab's layout (Example_result U2BI-180,
+    'MOLECULAR IDENTIFICATION REPORT'): page 1 sample information, top hit identification,
+    NCBI BLAST details of the top hit and the conclusion; page 2 the sample's own tree and its
+    consensus. No company name or logo (white label); company and app are accepted and unused."""
     out = Path(out_dir)
     D = load(out)
     r = next((x for x in D["samples"] if x["id"] == sid or x["sample"] == sid), None)
@@ -314,62 +377,70 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
     idn = r.get("identification") or {}
     top = idn.get("top") or {}
     date = datetime.now().strftime("%d %B %Y")
-    prim = " / ".join(r.get("primers") or []) or primers_from_files(r)
+    tgt, longname = locus_long(r.get("locus", ""))
+    prim = ", ".join(r.get("primers") or []) or primers_from_files(r).replace(" / ", ", ")
     sp = (top.get("species") or "").split()
-    genus = sp[0] if sp else "—"
-    species = idn.get("call") if idn.get("level") == "species" else (
-        idn.get("genus", "") + " sp." if idn.get("genus") else "—")
-    body = ['<div style="text-align:center;margin-top:4mm"><div style="font-size:20pt;font-weight:700;'
-            'letter-spacing:.5px">MOLECULAR IDENTIFICATION REPORT</div>'
-            f'<div class="sub">Target: {esc(r["locus"])} | Date: {esc(date)}</div></div>',
+    genus = idn.get("genus") or (sp[0] if sp else "")
+    lvl = idn.get("level", "")
+    species = (idn.get("call") if lvl == "species" else
+               f"{genus} sp." if genus and lvl in ("species (ambiguous)", "genus") else "—")
+    qc = (r.get("qc_status") or "—").split()[0]
+    qcc = {"PASS": "pass", "WARNING": "warn", "FAIL": "fail"}.get(qc, "")
+    body = ['<div class="head"><div class="t">MOLECULAR<br>IDENTIFICATION REPORT</div>'
+            f'<div class="s">Target: {esc(tgt)} | Date: {esc(date)}</div></div>',
             "<h2>Sample information</h2>",
-            _tbl(["Order ID", "Sample name", "Primer set", "QC status"],
-                 [[esc(order_id or S.get("job_name") or out.name), f"<b>{esc(r['sample'])}</b>", esc(prim),
-                   badge(r.get("qc_status"))]]),
+            '<table class="info"><tr><th>Order ID</th><th>Sample Name</th><th>Primer Set</th><th>QC STATUS</th></tr>'
+            f'<tr><td>{esc(order_id or S.get("job_name") or out.name)}</td><td>{esc(r["sample"])}</td>'
+            f'<td>{esc(prim or "—")}</td><td class="{qcc}">{esc(qc)}</td></tr></table>',
             "<h2>Top hit identification</h2>",
-            _tbl(["Genus", "Species", "Strain / isolate", "Identity", "Level"],
-                 [[f"<i>{esc(genus)}</i>" if genus != "—" else "—", ital(species), esc(top.get("strain") or "—"),
-                   pct(top.get("pident"), 2) if top else "—", esc(idn.get("level") or "—")]])]
-    hits = [h for h in (r.get("hits") or []) if not re.match(r"(?i)uncultured|unidentified|environmental", h["title"])][:5]
-    if hits:
-        body.append("<h2>NCBI BLAST analysis details</h2>")
-        body.append(_tbl(["Accession", "Description", "Cover", "Match", "% Identity"],
-                         [[f"<span class='mono'>{esc(h['accession'])}</span>", esc(h["title"][:110]),
-                           f"{h['query_coverage']:.0f}%",
-                           f"{round(h['alignment_length'] * h['pident'] / 100)}/{h['alignment_length']}",
-                           pct(h["pident"], 2)] for h in hits]))
-    body.append(f'<div class="note" style="margin-top:4mm"><b>CONCLUSION:</b> {conclusion(r)}</div>')
+            '<table class="top"><tr><th>Genus</th><th>Species</th><th>Strain</th></tr>'
+            f'<tr><td>{ital(genus) if genus else "—"}</td><td>{ital(species) if species != "—" else "—"}</td>'
+            f'<td>{esc(top.get("strain") or "-")}</td></tr></table>']
+    if top:
+        acc = top.get("accession", "")
+        aln = int(top.get("alignment_length") or 0)
+        ident = round(aln * float(top.get("pident") or 0) / 100)
+        body += ["<h3>NCBI BLAST Analysis Details</h3>",
+                 '<table class="blast"><tr><th style="width:20%">Accession</th><th style="width:30%">Description</th>'
+                 '<th>Cov</th><th>Match</th><th>% Id</th></tr>'
+                 f'<tr><td><a href="https://www.ncbi.nlm.nih.gov/nucleotide/{esc(acc)}">{esc(acc)}</a></td>'
+                 f'<td class="d">{esc(top.get("title", ""))}</td><td>{float(top.get("query_coverage") or 0):.0f}%</td>'
+                 f'<td>{ident}/{aln}({(100.0 * ident / aln if aln else 0):.0f}%)</td>'
+                 f'<td>{float(top.get("pident") or 0):.2f}%</td></tr></table>']
+    body.append(f'<div class="concl"><b>CONCLUSION:</b> {conclusion(r)}</div>')
     ren = {h["species_submitted"]: h["species"] for h in (r.get("hits") or [])[:20] if h.get("species_submitted")}
     if ren:
-        body.append("<p class='dim' style='font-size:8pt'>Species names follow the current NCBI Taxonomy; GenBank "
-                    "titles keep the name a record was submitted under: "
-                    + "; ".join(f"{ital(a)} = {ital(b)}" for a, b in list(ren.items())[:4]) + ".</p>")
-    if r.get("warnings"):
-        body.append("<p class='dim' style='font-size:8pt'>" + "; ".join(esc(w) for w in r["warnings"]) + ".</p>")
+        body.append("<div class='note'>Species names follow the current NCBI Taxonomy; GenBank titles keep the name a "
+                    "record was submitted under: " + "; ".join(f"{ital(a)} = {ital(b)}" for a, b in list(ren.items())[:4])
+                    + ".</div>")
     tname = r.get("tree")
     t = (D.get("trees") or {}).get(tname or "", {})
+    body.append('<h2 class="pb">Phylogenetic analysis</h2>')
     if t.get("status") == "ok":
         from sanger_pipeline import slug
-        s = _svg(out / "Tree" / slug(tname) / "tree.svg", 175)
-        body.append('<h2 class="pbreak">Phylogenetic analysis</h2>')
-        body.append(f"<figure>{s}<figcaption>Figure 1. Maximum-likelihood phylogenetic tree based on the "
-                    f"{esc(r['locus'])}. Multiple sequence alignment was performed using MAFFT, followed by "
-                    f"query-anchored trimming. The tree was inferred using IQ-TREE with the best-fit nucleotide "
-                    f"substitution model selected by ModelFinder ({esc(t.get('model') or '—')}). Branch support was "
-                    "assessed using 1,000 ultrafast bootstrap (UFBoot) and 1,000 SH-aLRT replicates; purple circles at "
-                    f"internal nodes represent UFBoot support. The sample ({esc(r['sample'])}) is highlighted in orange. "
+        svg = _svg(out / "Tree" / slug(tname) / "tree.svg", 170)
+        alone = len(t.get("samples") or []) <= 1
+        body.append(f"<figure>{svg}<figcaption><b>Figure 1. Maximum-likelihood phylogenetic tree based on "
+                    f"{esc(longname)}.</b> Multiple sequence alignment was performed using MAFFT, followed by "
+                    "query-anchored trimming. The phylogenetic tree was inferred using IQ-TREE with the best-fit "
+                    f"nucleotide substitution model selected by ModelFinder ({esc(t.get('model') or '—')}). Branch support "
+                    "was assessed using 1,000 ultrafast bootstrap (UFBoot) replicates and 1,000 SH-aLRT replicates. Purple "
+                    f"circles at internal nodes represent UFBoot support values. The study sample ({esc(r['sample'])}) "
+                    + ("is" if alone else "and the other samples of this order are") + " highlighted in orange. "
                     "Branch lengths indicate the estimated number of substitutions per site."
                     + (" The tree is rooted on the outgroup." if t.get("n_outgroup") else
-                       " No outgroup was given: the tree is unrooted and drawn midpoint-rooted.") + "</figcaption></figure>")
+                       " No outgroup was supplied: the tree is unrooted (drawn from its midpoint).")
+                    + "</figcaption></figure>")
+    else:
+        body.append(f"<p>No tree for this sample: {esc(t.get('status') or 'trees were not built')}.</p>")
     if r.get("consensus"):
         c = r["consensus"]
         body.append("<h2>Consensus sequence (FASTA)</h2>")
-        body.append('<pre class="mono" style="font-size:8pt">&gt;' + esc(r["id"]) + "\n"
-                    + "\n".join(c[i:i + 60] for i in range(0, len(c), 60)) + "</pre>")
-    css = _css(app, company, f"{r['sample']} · Molecular identification")
+        body.append('<pre class="fa">&gt;' + esc(r["id"]) + "\n" + "\n".join(c[i:i + 60] for i in range(0, len(c), 60))
+                    + "</pre>")
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>Molecular identification — '
-            f'{esc(r["sample"])}</title><style>{css}\n@media screen {{ body {{ max-width: 190mm; margin: 10mm auto; '
-            f'padding: 0 6mm; }} }}</style></head><body>' + "\n".join(body) + "</body></html>")
+            f'{esc(r["sample"])}</title><style>{CUSTOMER_CSS}\n@media screen {{ body {{ max-width: 175mm; '
+            f'margin: 10mm auto; padding: 0 6mm; }} }}</style></head><body>' + "\n".join(body) + "</body></html>")
 
 
 def primers_from_files(r: dict) -> str:

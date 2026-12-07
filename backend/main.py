@@ -326,7 +326,7 @@ class RunParams(BaseModel):
     sanger_outgroup:      str   = ""        # outgroup accession(s), same syntax
     sanger_keep_uncultured: bool = False    # identification may use uncultured / environmental hits
     sanger_tree:          bool  = True
-    sanger_tree_scope:    str   = "auto"    # auto (per locus, split by genus) | locus | sample
+    sanger_tree_scope:    str   = "sample"  # sample (one tree each — the customer report) | locus
     sanger_tree_refs:     int   = 18        # BLAST references per tree
     sanger_blast_refs:    bool  = True      # off = trees from the requested accessions only
     sanger_min_length:    int   = 200       # bp after end trimming
@@ -1557,7 +1557,9 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             "--threads", str(params.nThreads), "--app_version", _appv,
             "--blast", _sanger_blast(params.sanger_blast),
             "--form", "auto",
-            "--tree_scope", params.sanger_tree_scope or "auto",
+            # one tree per sample is the lab's report; 'auto' (per locus, split by genus) of older jobs
+            # is run per sample too, so Run again gives the customer layout
+            "--tree_scope", params.sanger_tree_scope if params.sanger_tree_scope == "locus" else "sample",
             "--tree_reference_count", str(max(0, min(60, int(params.sanger_tree_refs or 18)))),
             "--min_trimmed_length", str(max(50, int(params.sanger_min_length or 200))),
             "--min_mean_q", str(max(5, int(params.sanger_min_q or 20))),
@@ -4385,9 +4387,14 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
             t = r.get("tree")
             td = out / "Tree" / re.sub(r"[^A-Za-z0-9.-]+", "_", t or "").strip("_") if t else None
             if td and td.is_dir():
+                # file names as the lab delivers them (Example_result/U2BI-180/Tree); working files left out
+                rooted = (td / "tree_rooted_ufboot.nwk").exists()
+                ren = {"tree.png": f"tree_{'rooted' if rooted else 'unrooted'}_ufboot.png",
+                       "tree_midpoint_ufboot.nwk": "tree_unrooted_ufboot.nwk"}
                 for f in sorted(td.iterdir()):
-                    if f.is_file() and not f.name.startswith("round"):
-                        z.write(f, f"{base}/Tree/{f.name}")
+                    if f.is_file() and not f.name.startswith("round") and f.name not in (
+                            "tree.svg", "tree_ids.nwk", "mafft.log"):
+                        z.write(f, f"{base}/Tree/{ren.get(f.name, f.name)}")
             st["done"] = i + 3
     shutil.rmtree(work, ignore_errors=True)
     os.replace(tmp, zpath)

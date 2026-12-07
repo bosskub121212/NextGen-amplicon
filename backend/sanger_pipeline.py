@@ -1376,9 +1376,16 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
         named = re.sub(rf"(?<=[(,]){re.escape(k)}(?=:)",
                        "'" + labels[k].replace("'", "") + (" (T)" if k in types else "") + "'", named)
     (tdir / ("tree_rooted_ufboot.nwk" if ogs else "tree_midpoint_ufboot.nwk")).write_text(named + "\n")
+    # IQ-TREE's own (unrooted) tree with the UFBoot / SH-aLRT support and the real names — as the lab delivers it
+    sup = nwk
+    for k in sorted(labels, key=len, reverse=True):
+        sup = re.sub(rf"(?<=[(,]){re.escape(k)}(?=:)", "'" + labels[k].replace("'", "") + "'", sup)
+    (tdir / "tree_ufboot_support.nwk").write_text(sup + "\n")
     write_csv(tdir / "branch_length_audit.csv", branch_audit(root, labels))
-    svg = svg_tree(disp, labels, kinds, title=f"{locus} — maximum likelihood ({model or 'IQ-TREE'})",
-                   types=types)
+    qs = [labels[k] for k in final if kinds[k] == "query"]
+    ttl = (f"{qs[0]} — {'Rooted' if ogs else 'Unrooted'} maximum likelihood tree ({model or 'IQ-TREE'})"
+           if len(qs) == 1 else f"{locus} — maximum likelihood ({model or 'IQ-TREE'})")
+    svg = svg_tree(disp, labels, kinds, title=ttl, types=types)
     (tdir / "tree.svg").write_text(svg)
     svg_to_png(svg, tdir / "tree.png")
     res.update({"status": "ok", "model": model, "rooting": rooted, "newick": disp,
@@ -1580,7 +1587,7 @@ def parse_args(argv=None):
     p.add_argument("--outgroup", default="", help="outgroup accession(s), same syntax")
     p.add_argument("--no_blast_refs", action="store_true", help="trees from the given accessions only")
     p.add_argument("--skip_tree", action="store_true")
-    p.add_argument("--tree_scope", default="auto", choices=["auto", "locus", "sample"],
+    p.add_argument("--tree_scope", default="sample", choices=["auto", "locus", "sample"],
                    help="auto = per locus, split by the samples' top-hit genus; locus = one tree per locus; "
                         "sample = one tree per sample")
     for k in ("MIN_TRIMMED_LENGTH", "MIN_MEAN_Q", "MIN_Q20_PERCENT", "MIN_OVERLAP", "MIN_OVERLAP_IDENTITY",
@@ -1854,18 +1861,31 @@ def main(argv=None) -> int:
     for r in results:
         m, idn = r.get("merge") or {}, r.get("identification") or {}
         top = idn.get("top") or {}
+        ol = m.get("overlap_length") or 0
+        tr_ = trees.get(r.get("tree", "")) or {}
+        # the lab's column order (Example_result/U2BI-180 Sample_Summary), then the identification
         summ_rows.append({"sample": r["sample"], "target": r["locus"], "F_file": r["F_file"], "R_file": r["R_file"],
                           "F_status": (r["F_qc"] or {}).get("status", "-"), "R_status": (r["R_qc"] or {}).get("status", "-"),
                           "overlap_length": m.get("overlap_length"), "overlap_identity": m.get("overlap_identity"),
                           "overlap_mismatches": m.get("overlap_mismatches"), "overlap_gaps": m.get("overlap_gaps"),
+                          "overlap_gap_percent": round(100.0 * (m.get("overlap_gaps") or 0) / ol, 2) if ol else "",
                           "consensus_conflicts": m.get("consensus_conflicts"), "consensus_length": r["consensus_length"],
-                          "consensus_n_percent": r["consensus_n_percent"], "min_40bp_entropy": r["min_40bp_entropy"],
+                          "min_40bp_entropy": r["min_40bp_entropy"], "max_base_percent": r.get("max_base_percent", ""),
+                          "low_complexity_flag": bool(r["consensus_length"]) and (r["min_40bp_entropy"] or 0) < 1.0,
                           "reverse_orientation_used": m.get("reverse_orientation_used", ""),
                           "assembly_status": r["assembly_status"], "qc_status": r["qc_status"],
+                          "blast_status": ("NOT_RUN" if blast_db == "none" else "ERROR" if blast_info.get("error")
+                                           else "OK" if r.get("hits") else "NO_HIT" if r.get("consensus") else "-"),
+                          "tree_status": r.get("tree_status", ""),
+                          "database_source": ("" if blast_db == "none" else "local BLAST" if blast_db.startswith("local:")
+                                              else "NCBI web BLAST"),
+                          "database_name": blast_info.get("database") or (Path(blast_db[6:]).name if blast_db.startswith("local:") else ""),
+                          "tree_reference_count": tr_.get("n_references", ""),
+                          "reason": " | ".join(r["warnings"]) or "PASS",
+                          "consensus_n_percent": r["consensus_n_percent"],
                           "identification_level": idn.get("level", ""), "identification": idn.get("call", ""),
                           "top_hit_accession": top.get("accession", ""), "top_hit_species": top.get("species", ""),
-                          "top_hit_identity": top.get("pident", ""), "top_hit_coverage": top.get("query_coverage", ""),
-                          "tree_status": r.get("tree_status", ""), "warnings": " | ".join(r["warnings"])})
+                          "top_hit_identity": top.get("pident", ""), "top_hit_coverage": top.get("query_coverage", "")})
     hit_rows = [dict(sample=r["sample"], target=r["locus"], rank=i + 1,
                      **{k: h[k] for k in ("accession", "species", "strain", "pident", "query_coverage", "alignment_length",
                                           "evalue", "bitscore", "type_material", "title")},
@@ -1973,8 +1993,9 @@ Files
 tree_input.fasta                     samples and references before alignment
 tree_alignment_query_anchored.fasta  alignment used for the tree
 iqtree_ml.*                          IQ-TREE output (.treefile, .iqtree report, .contree, .log)
-tree_*_ufboot.nwk                    tree with sample / reference names and UFBoot support
-tree.png / tree.svg                  tree figure (purple circles = UFBoot, samples in orange)
+tree_unrooted_ufboot.nwk / tree_rooted_ufboot.nwk  tree with sample / reference names and UFBoot support (as drawn)
+tree_ufboot_support.nwk              IQ-TREE's tree with UFBoot / SH-aLRT support and the real names
+tree_*_ufboot.png                    tree figure (purple circles = UFBoot, samples in orange)
 post_alignment_qc.csv                identity / coverage of every reference against the samples
 branch_length_audit.csv              every branch length, long / zero branches flagged
 """
