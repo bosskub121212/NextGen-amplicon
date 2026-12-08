@@ -243,6 +243,8 @@ class RunParams(BaseModel):
     wgs_run_mapping:      bool  = True     # reads/assembly vs closest reference
     wgs_run_readtax:      bool  = True     # Kraken2+Bracken / Centrifuger / GOTTCHA2 on the reads
     wgs_ts_max:           int   = 10       # type strains compared / shown in trees
+    wgs_core_max:         int   = 20       # genomes in the core-gene tree (autoMLST-style 15-20)
+    wgs_cgview_modes:     str   = "cog,genes"  # CGView maps: COG categories and / or the annotated genes
     wgs_keep_bam:         bool  = False    # deliver the reads-vs-reference BAM
     wgs_sample_names:     dict  = {}       # {group key: sample name} from the UI
     wgs_input_type:       str   = "auto"   # auto | reads | assembly (one genome FASTA per sample)
@@ -1524,6 +1526,9 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         if params.wgs_keep_bam:
             cmd += ["--keep_bam"]
         cmd += ["--ts_max", str(max(3, min(25, int(params.wgs_ts_max or 10))))]
+        cmd += ["--core_max", str(max(8, min(40, int(params.wgs_core_max or 20))))]
+        cmd += ["--cgview_modes", ",".join(m for m in str(params.wgs_cgview_modes or "cog,genes").split(",")
+                                           if m.strip() in ("cog", "genes")) or "cog,genes"]
         if params.wgs_keep_intermediate:
             cmd += ["--keep_intermediate"]
         if params.wgs_db_16s:
@@ -2594,6 +2599,53 @@ class ReportRequest(BaseModel):
     groups:    Optional[List[str]] = None  # one run: report only the samples of these groups
     archaea:   bool = True                 # False: leave the archaea section out (a Bacteria-only project)
     samples:   Optional[Dict[str, List[str]]] = None   # {job id: samples to report}; a job not named = all
+    per_sample: bool = True        # WGS: one report file per sample (a zip of them when several)
+    genome_map: str = "both"       # WGS: the CGView map(s) shown — cog | genes | both
+
+
+def _wgs_reports_zip(wr, each: list, req, app_name: str):
+    """WGS: one report per sample — <job>_<sample>_report.pdf / .docx — in one zip."""
+    import importlib, tempfile, zipfile as _zf
+    tmp = Path(tempfile.mkdtemp(prefix="wgs_reports_"))
+    word = (req.format or "pdf").lower() in ("docx", "word")
+    try:
+        if word:
+            dx = importlib.reload(importlib.import_module("docx_export"))
+        else:
+            from weasyprint import HTML as _WH
+    except ImportError:
+        return JSONResponse(status_code=501, content={
+            "error": ("python-docx is" if word else "weasyprint is") + " not installed in the backend environment",
+            "hint": f"{sys.executable} -m pip install " + ("python-docx cairosvg" if word else "weasyprint")})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"docx_export unavailable: {e}"})
+    jobs_ = {k for k, _ in each}
+    files = []
+    for k, smp in each:
+        lab = (jobs.get(k) or {}).get("job_name") or k
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "", (f"{lab}_{smp}" if len(jobs_) > 1 else smp).replace(" ", "_"))[:80] \
+            + "_report"
+        try:
+            doc = wr.build_html(_out_of(k), title=req.title, company=req.company or "", app=app_name,
+                                subtitle=req.subtitle, samples=[smp], genome_map=req.genome_map)
+            dest = tmp / (stem + (".docx" if word else ".pdf"))
+            if word:
+                dx.html_to_docx(doc, dest)
+            else:
+                _WH(string=doc).write_pdf(str(dest))
+            files.append(dest)
+        except Exception as e:
+            (tmp / f"{stem}_ERROR.txt").write_text(f"{type(e).__name__}: {e}\n")
+            files.append(tmp / f"{stem}_ERROR.txt")
+    zstem = re.sub(r"[^A-Za-z0-9_.-]", "", "_".join(((jobs.get(k) or {}).get("job_name") or k)
+                                                     for k in dict.fromkeys(k for k, _ in each)).replace(" ", "_"))[:60]
+    zpath = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{zstem}_reports.zip"
+    zpath.parent.mkdir(exist_ok=True)
+    with _zf.ZipFile(zpath, "w", _zf.ZIP_DEFLATED) as z:
+        for f in files:
+            z.write(f, f.name)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return FileResponse(str(zpath), media_type="application/zip", filename=zpath.name)
 
 
 def _report_docx(doc: str, stem: str):
@@ -3108,8 +3160,11 @@ def wgs_extras_status(job_id: str):
         c = r.get("cog") or {}
         st["cog"] = ((f"{c.get('n_classified', 0):,} / {c.get('n_proteins', 0):,} proteins"
                       if c.get("status") == "ok" else c.get("status", "")) if c else "")
-        if st["cgview"] == "done" and not (r.get("cgview") or {}).get("cog_categories"):
-            st["cgview"] = "done (not coloured by COG)"
+        if st["cgview"] == "done":
+            cgv = r.get("cgview") or {}
+            kinds = (["COG"] if cgv.get("cog_categories") else []) + \
+                    (["annotated genes"] if (cgv.get("genes") or {}).get("status") == "ok" else [])
+            st["cgview"] = ("done (" + " + ".join(kinds) + ")") if kinds else "done (not coloured by COG)"
         rows.append({"sample": r["sample"], **st})
     t = TASKS.get(f"{job_id}~extras")
     return {"task": _task_view(t) if t else None, "samples": rows, "tools": _WGS_EXTRAS}
@@ -3139,7 +3194,9 @@ def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
 
     def _work(t):
         cmd = [sys.executable, script, "--results", out, "--db_paths", dbp, "--threads", threads,
-               "--tools", ",".join(tools), "--samples", ",".join(want)]
+               "--tools", ",".join(tools), "--samples", ",".join(want),
+               "--ts_max", int(p.get("wgs_ts_max") or 10), "--core_max", int(p.get("wgs_core_max") or 20),
+               "--cgview_modes", str(p.get("wgs_cgview_modes") or "cog,genes")]
         rc = _run_streaming(t, cmd, out / "extras.log")
         if rc != 0 and t["status"] == "running":
             t.update(status="error", step_label="Failed",
@@ -3493,9 +3550,20 @@ def build_report(req: ReportRequest):
                 pass
             more = [(_out_of(k), picks.get(k) or None, (jobs.get(k) or {}).get("job_name") or k)
                     for k in _wgs_ids[1:]]
+            # one report per sample (the BI team's delivery): every chosen sample of every run
+            each = []
+            for k in _wgs_ids:
+                try:
+                    names = [r["sample"] for r in json.loads((_out_of(k) / "wgs_results.json").read_text())]
+                except Exception:
+                    names = []
+                want = picks.get(k) or names
+                each += [(k, x) for x in names if x in set(want)]
+            if req.per_sample and len(each) > 1:
+                return _wgs_reports_zip(wr, each, req, app_name)
             doc = wr.build_html(out, title=req.title, company=req.company or "",
                                 app=app_name, subtitle=req.subtitle,
-                                samples=picks.get(jid) or None, more=more)
+                                samples=picks.get(jid) or None, more=more, genome_map=req.genome_map)
         except ValueError as e:
             return JSONResponse(status_code=400, content={"error": str(e)})
         except Exception as e:
@@ -4154,7 +4222,7 @@ def preview_tables(job_id: str):
     }
 
 @app.get("/results/{job_id}/wgs_report")
-def wgs_report_html(job_id: str):
+def wgs_report_html(job_id: str, sample: str = "", genome_map: str = "both"):
     """The ONT-WGS report as a page (rebuilt from the run's JSON each time, so a
     report_builder / wgs_report fix shows up without re-running anything)."""
     from fastapi.responses import HTMLResponse
@@ -4165,7 +4233,8 @@ def wgs_report_html(job_id: str):
         import importlib
         wr = importlib.import_module("wgs_report")
         importlib.reload(wr)
-        return HTMLResponse(wr.build_html(out, company="NextGen Network Corporation Company Limited"))
+        return HTMLResponse(wr.build_html(out, company="NextGen Network Corporation Company Limited",
+                                          samples=[sample] if sample else None, genome_map=genome_map))
     except Exception as e:
         f = out / "wgs_report.html"
         if f.exists():

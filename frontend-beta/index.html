@@ -2600,6 +2600,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             [p.wgs_run_typestrain, p.wgs_run_anib, p.wgs_run_tree, p.wgs_run_mapping].map(onoff).join(" · ")
             + (p.wgs_run_readtax !== undefined ? " · read taxonomy " + onoff(p.wgs_run_readtax) : "")
             + (p.wgs_ts_max ? " · " + p.wgs_ts_max + " type strains" : ""));
+      if(p.wgs_core_max || p.wgs_cgview_modes)
+        row("Core-gene tree · genome maps", (p.wgs_core_max ? p.wgs_core_max + " genomes" : "—") + " · "
+            + String(p.wgs_cgview_modes || "cog,genes").replace("cog", "COG categories").replace("genes", "annotated genes").replace(",", " + "));
       if(p.wgs_sample_names && Object.keys(p.wgs_sample_names).length)
         row("Samples", Object.keys(p.wgs_sample_names).map(function(k){ return p.wgs_sample_names[k]; }).join(", "));
       row("CPU threads",         p.nThreads);
@@ -8786,9 +8789,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
        fields:[
          ["wgs_run_card",      "CARD resistance genes (abricate)", "bool", "true", "next to AMRFinderPlus; includes intrinsic efflux genes"],
          ["wgs_run_mlst_tree", "MLST tree (7 housekeeping genes)", "bool", "true", "the isolate among the closest STs of its PubMLST scheme — MAFFT + IQ-TREE"],
-         ["wgs_run_core_tree", "Core-gene tree (autoMLST-style)", "bool", "true", "~120 single-copy housekeeping proteins (BUSCO) of the isolate and its type strains — a few minutes per genus"],
+         ["wgs_run_core_tree", "Core-gene tree (autoMLST-style)", "bool", "true", "~120 single-copy housekeeping proteins (BUSCO) of the isolate, its type strains, GTDB representatives and other strains of the species — a few minutes per genus"],
+         ["wgs_core_max",      "Genomes in the core-gene tree", "int", "20", "autoMLST uses 15-20: the isolate, the closest type strains, GTDB representatives, then other strains (NCBI RefSeq complete genomes)"],
          ["wgs_run_cog",       "COG functional categories (COGclassifier)", "bool", "true", "every protein against the COG profiles of NCBI CDD — table per category and the colours of the genome map; ~1-2 min per genome (first run downloads ~600 MB once)"],
-         ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, CARD / AMR / VF hits, GC content and skew"]
+         ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, CARD / AMR / VF hits, GC content and skew"],
+         ["wgs_cgview_modes",  "Genome maps drawn", "select", "cog,genes", [["cog,genes", "both: COG categories + annotated genes"],
+           ["cog", "genes coloured by COG category (COGclassifier)"], ["genes", "annotated genes (Bakta: known function / hypothetical, gene names)"]]]
        ]},
       {n:8, title:"Resources", why:"Samples run one after another; each step uses this many cores.",
        fields:[
@@ -9378,7 +9384,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(box.dataset.open === "1"){ box.innerHTML = ""; box.dataset.open = ""; return; }
     box.dataset.open = "1";
     var KIND = repKind(jid);
-    var R = {pick:[jid], top:30, title:"", busy:false, err:"", fmt:"pdf",
+    var R = {pick:[jid], top:30, title:"", busy:false, err:"", fmt:"pdf", wsplit:true, gmap:"both",
              /* groups of this job (metadata.csv): report some of them and compare them */
              meta:null, gcol:"", gpick:[], arch:true,
              /* samples per run: {list, sel, err} */
@@ -9487,7 +9493,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         return (j.status === "completed" || j.job_id === jid) && repKind(j.job_id) === KIND; });
     }
     function intro(){
-      if(KIND === "wgs") return 'One run = the genome report of the ticked samples: identification against type '
+      if(KIND === "wgs") return 'One report per ticked sample (a zip of them), or all of them in one: identification against type '
         + 'strains, 16S, MLST and core-gene trees, AMR (AMRFinderPlus, CARD), virulence, plasmids, annotation and genome '
         + 'maps. Tick more ONT-WGS runs to put their isolates into one report.';
       if(KIND === "sanger") return 'The Sanger report of this run: chromatogram QC, forward + reverse consensus, BLAST '
@@ -9519,6 +9525,15 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           + [["pdf", "PDF"], ["docx", "Word (.docx) — editable"]].map(function(f){
               return '<button class="btn' + (R.fmt === f[0] ? " on" : "") + '" data-fmt="' + f[0] + '">' + f[1] + '</button>'; }).join("")
           + '</div>'
+        + (KIND === "wgs"
+            ? '<div class="lab">Reports</div><div class="segs">'
+              + [[true, "One report per sample (zip)"], [false, "All samples in one report"]].map(function(o){
+                  return '<button class="btn' + (R.wsplit === o[0] ? " on" : "") + '" data-wsplit="' + (o[0] ? 1 : 0) + '">' + o[1] + '</button>'; }).join("")
+              + '</div><div class="lab">Genome map (CGView)</div><div class="segs">'
+              + [["both", "COG categories + annotated genes"], ["cog", "COG categories"], ["genes", "Annotated genes"]].map(function(o){
+                  return '<button class="btn' + (R.gmap === o[0] ? " on" : "") + '" data-gmap="' + o[0] + '">' + o[1] + '</button>'; }).join("")
+              + '</div>'
+            : "")
         + (KIND === "amplicon" && R.pick.length <= 1
             ? '<div class="lab">ASVs in the table</div><div class="segs">'
               + [30, 50, 100].map(function(n){
@@ -9600,6 +9615,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       Array.prototype.forEach.call(box.querySelectorAll("[data-fmt]"), function(b){
         b.addEventListener("click", function(){ R.fmt = b.dataset.fmt; paint(); });
       });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-wsplit]"), function(b){
+        b.addEventListener("click", function(){ R.wsplit = b.dataset.wsplit === "1"; paint(); });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-gmap]"), function(b){
+        b.addEventListener("click", function(){ R.gmap = b.dataset.gmap; paint(); });
+      });
       Array.prototype.forEach.call(box.querySelectorAll("[data-top]"), function(b){
         b.addEventListener("click", function(){ R.top = parseInt(b.dataset.top, 10); paint(); });
       });
@@ -9657,7 +9678,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         body: JSON.stringify({job_ids: R.pick, title: R.title.trim() || null, top_asv: R.top, format: R.fmt,
                               company: "NextGen Network Corporation Company Limited", labels: names,
                               group_col: oneRun ? R.gcol : null, groups: oneRun ? R.gpick : null,
-                              archaea: R.arch, samples: Object.keys(smap).length ? smap : null})})
+                              archaea: R.arch, samples: Object.keys(smap).length ? smap : null,
+                              per_sample: KIND === "wgs" ? R.wsplit : false, genome_map: R.gmap})})
         .then(function(r){
           if(!r.ok) return r.text().then(function(t){
             var m = "HTTP " + r.status;
@@ -9667,7 +9689,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         })
         .then(function(b){
           var stem = (R.title.trim() || (R.pick.length > 1 ? "comparison_report" : names[0] + "_report"));
-          saveBlob(b, stem.replace(/[^\w.-]+/g, "_") + (R.fmt === "docx" ? ".docx" : ".pdf"));
+          var zip = /zip/.test(b.type || "");          /* WGS, one report per sample: a zip of them */
+          saveBlob(b, stem.replace(/[^\w.-]+/g, "_") + (zip ? (R.title.trim() ? "" : "s") + ".zip" : R.fmt === "docx" ? ".docx" : ".pdf"));
           R.busy = false; paint();
         })
         .catch(function(e){ R.busy = false; R.err = "Report build failed — " + (e.message || e); paint(); });
@@ -10092,20 +10115,40 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '<p class="sub" id="rSub">Assemblies, species vs type strains (ANIb / ANIm / TETRA, trees), reference mapping, 16S, typing, resistance, plasmids and annotation, per sample.</p>'
       + '</div><div class="thr">'
         + '<button class="btn" id="wgRe" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
-        + '<a class="btn" href="/results/' + enc + '/wgs_report" target="_blank" rel="noopener">Open in new tab</a>'
+        + '<a class="btn" id="wgNew" href="/results/' + enc + '/wgs_report" target="_blank" rel="noopener">Open in new tab</a>'
         + '<button class="btn" id="wgPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
         + '<button class="btn pri" id="wgDl">Download results</button>'
         + '<a class="btn" href="/download/' + enc + '">Everything (.zip)</a>'
       + '</div></div>'
       + '<div id="wgRepBox"></div><div id="wgDlBox"></div>'
+      + '<div class="panel" style="padding:8px 12px;margin-bottom:8px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">'
+        + '<label class="hint">Report of <select id="wgSmp"><option value="">every sample</option></select></label>'
+        + '<label class="hint">Genome map <select id="wgMap"><option value="both">COG categories + annotated genes</option>'
+        + '<option value="cog">COG categories</option><option value="genes">annotated genes</option></select></label>'
+        + '<span class="hint">one report per sample, as delivered: pick the sample</span></div>'
       + '<div class="panel" style="padding:0;overflow:hidden">'
-        + '<iframe src="/results/' + enc + '/wgs_report" title="Genome report" '
+        + '<iframe id="wgFrame" src="/results/' + enc + '/wgs_report" title="Genome report" '
         + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe>'
       + '</div>'
       + '<div id="wgTy"></div><div id="wgRt"></div><div id="wgEx"></div>'
       + '<div id="wgFiles"><div class="panel" style="margin-top:14px"><div class="skel">Listing files…</div></div></div>';
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
     document.getElementById("wgDl").addEventListener("click", function(){ openDownloadDialog(id, "wgDlBox"); });
+    var wsel = document.getElementById("wgSmp"), wmap = document.getElementById("wgMap");
+    function wgView(){
+      var q = "?genome_map=" + encodeURIComponent(wmap.value) + (wsel.value ? "&sample=" + encodeURIComponent(wsel.value) : "");
+      var u = "/results/" + enc + "/wgs_report" + q;
+      document.getElementById("wgFrame").src = u;
+      document.getElementById("wgNew").href = u;
+    }
+    wsel.addEventListener("change", wgView);
+    wmap.addEventListener("change", wgView);
+    api("/results/" + enc + "/wgs_files").then(function(F){
+      var names = Object.keys(F.samples || {});
+      wsel.innerHTML = '<option value="">every sample</option>' + names.map(function(n){
+        return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join("");
+      if(names.length > 1){ wsel.value = names[0]; wgView(); }
+    }).catch(function(){});
     wgsTygsPanel(id, document.getElementById("wgTy"));
     wgsReadtaxPanel(id, document.getElementById("wgRt"));
     wgsExtrasPanel(id, document.getElementById("wgEx"));

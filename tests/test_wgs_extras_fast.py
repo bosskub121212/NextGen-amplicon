@@ -219,6 +219,62 @@ def main():
               "Functional categories (COG)" in ch and {"cogclassifier", "cog", "cdd"} <= used
               and "Transcription" not in ch, ch[:300])
 
+        # ── v2.54: genome map of the annotated genes, ANIb top 10, core tree 15-20, per-sample report
+        gff2 = tmp / "b.gff3"
+        gff2.write_text("##gff-version 3\n"
+                        "c1\tBakta\tCDS\t10\t400\t.\t+\t0\tID=a;locus_tag=a;gene=dnaA;product=chromosomal%20replication%20initiator\n"
+                        "c1\tBakta\tCDS\t500\t900\t.\t-\t0\tID=b;locus_tag=b;product=hypothetical%20protein\n"
+                        "c1\tBakta\trRNA\t1000\t2500\t.\t+\t.\tID=c;product=16S%20ribosomal%20RNA\n")
+        f2 = WX.read_gff_features(gff2)
+        check("GFF: product and gene read (URL-decoded)",
+              f2[0]["product"] == "chromosomal replication initiator" and f2[0]["gene"] == "dnaA", f2[0])
+        xg, ig = WX.cgview_xml("S1", [("c1", seq)], f2, [], "S1", mode="genes")
+        xc, ic = WX.cgview_xml("S1", [("c1", seq)], f2, [], "S1", mode="cog")
+        ok2 = True
+        try:
+            ET.fromstring(xg.encode("latin-1"))
+        except Exception as e:
+            ok2 = e
+        check("genes map: parses, named gene labelled, hypothetical grey, 16S named",
+              ok2 is True and 'label="dnaA"' in xg and WX.HYPO in xg and 'label="16S rRNA"' in xg
+              and ig.get("labelled_genes") == 1 and ig.get("hypothetical") == 1, (ok2, ig))
+        check("COG map: no gene labels, no hypothetical colour",
+              'label="dnaA"' not in xc and "hypothetical protein" not in xc)
+        many = [{"contig": "c1", "start": i * 10 + 1, "end": i * 10 + 9, "strand": "+", "type": "CDS",
+                 "gene": f"g{i}", "cog": "", "product": "kinase", "id": f"x{i}"} for i in range(500)]
+        lab = WX._gene_labels(many, {"c1": 0}, 5000, n=20)
+        check("genes map: at most n labels, spread evenly", 15 <= len(lab) <= 20, len(lab))
+        r2 = dict(r, typestrain={"type_strains": [
+            {"organism": f"Bacillus sp{i}", "strain": f"DSM {i}", "accession": f"GCF_{i:09d}.1",
+             "anib": 99.0 - i * 2.5, "anib_cov_q": 80} for i in range(12)]})
+        top = WR.section_anib_top(r2)
+        check("Species identification by ANIb: top 10, best first, interpretation",
+              top.count("<tr>") - 1 == 10 and "Bacillus sp0" in top and "Bacillus sp10" not in top
+              and "same species" in top and "different species" in top, top[:400])
+        check("section_sample shows the ANIb top 10", "Species identification by ANIb" in WR.section_sample(r2))
+        a = OW.parse_args(["--input", "x", "--output", "y"])
+        check("pipeline: core-gene tree 20 genomes, both genome maps by default",
+              a.core_max == 20 and a.cgview_modes == "cog,genes", (a.core_max, a.cgview_modes))
+        import inspect
+        import wgs_taxonomy as WTX
+        check("type strains: skani screen down to 70 % ANI, filled to ts_max, more genera when short",
+              WTX.SKANI_SCREEN == 70 and '"-s", SKANI_SCREEN' in inspect.getsource(WTX.typestrain_analysis)
+              and "p.get(\"skani_ani\") is None" in inspect.getsource(WTX.typestrain_analysis)
+              and "cands[:5]" in inspect.getsource(WTX.typestrain_analysis))
+        check("core-gene tree: other strains of the species to reach 15-20 genomes",
+              WX.CORE_MAX == 20 and "species_genomes" in inspect.getsource(WX.run_extras))
+        cg_r = dict(r, cgview={"status": "ok", "files": {}, "genes": {"status": "ok", "files": {}}})
+        check("report: a run without map files shows no map", WR.figure_cgview(cg_r, tmp, "both") == "")
+        main_py2 = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        check("main.py: one WGS report per sample (zip), genome-map choice, per-sample view",
+              all(x in main_py2 for x in ("_wgs_reports_zip", "per_sample", "genome_map=req.genome_map",
+                                          "def wgs_report_html(job_id: str, sample: str = \"\"", '"--core_max"',
+                                          '"--cgview_modes"')))
+        fe2 = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+        check("console: report per sample / genome map in the panel, sample picker on the results page, settings",
+              all(x in fe2 for x in ("data-wsplit", "data-gmap", "per_sample:", "wgSmp", "wgMap",
+                                     "wgs_core_max", "wgs_cgview_modes")))
+
         # ── wiring ─────────────────────────────────────────────────────────
         a = OW.parse_args(["--input", "x", "--output", "y", "--input_type", "assembly",
                            "--skip_core_tree", "--skip_cog"])

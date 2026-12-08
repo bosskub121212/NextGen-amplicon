@@ -2568,6 +2568,11 @@ def parse_args(argv=None):
                    help="closest type strains compared in detail / shown in trees")
     p.add_argument("--ts_download_max", type=int, default=30,
                    help="type-strain genomes downloaded per sample for the ANI screen")
+    p.add_argument("--core_max", type=int, default=20,
+                   help="genomes in the core-gene tree (isolates + type strains + GTDB representatives "
+                        "+ other strains of the species), autoMLST-style 15-20")
+    p.add_argument("--cgview_modes", default="cog,genes",
+                   help="CGView maps: cog (genes coloured by COG category), genes (the annotation); both by default")
     p.add_argument("--keep_bam", action="store_true")
     p.add_argument("--input_type", default="auto", choices=["auto", "reads", "assembly"],
                    help="assembly = one genome FASTA per sample (.fasta/.fa/.fna[.gz]); "
@@ -2735,7 +2740,8 @@ def main(argv=None) -> int:
         try:
             WX.run_extras(results, out, extras, args.threads, Path(args.ref_cache), wgs_db,
                           work / "logs_extras.log", ts_max=args.ts_max,
-                          progress=lambda _p, lab: progress(93, lab))
+                          progress=lambda _p, lab: progress(93, lab), core_max=args.core_max,
+                          cgview_modes=tuple(x.strip() for x in args.cgview_modes.split(",") if x.strip()))
         except Exception as e:                       # never lose the run over these
             import traceback
             traceback.print_exc()
@@ -2760,7 +2766,7 @@ def main(argv=None) -> int:
             "medaka_model", "medaka_bacteria", "medaka_max_cov", "skip_medaka",
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
             "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
-            "ts_max", "ts_download_max", "keep_bam", "input_type", "skip_card",
+            "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
             "skip_mlst_tree", "skip_core_tree", "skip_cog", "skip_cgview",
             "short_min_len", "short_min_q", "min_contig", "skip_short_polish")},
         "input": "assembly" if asm_mode else "reads",

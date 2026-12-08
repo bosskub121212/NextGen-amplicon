@@ -39,6 +39,7 @@ import gzip
 import json
 import math
 import re
+import urllib.parse
 import shutil
 import subprocess
 import sys
@@ -57,7 +58,9 @@ H = SimpleNamespace()     # find_tool, run, log, warn, progress, read_fasta, wri
 BUSCO_SET = "bacteria_odb10"
 BUSCO_BASE = "https://busco-data.ezlab.org/v5/data"
 BUSCO_FALLBACK = "bacteria_odb10.2024-01-08.tar.gz"
-EXTRAS_VERSION = 1
+EXTRAS_VERSION = 2
+CORE_MAX = 20                # genomes in the core-gene tree (isolates + references), as autoMLST
+CORE_MIN_REFS = 14           # … but never fewer references than this
 
 
 def bind(**kw):
@@ -656,6 +659,8 @@ COG_NAMES = {"J": "translation", "K": "transcription", "L": "replication, repair
              "U": "secretion", "W": "extracellular structures", "X": "mobilome",
              "A": "RNA processing", "B": "chromatin", "Y": "nuclear structure", "Z": "cytoskeleton"}
 CDS_FWD, CDS_REV = "rgb(40,90,170)", "rgb(90,150,210)"
+HYPO = "rgb(190,190,190)"          # hypothetical protein on the 'annotated genes' map
+GENE_LABELS = 90                   # named genes labelled on that map
 TRNA, RRNA = "rgb(153,0,0)", "rgb(153,0,153)"
 CARD_COL, AMR_COL, VF_COL = "rgb(210,30,30)", "rgb(140,0,60)", "rgb(230,140,0)"
 CONTIG_COLS = ("rgb(110,110,110)", "rgb(185,185,185)")
@@ -690,7 +695,8 @@ def read_gff_features(gff: Path) -> list[dict]:
             if re.fullmatch(r"COG:[A-Z]+", x):            # COG:J (functional category)
                 cog = x[4]
         out.append({"contig": v[0], "start": int(v[3]), "end": int(v[4]), "strand": v[6],
-                    "type": v[2], "gene": attrs.get("gene", ""), "cog": cog,
+                    "type": v[2], "gene": urllib.parse.unquote(attrs.get("gene", "")), "cog": cog,
+                    "product": urllib.parse.unquote(attrs.get("product", "")),
                     "id": attrs.get("locus_tag") or attrs.get("ID", "")})
     return out
 
@@ -861,11 +867,35 @@ def cog_classify(S: str, r: dict, sdir: Path, threads: int, logf: Path, db_dir: 
                 if (od / k).exists()}}
 
 
+def _hypothetical(f: dict) -> bool:
+    p = (f.get("product") or "").lower()
+    return not p or "hypothetical" in p or "uncharacteri" in p or p.startswith("duf")
+
+
+def _gene_labels(feats: list[dict], off: dict, L: int, n: int = GENE_LABELS) -> set:
+    """ids of the named genes to label on the 'annotated genes' map: at most n, spread evenly
+    round the genome (a label on every named gene would cover the map)."""
+    named = sorted((off[f["contig"]] + f["start"], f["id"]) for f in feats
+                   if f["type"] == "CDS" and f.get("gene") and f["contig"] in off and not _hypothetical(f))
+    if len(named) <= n:
+        return {i for _, i in named}
+    pick, nxt = set(), 0.0
+    step = L / n
+    for pos, i in named:
+        if pos >= nxt:
+            pick.add(i)
+            nxt = pos + step
+    return pick
+
+
 def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
                marks: list[tuple[str, str, int, int, str, str]], title: str,
-               size: int = 3000) -> tuple[str, dict]:
+               size: int = 3000, mode: str = "cog") -> tuple[str, dict]:
     """CGView XML. contigs: [(name, seq)] drawn end to end; feats: Bakta GFF features;
-    marks: [(ring, contig, start, end, strand, label)] for CARD / AMR / VF hits."""
+    marks: [(ring, contig, start, end, strand, label)] for CARD / AMR / VF hits.
+    mode 'cog': CDS coloured by COG functional category (COGclassifier / Bakta);
+    mode 'genes': the annotation — CDS of known function (dark / light blue by strand) and
+    hypothetical proteins (grey), named genes labelled, rRNA / tRNA genes labelled by kind."""
     off, pos = {}, 0
     for n, s in contigs:
         off[n] = pos
@@ -907,22 +937,37 @@ def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
                                   "clockwise-arrow" if st == "+" else
                                   "counterclockwise-arrow" if st == "-" else "arc", lab))
         slot("direct", items)
-    # CDS forward / reverse, coloured by COG category where Bakta gives one
+    # CDS forward / reverse: coloured by COG category (mode cog) or by annotation (mode genes)
     cats = Counter()
+    labelled = _gene_labels(feats, off, L) if mode == "genes" else set()
+    annotated = any(f.get("product") for f in feats if f["type"] == "CDS")   # Bakta; prodigal has no products
+    n_hyp = 0
     for strand, sgn, base in (("direct", "+", CDS_FWD), ("reverse", "-", CDS_REV)):
         items = []
         for f in feats:
             if f["type"] != "CDS" or f["strand"] != sgn or f["contig"] not in off:
                 continue
-            col = COG_COLORS.get(f["cog"], base)
-            if f["cog"] in COG_COLORS:
-                cats[f["cog"]] += 1
+            lab = ""
+            if mode == "genes":
+                hyp = annotated and _hypothetical(f)
+                n_hyp += hyp
+                col = HYPO if hyp else base
+                lab = f["gene"] if f["id"] in labelled else ""
+            else:
+                col = COG_COLORS.get(f["cog"], base)
+                if f["cog"] in COG_COLORS:
+                    cats[f["cog"]] += 1
             items.append(feat(col, off[f["contig"]] + f["start"], off[f["contig"]] + f["end"],
-                              "clockwise-arrow" if sgn == "+" else "counterclockwise-arrow"))
+                              "clockwise-arrow" if sgn == "+" else "counterclockwise-arrow", lab))
         slot(strand, items)
-    # RNA genes
+    # RNA genes (the 'genes' map names the rRNA genes: 16S / 23S / 5S)
+    def rlab(f):
+        if mode != "genes" or f["type"] != "rRNA":
+            return ""
+        m = re.search(r"\b(5|16|23)S\b", (f.get("product") or "") + " " + (f.get("gene") or ""))
+        return f"{m.group(1)}S rRNA" if m else "rRNA"
     items = [feat(TRNA if f["type"] in ("tRNA", "tmRNA") else RRNA, off[f["contig"]] + f["start"],
-                  off[f["contig"]] + f["end"], "arc") for f in feats
+                  off[f["contig"]] + f["end"], "arc", rlab(f)) for f in feats
              if f["type"] != "CDS" and f["contig"] in off]
     slot("reverse", items)
     # contigs
@@ -966,7 +1011,13 @@ def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
                           ("vf", VF_COL, "Virulence factor (VFDB)")):
         if key in seen:
             li.append((col, txt))
-    if cats:
+    if mode == "genes" and annotated:
+        li += [(CDS_FWD, "CDS forward, known function"), (CDS_REV, "CDS reverse, known function")]
+        if n_hyp:
+            li.append((HYPO, "hypothetical protein"))
+        if labelled:
+            li.append((CDS_FWD, f"{len(labelled)} named genes labelled (evenly spaced)"))
+    elif cats:
         li += [(COG_COLORS[k], f"COG {k}: {COG_NAMES.get(k, '')}") for k in sorted(cats)]
         li.append((CDS_FWD, "CDS, no COG category"))
     else:
@@ -984,10 +1035,15 @@ def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
              f'contig(s)"/><legendItem text="{len([f for f in feats if f["type"] == "CDS"]):,} '
              f'CDS"/></legend>\n')
     o.append("</cgview>\n")
-    return "".join(o), {"length": L, "cog_categories": dict(cats)}
+    return "".join(o), ({"length": L, "cog_categories": dict(cats)} if mode == "cog" else
+                        {"length": L, "labelled_genes": len(labelled), "hypothetical": n_hyp})
 
 
-def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path) -> dict:
+def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path,
+               modes=("cog", "genes")) -> dict:
+    """The CGView map(s): mode 'cog' → <S>_cgview.png/.svg (genes coloured by COG category),
+    mode 'genes' → <S>_cgview_genes.png/.svg (the annotation: known function / hypothetical,
+    named genes labelled). Returns the cog map's entry with the genes map under 'genes'."""
     cg = H.find_tool("cgview")
     if not cg:
         H.warn("CGView not installed (setup_wgs.sh: ngamp-phylo cgview) — the report keeps "
@@ -1026,31 +1082,41 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path) -> dict:
                       int(float(h.get("end") or 0)), h.get("strand", ""), ""))
     sp = (r.get("identification") or {}).get("species", "")
     title = f"{S}" + (f" - {sp}" if sp else "")
-    xml, info = cgview_xml(S, contigs, feats, marks, title)
     od = sdir / "cgview"
     od.mkdir(parents=True, exist_ok=True)
-    xf = od / f"{S}_cgview.xml"
-    xf.write_text(xml, encoding="latin-1", errors="replace")
-    out = {"status": "ok", "files": {"xml": str(xf)}, "n_cds": sum(1 for f in feats if f["type"] == "CDS"),
-           "annotated": bool(feats), "marks": Counter(m[0] for m in marks), **info}
-    for fmt_ in ("png", "svg"):
-        f = od / f"{S}_cgview.{fmt_}"
-        if H.run(cg, ["-i", xf, "-o", f, "-f", fmt_], logf, timeout=1800, quiet_ok=True) == 0 \
-                and f.exists() and f.stat().st_size > 1000:
-            out["files"][fmt_] = str(f)
-    if "png" not in out["files"]:
-        out["status"] = "CGView did not draw the map — see the log"
-    # small copy for the report (the full PNG is 3000 px)
-    png = out["files"].get("png")
-    if png:
-        try:
-            from PIL import Image
-            im = Image.open(png)
-            im.thumbnail((1400, 1400))
-            im.save(od / f"{S}_cgview_small.png", optimize=True)
-            out["files"]["png_small"] = str(od / f"{S}_cgview_small.png")
-        except Exception:
-            pass
+
+    def draw(mode: str) -> dict:
+        sfx = "" if mode == "cog" else "_genes"
+        xml, info = cgview_xml(S, contigs, feats, marks, title, mode=mode)
+        xf = od / f"{S}_cgview{sfx}.xml"
+        xf.write_text(xml, encoding="latin-1", errors="replace")
+        o = {"status": "ok", "mode": mode, "files": {"xml": str(xf)},
+             "n_cds": sum(1 for f in feats if f["type"] == "CDS"),
+             "annotated": bool(feats), "marks": Counter(m[0] for m in marks), **info}
+        for fmt_ in ("png", "svg"):
+            f = od / f"{S}_cgview{sfx}.{fmt_}"
+            if H.run(cg, ["-i", xf, "-o", f, "-f", fmt_], logf, timeout=1800, quiet_ok=True) == 0 \
+                    and f.exists() and f.stat().st_size > 1000:
+                o["files"][fmt_] = str(f)
+        if "png" not in o["files"]:
+            o["status"] = "CGView did not draw the map — see the log"
+        png = o["files"].get("png")
+        if png:                      # small copy for the report (the full PNG is 3000 px)
+            try:
+                from PIL import Image
+                im = Image.open(png)
+                im.thumbnail((1400, 1400))
+                im.save(od / f"{S}_cgview{sfx}_small.png", optimize=True)
+                o["files"]["png_small"] = str(od / f"{S}_cgview{sfx}_small.png")
+            except Exception:
+                pass
+        return o
+    modes = [m for m in modes if m in ("cog", "genes")] or ["cog"]
+    out = draw("cog") if "cog" in modes else {"status": "not drawn", "files": {}}
+    if "genes" in modes:
+        out["genes"] = draw("genes")
+        if out["status"] != "ok" and out["genes"]["status"] == "ok":
+            out["status"] = "ok"
     return out
 
 
@@ -1058,7 +1124,8 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path) -> dict:
 #  Driver — used by the pipeline and the command line
 # ══════════════════════════════════════════════════════════════════════════════
 def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, cache: Path,
-               db_root: Path, logf: Path, ts_max: int = 10, progress=None) -> dict:
+               db_root: Path, logf: Path, ts_max: int = 10, progress=None, core_max: int = CORE_MAX,
+               cgview_modes=("cog", "genes")) -> dict:
     """Adds res["card"], res["mlst_tree"], res["core_tree"], res["cgview"] to every
     sample that assembled. Returns {tool: n samples done}."""
     P = progress or (lambda pct, lab: None)
@@ -1117,15 +1184,33 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
                         seen.add(acc)
                         refs.append((WT.ts_label(t.get("organism", ""), t.get("strain", ""), acc),
                                      acc))
-                sm = (r.get("sourmash") or [{}])[0] if r.get("sourmash") else {}
-                acc = re.sub(r"^(RS_|GB_)", "", sm.get("accession", "") or "")
-                if acc and acc not in seen and acc.split(".")[0][4:] not in \
-                        {a.split(".")[0][4:] for a in seen}:
+                # the GTDB species representatives sourmash found (the closest one and its neighbours)
+                for sm in (r.get("sourmash") or [])[:4]:
+                    acc = re.sub(r"^(RS_|GB_)", "", sm.get("accession", "") or "")
+                    if acc and acc not in seen and acc.split(".")[0][4:] not in \
+                            {a.split(".")[0][4:] for a in seen}:
+                        seen.add(acc)
+                        refs.append((f"{sm.get('gtdb_species') or sm.get('reference_name', '')} "
+                                     f"{acc}".strip(), acc))
+            # 15-20 genomes as in autoMLST: fill up with other strains (RefSeq complete genomes) of the
+            # species the isolates were identified as
+            isolates = [(r["sample"], str(asm_of(r))) for r in rs if asm_of(r)]
+            cap = max(CORE_MIN_REFS, int(core_max) - len(isolates))
+            species = list(dict.fromkeys(
+                re.sub(r"_[A-Z]+\b", "", (r.get("identification") or {}).get("species") or "")
+                for r in rs))
+            for sp in [x for x in species if x]:
+                if len(refs) >= cap:
+                    break
+                for t in WT.species_genomes(sp, cache, n=cap):
+                    if len(refs) >= cap:
+                        break
+                    acc = t["accession"]
+                    if acc.split(".")[0][4:] in {a.split(".")[0][4:] for a in seen}:
+                        continue
                     seen.add(acc)
-                    refs.append((f"{sm.get('gtdb_species') or sm.get('reference_name', '')} "
-                                 f"{acc}".strip(), acc))
-            groups.append({"name": g, "isolates": [(r["sample"], str(asm_of(r))) for r in rs
-                                                   if asm_of(r)], "refs": refs[:30]})
+                    refs.append((" ".join(x for x in (t["organism"], t.get("strain", ""), acc) if x), acc))
+            groups.append({"name": g, "isolates": isolates, "refs": refs[:cap]})
         try:
             ct = core_tree(groups, out / "core_gene_tree", cache, db_root, threads, logf)
         except Exception as e:
@@ -1159,7 +1244,8 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
                 continue
             P(0, f"[{r['sample']}] CGView genome map")
             try:
-                r["cgview"] = cgview_map(r["sample"], a, r, out / "samples" / r["sample"], logf)
+                r["cgview"] = cgview_map(r["sample"], a, r, out / "samples" / r["sample"], logf,
+                                         modes=cgview_modes)
             except Exception as e:
                 H.warn(f"[{r['sample']}] CGView map failed: {e}")
                 r["cgview"] = {"status": f"failed: {e}"}
@@ -1202,6 +1288,11 @@ def main(argv=None) -> int:
     ap.add_argument("--samples", default="", help="comma-separated; default: every sample")
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--ref_cache", default=str(Path.home() / ".ngamp_wgs_refs"))
+    ap.add_argument("--ts_max", type=int, default=10, help="type strains per core-gene tree")
+    ap.add_argument("--core_max", type=int, default=CORE_MAX,
+                    help="genomes in the core-gene tree (isolates + references; autoMLST-style 15-20)")
+    ap.add_argument("--cgview_modes", default="cog,genes",
+                    help="genome maps: cog (genes coloured by COG category), genes (the annotation)")
     a = ap.parse_args(argv)
     import ont_wgs_pipeline as OW
     import wgs_taxonomy as WT
@@ -1232,7 +1323,8 @@ def main(argv=None) -> int:
         OW.progress(50, lab)
     OW.progress(2, "Starting")
     done = run_extras(sel, out, tools, a.threads, Path(a.ref_cache), db_root, logf,
-                      progress=prog)
+                      ts_max=a.ts_max, progress=prog, core_max=a.core_max,
+                      cgview_modes=tuple(x.strip() for x in a.cgview_modes.split(",") if x.strip()))
     for r in sel:
         sp = out / "samples" / r["sample"] / "result.json"
         if sp.parent.is_dir():

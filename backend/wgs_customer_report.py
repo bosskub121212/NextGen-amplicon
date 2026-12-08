@@ -434,13 +434,6 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
                 save_png(sv, root / "4.Taxonomy" / "Phylogeny" / f"{key.replace('rrna', '16S')}.png")
                 o.append(_fig(sv, f"{lab} of the isolate and its closest type strains — {esc(ts.get(mkey, ''))}."))
                 shown = True
-    ct = res.get("core_tree") or {}
-    if ct.get("status") == "ok":
-        used.update({"automlst", "busco", "prodigal", "hmmer", "mafft", "iqtree"})
-        sv = svg_tree(ct["newick"], S + " ", w=640, highlight=set(ct.get("isolates") or []))
-        save_png(sv, root / "4.Taxonomy" / "Phylogeny" / "Core-gene tree" / "core_gene_tree.png")
-        o.append(_fig(sv, f"Core-gene (multi-locus species) tree after autoMLST — {esc(ct.get('method', ''))}."))
-        shown = True
     if not shown:
         o.append("<p>Phylogenetic trees were not built for this sample.</p>")
     o.append(results("4.Taxonomy/TYGS" if trees else "4.Taxonomy/Phylogeny"))
@@ -502,6 +495,18 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
                               f"PubMLST profile table — {esc(mt.get('method', ''))}."))
     else:
         o.append("<p>No MLST scheme matched this genome.</p>")
+    # core-gene phylogeny (autoMLST-style, 15-20 genomes): the genome-wide multi-locus tree, shown with
+    # MLST (and in place of it when no PubMLST scheme covers the species)
+    ct = res.get("core_tree") or {}
+    if ct.get("status") == "ok":
+        used.update({"automlst", "busco", "prodigal", "hmmer", "mafft", "iqtree"})
+        sv = svg_tree(ct["newick"], S + " ", w=640, highlight=set(ct.get("isolates") or []))
+        save_png(sv, root / "4.Taxonomy" / "Phylogeny" / "Core-gene tree" / "core_gene_tree.png")
+        o.append("<h3>Core-gene phylogeny (autoMLST-style)</h3>")
+        o.append(_fig(sv, f"Core-gene (multi-locus species) tree after autoMLST from {esc(ct.get('n_genomes', ''))} "
+                          f"genomes — the isolate, its closest type strains, the GTDB species representatives and other "
+                          f"strains of the species — {esc(ct.get('method', ''))}."))
+        o.append(results("4.Taxonomy/Phylogeny/Core-gene tree"))
     return "".join(o) + results("4.Taxonomy/MLST")
 
 
@@ -639,20 +644,30 @@ def _cog(S, res, root, used) -> str:
 
 
 def _cgview(S, res, sd, used) -> str:
+    """Genome map(s): genes coloured by COG category, and the annotated genes (known function /
+    hypothetical, named genes labelled) when that map was drawn."""
     cg = res.get("cgview") or {}
     if cg.get("status") != "ok":
         return ""
-    png = sd / "cgview" / f"{S}_cgview_small.png"
-    if not png.exists():
-        png = sd / "cgview" / f"{S}_cgview.png"
-    if not png.exists():
+    o = []
+    for sfx, cap in (("", "Circular genome map (CGView), genes coloured by COG category. From the outside in: "
+                         "resistance genes (CARD, AMRFinderPlus) and virulence factors, coding sequences on the "
+                         "forward and reverse strand" + (" (coloured by COG category)" if cg.get("cog_categories")
+                                                         else "") + ", tRNA / rRNA genes, GC content and GC skew."),
+                     ("_genes", "Circular genome map (CGView), annotated genes: coding sequences of known function "
+                                "(dark / light blue by strand) and hypothetical proteins (grey), named genes labelled, "
+                                "rRNA genes named, with the resistance / virulence genes, GC content and GC skew.")):
+        if sfx and (cg.get("genes") or {}).get("status") != "ok":
+            continue
+        png = sd / "cgview" / f"{S}_cgview{sfx}_small.png"
+        if not png.exists():
+            png = sd / "cgview" / f"{S}_cgview{sfx}.png"
+        if png.exists():
+            o.append(_fig(_png_svg(png, 600), cap + " Full size: 6.Annotation/Genome map/."))
+    if not o:
         return ""
     used.add("cgview")
-    return ("<h3>Genome map</h3>" + _fig(_png_svg(png, 600),
-            "Circular genome map (CGView). From the outside in: resistance genes (CARD, AMRFinderPlus) and "
-            "virulence factors, coding sequences on the forward and reverse strand"
-            + (" (coloured by COG category)" if cg.get("cog_categories") else "")
-            + ", tRNA / rRNA genes, GC content and GC skew. Full size: 6.Annotation/Genome map/."))
+    return "<h3>Genome map</h3>" + "".join(o)
 
 
 def s_amr(S, res, root, used) -> str:

@@ -58,6 +58,9 @@ RRNA_SPECIES = 98.65          # Kim et al. 2014
 MAP_VERSION = 2           # 2: gap-compressed assembly identity
 
 
+SKANI_SCREEN = 70            # skani -s: report pairs down to ~70 % ANI (default 80)
+
+
 def bind(**kw):
     for k, v in kw.items():
         setattr(H, k, v)
@@ -118,6 +121,52 @@ def genus_taxid(name: str, cache: Path) -> tuple[int | None, str]:
 
 
 LEVEL_RANK = {"Complete Genome": 0, "Chromosome": 1, "Scaffold": 2, "Contig": 3}
+
+
+def species_genomes(species: str, cache: Path, n: int = 20, max_age_days: int = 90) -> list[dict]:
+    """Up to n RefSeq complete genomes of one species (other strains, as autoMLST adds the closest
+    genomes of its database to a core-gene tree): [{accession, organism, strain, level}].
+    Cached per species; [] when NCBI cannot be reached and nothing is cached."""
+    name = re.sub(r"_[A-Z]+\b", "", (species or "").strip())
+    if len(name.split()) < 2 or " sp." in name:
+        return []
+    cf = cache / "species_genomes" / (re.sub(r"[^\w.-]+", "_", name) + ".json")
+    if cf.exists() and time.time() - cf.stat().st_mtime < max_age_days * 86400:
+        try:
+            return json.loads(cf.read_text())[:n]
+        except Exception:
+            pass
+    d = ncbi_json(f"/genome/taxon/{urllib.parse.quote(name)}/dataset_report?filters.assembly_source=refseq"
+                  "&filters.assembly_level=complete_genome&filters.exclude_atypical=true&page_size=200",
+                  timeout=120)
+    if d is None:
+        if cf.exists():
+            return json.loads(cf.read_text())[:n]
+        return []
+    out, seen = [], set()
+    for r in d.get("reports", []):
+        acc = r.get("accession", "")
+        org = r.get("organism", {})
+        oname = org.get("organism_name", "")
+        strain = clean_strain((org.get("infraspecific_names") or {}).get("strain", "") or "")
+        if not acc or not oname or species_key(oname) != species_key(name):
+            continue
+        key = strain.lower() or acc
+        if key in seen:
+            continue
+        seen.add(key)
+        info = r.get("assembly_info", {})
+        out.append({"accession": acc, "organism": species_key(oname), "strain": strain,
+                    "level": info.get("assembly_level", ""),
+                    "reference": info.get("refseq_category", "") == "reference genome",
+                    "release": info.get("release_date", "")})
+    # the NCBI reference genome first, then the most recent assemblies (newer, better-sequenced strains)
+    out.sort(key=lambda x: (not x["reference"], x["release"]), reverse=False)
+    out = [x for x in out if x["reference"]] + sorted((x for x in out if not x["reference"]),
+                                                     key=lambda x: x["release"], reverse=True)
+    cf.parent.mkdir(parents=True, exist_ok=True)
+    cf.write_text(json.dumps(out[:100], indent=1))
+    return out[:n]
 
 
 def species_key(name: str) -> str:
@@ -778,7 +827,7 @@ def genome_tree(genomes: list[tuple[str, Path]], work: Path, threads: int,
     lst = work / "genomes.txt"
     lst.write_text("\n".join(str(p) for _, p in genomes) + "\n")
     outf = work / "skani_triangle.tsv"
-    if H.run(sk, ["triangle", "-l", lst, "-E", "-t", threads, "-o", outf], logf) != 0:
+    if H.run(sk, ["triangle", "-l", lst, "-E", "-s", SKANI_SCREEN, "-t", threads, "-o", outf], logf) != 0:
         return "", []
     idx = {str(p): i for i, (_, p) in enumerate(genomes)}
     n = len(genomes)
@@ -915,7 +964,7 @@ def verdict(best: dict | None, best16: dict | None, others: list | None = None) 
 def _verdict(best: dict | None, best16: dict | None) -> dict:
     if not best:
         v = {"call": "no type strain within ANI range",
-             "text": "No sequenced type strain is within ~80 % ANI of this genome."}
+             "text": "No sequenced type strain is within ~70 % ANI of this genome."}
         if best16 and best16["identity"] < RRNA_SPECIES:
             v["text"] += (f" Closest type-strain 16S: {best16['species']} "
                           f"({best16['identity']:.2f} %), below the 98.65 % species "
@@ -1214,17 +1263,25 @@ def typestrain_analysis(S: str, asm: Path, s16: list[tuple[str, str]], gtdb: dic
     out["rrna_db"] = "NCBI RefSeq 16S (type material)" if db16 else ""
 
     # 2. candidate genera and type-strain genomes
-    genera = []
+    cands = []
     for g in [gtdb.get("genus", ""), _genus_of(sp16[0]["species"]) if sp16 else ""] + \
-            [_genus_of(r["species"]) for r in sp16[:5]]:
+            [_genus_of(r["species"]) for r in sp16[:25]]:
         g = _genus_of(g)
-        if g and g not in genera:
+        if g and g not in cands:
+            cands.append(g)
+    # the isolate's genus first; neighbouring genera (by 16S) only while there are too few type
+    # strains for the ts_max closest to be compared — a small genus (Escherichia has ~7) would
+    # otherwise leave the table and the genome tree short
+    enough = max(int(args.ts_max) + 4, 14)
+    P(0.745, f"Type strains of {', '.join(cands[:2]) or '—'} (NCBI)")
+    ts, genera = [], []
+    for g in cands[:5]:
+        if len(genera) >= 2 and len(ts) >= enough:
+            break
+        lst = type_strains(g, cache)
+        if lst:
+            ts += lst
             genera.append(g)
-    genera = genera[:2]
-    P(0.745, f"Type strains of {', '.join(genera) or '—'} (NCBI)")
-    ts = []
-    for g in genera:
-        ts += type_strains(g, cache)
     out["genera"] = genera
     if not ts and not gtdb.get("path"):
         H.warn(f"[{S}] no type-strain genomes could be listed (NCBI unreachable and no "
@@ -1264,8 +1321,10 @@ def typestrain_analysis(S: str, asm: Path, s16: list[tuple[str, str]], gtdb: dic
     P(0.76, f"ANI screen against {len(pool)} genome(s) (skani)")
     if sk:
         skf = tw / "skani_screen.tsv"
+        # -s 70: skani's default screen (80 % ANI) drops the more distant type strains of the genus,
+        # which left the table and the genome tree short of the 10 the report shows
         H.run(sk, ["dist", "-q", asm, "-r"] + [p["path"] for p in pool] +
-              ["-t", args.threads, "-o", skf], logf)
+              ["-s", SKANI_SCREEN, "-t", args.threads, "-o", skf], logf)
         by_path = {p["path"]: p for p in pool}
         for line in (skf.read_text().splitlines()[1:] if skf.exists() else []):
             v = line.split("\t")
@@ -1275,6 +1334,12 @@ def typestrain_analysis(S: str, asm: Path, s16: list[tuple[str, str]], gtdb: dic
     hits = sorted([p for p in pool if p.get("skani_ani") is not None],
                   key=lambda p: (-p["skani_ani"], -p.get("skani_af_query", 0)))
     top = [p for p in hits if p.get("type_strain")][: int(args.ts_max)]
+    # fewer than ts_max within skani's range: fill up with the next type strains of the genus in
+    # priority order (16S / GTDB neighbours first) — ANIb, which works far below 80 %, ranks them
+    if len(top) < int(args.ts_max) and not args.skip_anib:
+        have = {id(p) for p in top}
+        top += [p for p in pool if p.get("type_strain") and id(p) not in have
+                and p.get("skani_ani") is None][: int(args.ts_max) - len(top)]
     if hits:
         # closest genome; among those within 0.3 % ANI prefer the most complete
         # assembly (a 100-contig reference makes coverage and synteny hard to read)

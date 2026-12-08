@@ -456,6 +456,35 @@ def _cell(v, ok, warn=None, d=2, suffix=""):
     return f'<span style="color:{col};font-weight:{wt}">{f:.{d}f}{suffix}</span>'
 
 
+def section_anib_top(r: dict, n: int = 10) -> str:
+    """Species identification by ANIb: the closest type strains (top n) with the call each gives."""
+    ts = [p for p in ((r.get("typestrain") or {}).get("type_strains") or [])
+          if p.get("anib") is not None or p.get("skani_ani") is not None]
+    if not ts:
+        return ""
+
+    def a(p):
+        return p.get("anib") if p.get("anib") is not None else p.get("skani_ani")
+    ts = sorted(ts, key=lambda p: -(a(p) or 0))[:n]
+    lab = "ANIb" if any(p.get("anib") is not None for p in ts) else "ANI (skani)"
+    rows = []
+    for i, p in enumerate(ts, 1):
+        v = a(p)
+        call = ("same species" if v >= 96 else "same species (95–96 %, confirm by dDDH)" if v >= 95
+                else "different species, same genus" if v >= 80 else "different species")
+        strain = _cs(p.get("strain"))
+        rows.append([str(i), f"<i>{esc(p.get('organism', ''))}</i>" + (f" {esc(strain)}" if strain else "")
+                     + "<sup>T</sup>", f"<span class='mono'>{esc(p.get('accession', ''))}</span>",
+                     _cell(v, lambda x: x >= 95, lambda x: x >= 90),
+                     _cell(p.get("anib_cov_q"), lambda x: False, d=1), esc(call)])
+    return (f"<h3>Species identification by {lab} — closest {len(rows)} type strains</h3>"
+            + tbl(["#", "Type strain", "Genome", f"{lab} %", "aligned %", "Interpretation"], rows,
+                  left=(1, 2, 5), nowrap=(2,),
+                  caption=f"{lab} of the assembly against the closest type-strain genomes (NCBI 'assembly from "
+                  "type material'), best first. ≥ 95–96 % = same species (Richter &amp; Rosselló-Móra 2009); the "
+                  "full comparison (ANIm, TETRA, skani, 16S) follows under Comparison with type strains."))
+
+
 def section_typestrain(r: dict) -> str:
     t = r.get("typestrain") or {}
     if not t or (not t.get("type_strains") and not t.get("rrna_type")):
@@ -568,9 +597,10 @@ def section_core_tree(r: dict) -> str:
     out.append(f'<figure>{svg_tree(c["newick"], r["sample"] + " ", highlight=set(c.get("isolates", [])))}'
                f'<figcaption>Multi-locus species tree from conserved single-copy '
                f'housekeeping genes, after autoMLST (Alanjary et al. 2019) — '
-               f'{esc(c.get("method", ""))}. Genomes: this isolate, its closest type strains '
-               f'(<sup>T</sup>) and the GTDB species representative. Branch numbers: '
-               f'bootstrap support ≥ 50.</figcaption></figure>')
+               f'{esc(c.get("method", ""))}. {esc(c.get("n_genomes", ""))} genomes: this isolate, its closest '
+               f'type strains (<sup>T</sup>), the GTDB species representatives and, to reach the 15–20 '
+               f'genomes autoMLST uses, other strains of the species (NCBI RefSeq complete genomes). '
+               f'Branch numbers: bootstrap support ≥ 50.</figcaption></figure>')
     mk = c.get("markers") or []
     if mk:
         out.append(f"<p class='dim' style='font-size:7.6pt'>Markers ({len(mk)}): "
@@ -648,18 +678,72 @@ def section_cog(r: dict) -> str:
                   "samples: cog_categories.csv."))
 
 
-def figure_cgview(r: dict, out_dir=None) -> str:
-    """The CGView map as an embedded PNG (base64), or '' when it was not drawn."""
-    import base64
-    cg = r.get("cgview") or {}
+GENOME_MAPS = ("both", "cog", "genes")       # which CGView map(s) a report shows
+
+
+def _cg_png(r: dict, cg: dict, out_dir) -> Path | None:
     f = (cg.get("files") or {})
     p = f.get("png_small") or f.get("png")
     if not p:
-        return ""
+        return None
     pp = Path(p)
     if not pp.exists() and out_dir:
         pp = Path(out_dir) / "samples" / r["sample"] / "cgview" / Path(p).name
-    if not pp.exists():
+    return pp if pp.exists() else None
+
+
+def figure_cgview(r: dict, out_dir=None, genome_map: str = "both") -> str:
+    """The CGView map(s) as embedded PNGs: genome_map 'cog' (genes coloured by COG category),
+    'genes' (the annotated genes) or 'both'; '' when nothing was drawn. A run from before the
+    'genes' map existed shows its COG map whatever is asked."""
+    cg = r.get("cgview") or {}
+    gm = genome_map if genome_map in GENOME_MAPS else "both"
+    gg = cg.get("genes") or {}
+    have_genes = gg.get("status") == "ok" and _cg_png(r, gg, out_dir) is not None
+    out = []
+    if gm in ("both", "cog") or not have_genes:
+        out.append(_figure_cgview_cog(r, out_dir))
+    if gm in ("both", "genes") and have_genes:
+        out.append(_figure_cgview_genes(r, gg, out_dir))
+    return "".join(x for x in out if x)
+
+
+def _figure_cgview_genes(r: dict, gg: dict, out_dir) -> str:
+    import base64
+    pp = _cg_png(r, gg, out_dir)
+    if not pp:
+        return ""
+    b64 = base64.b64encode(pp.read_bytes()).decode()
+    marks = gg.get("marks") or {}
+    bits = []
+    if marks.get("card"):
+        bits.append(f"{marks['card']} CARD gene(s) (red, labelled)")
+    if marks.get("amr"):
+        bits.append(f"{marks['amr']} AMRFinderPlus AMR gene(s)")
+    if marks.get("vf"):
+        bits.append(f"{marks['vf']} VFDB hit(s) (orange)")
+    bk = r.get("bakta") or {}
+    src = "Bakta" if (bk.get("summary") or bk.get("files")) else "prodigal"
+    lab = gg.get("labelled_genes") or 0
+    return (f'<figure><img src="data:image/png;base64,{b64}" style="width:150mm;max-width:100%">'
+            f'<figcaption>Circular genome map — annotated genes (CGView; Stothard &amp; Wishart 2005). '
+            f'From the outside in: {", ".join(bits) + "; " if bits else ""}coding sequences on the forward '
+            f'and reverse strand from the {src} annotation'
+            + (" — dark / light blue: a protein of known function, grey: hypothetical protein"
+               if src == "Bakta" else "")
+            + (f"; {lab} named genes labelled, spread evenly round the genome" if lab else "")
+            + "; tRNA / rRNA genes (rRNA labelled 16S / 23S / 5S); "
+            + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
+            + "GC content and GC skew. Full-size PNG / SVG: "
+            f"samples/{esc(r['sample'])}/cgview/{esc(r['sample'])}_cgview_genes.*</figcaption></figure>")
+
+
+def _figure_cgview_cog(r: dict, out_dir=None) -> str:
+    """The COG-coloured CGView map as an embedded PNG (base64), or '' when it was not drawn."""
+    import base64
+    cg = r.get("cgview") or {}
+    pp = _cg_png(r, cg, out_dir)
+    if not pp:
         return ""
     b64 = base64.b64encode(pp.read_bytes()).decode()
     marks = cg.get("marks") or {}
@@ -686,7 +770,7 @@ def figure_cgview(r: dict, out_dir=None) -> str:
     else:
         genes = "(no Bakta annotation — genes not drawn); "
     return (f'<figure><img src="data:image/png;base64,{b64}" style="width:150mm;max-width:100%">'
-            f'<figcaption>Circular genome map drawn with CGView (Stothard &amp; Wishart 2005). '
+            f'<figcaption>Circular genome map{" — COG categories" if cg.get("cog_categories") else ""} drawn with CGView (Stothard &amp; Wishart 2005). '
             f'From the outside in: {", ".join(bits) + "; " if bits else ""}' + genes
             + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
             + "GC content and GC skew as deviation from the genome average. Full-size PNG / "
@@ -870,7 +954,7 @@ def _tech_line(ok, ri) -> str:
     return " · ".join(f"{n} × {esc(l)}" for l, n in labs.most_common())
 
 
-def section_sample(r: dict, out_dir=None) -> str:
+def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
     S = r["sample"]
     if r.get("status") != "ok":
         return (f'<h2 class="pbreak">{esc(r.get("_disp", S))}</h2><div class="note"><b>Sample failed.</b> '
@@ -938,7 +1022,7 @@ def section_sample(r: dict, out_dir=None) -> str:
                            "circular prophage).")
                     + (f" {len(r['contigs']) - 40} more contigs in assembly_contigs.csv."
                        if len(r.get("contigs", [])) > 40 else "")))
-    cgv = figure_cgview(r, out_dir)
+    cgv = figure_cgview(r, out_dir, genome_map)
     gm = "" if cgv else svg_genome_map(r)
     if cgv:
         out.append(cgv)
@@ -973,11 +1057,12 @@ def section_sample(r: dict, out_dir=None) -> str:
     if sm:
         rows = [[str(h["rank"]), ital(h.get("gtdb_species") or h.get("reference_name")),
                  f"<span class='mono'>{esc(h['accession'])}</span>", pct(h.get("ani"), 2),
-                 pct(h.get("f_query"), 1)] for h in sm[:6]]
+                 pct(h.get("f_query"), 1)] for h in sm[:10]]
         out.append(tbl(["#", "GTDB species", "Reference", "ANI (est.)", "% of assembly"],
                        rows, left=(1, 2), caption= "sourmash gather against GTDB species representatives "
                         "(k=31). A second species holding a real share of the assembly "
                         "points to a mixed culture."))
+    out.append(section_anib_top(r))
     out.append('<div class="note acc">ANI ≥ 95 % to a species representative is the '
                'accepted species boundary for prokaryotes; 16S rRNA identity alone cannot '
                'separate many close species (e.g. <i>Cronobacter sakazakii</i> / <i>C. '
@@ -1166,9 +1251,10 @@ def load_runs(runs) -> tuple[dict, list[dict]]:
 
 def build_html(out_dir, title: str | None = None, company: str = "",
                app: str = "NextGen-Amplicon", subtitle: str | None = None,
-               samples=None, more=None) -> str:
+               samples=None, more=None, genome_map: str = "both") -> str:
     """out_dir: a WGS result folder; samples: report only these of its samples; more: further
-    runs in the same report, [(result dir, samples or None, label)]."""
+    runs in the same report, [(result dir, samples or None, label)]; genome_map: the CGView
+    map(s) shown — 'cog', 'genes' or 'both'."""
     out_dir = Path(out_dir)
     summ, results = load_runs([(out_dir, samples, None)] + list(more or []))
     if not results:
@@ -1225,7 +1311,7 @@ def build_html(out_dir, title: str | None = None, company: str = "",
             body.append('<div class="note"><b>Run notes:</b><ul>' + "".join(
                 f"<li>{esc(w)}</li>" for w in gen) + "</ul></div>")
     for r in results:
-        body.append(section_sample(r, r.get("_out") or out_dir))
+        body.append(section_sample(r, r.get("_out") or out_dir, genome_map))
 
     # methods
     v = summ.get("tool_versions", {})
@@ -1300,7 +1386,8 @@ def build_html(out_dir, title: str | None = None, company: str = "",
             "JSpeciesWS, rebuilt from open tools): all 16S copies were searched with vsearch "
             "against NCBI RefSeq 16S (type material). Type-strain genomes ('assembly from type "
             "material', one per species, most complete assembly first) of the candidate "
-            "genera were downloaded from NCBI Datasets and screened with skani; for the "
+            "genera were downloaded from NCBI Datasets and screened with skani (-s 70, so type strains down to "
+            "~70 % ANI are reported); for the "
             f"{esc(st.get('ts_max', 10))} closest, ANIb (Goris et al. 2007: 1020-nt "
             f"fragments, blastn{tv('blastn')} -task blastn -xdrop_gap_final 150 -dust no "
             "-evalue 1e-15, fragments with ≥ 70 % coverage and ≥ 30 % identity, mean "
@@ -1334,7 +1421,11 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                   f"table, each locus aligned with MAFFT{tv('mafft')}, concatenated, IQ-TREE "
                   "with ModelFinder and 1000 ultrafast bootstraps, midpoint-rooted.")
     if any((r.get("core_tree") or {}).get("status") == "ok" for r in ok):
-        ex.append("Core-gene tree (after autoMLST): proteins predicted with prodigal"
+        ex.append("Core-gene tree (after autoMLST): up to "
+                  f"{esc(st.get('core_max', 20))} genomes — the isolate(s), the closest type strains, the GTDB "
+                  "species representatives found by sourmash and, to reach that number, other strains of the "
+                  "species (NCBI RefSeq complete genomes, the reference genome and the most recent first); "
+                  "proteins predicted with prodigal"
                   f"{tv('prodigal')} in every genome; the 124 single-copy marker families of "
                   f"BUSCO bacteria_odb10 found with hmmsearch{tv('hmmsearch')} above the BUSCO "
                   "score cut-offs (families with a second copy scoring ≥ 90 % of the best "
@@ -1343,9 +1434,10 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                   "kept, concatenated; IQ-TREE LG+F+G4 with 1000 ultrafast bootstraps, "
                   "midpoint-rooted.")
     if any((r.get("cgview") or {}).get("status") == "ok" for r in ok):
-        ex.append(f"Genome maps: CGView{tv('cgview')} from the Bakta annotation (genes coloured "
-                  "by COG category when COGclassifier ran), the CARD / AMRFinderPlus / VFDB hits, "
-                  "and GC content / skew in sliding windows.")
+        ex.append(f"Genome maps: CGView{tv('cgview')} from the Bakta annotation, drawn twice — genes "
+                  "coloured by COG category (COGclassifier) and the annotated genes (known function / "
+                  "hypothetical protein, named genes labelled, rRNA genes named) — with the CARD / "
+                  "AMRFinderPlus / VFDB hits and GC content / skew in sliding windows.")
     if any((r.get("cog") or {}).get("status") == "ok" for r in ok):
         ex.insert(len(ex) - (1 if any((r.get("cgview") or {}).get("status") == "ok" for r in ok)
                              else 0),
