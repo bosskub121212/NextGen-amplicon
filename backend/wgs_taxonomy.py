@@ -91,8 +91,9 @@ def ncbi_json(path: str, timeout: int = 60):
     return None
 
 
-def genus_taxid(name: str, cache: Path) -> tuple[int | None, str]:
-    """NCBI taxid of a bacterial/archaeal genus by name (GTDB '_A' suffixes dropped)."""
+def genus_taxid(name: str, cache: Path, kingdom: str = "bacteria") -> tuple[int | None, str]:
+    """NCBI taxid of a genus by name (GTDB '_A' suffixes dropped): bacterial / archaeal, or with
+    kingdom 'fungi' a fungal one (the same name can be a genus in both: Bacillus is also an insect)."""
     name = re.sub(r"_[A-Z]+$", "", (name or "").strip())
     if not name:
         return None, ""
@@ -103,18 +104,22 @@ def genus_taxid(name: str, cache: Path) -> tuple[int | None, str]:
             known = json.loads(cf.read_text())
         except Exception:
             known = {}
-    if name in known:
-        return known[name], name
+    key = name if kingdom != "fungi" else f"{name}|fungi"
+    if key in known:
+        return known[key], name
     d = ncbi_json(f"/taxonomy/taxon/{urllib.parse.quote(name)}/dataset_report")
     tid = None
     for r in (d or {}).get("reports", []):
         t = r.get("taxonomy", {})
-        dom = (t.get("classification", {}).get("domain") or {}).get("name", "")
-        if t.get("rank") == "GENUS" and dom in ("Bacteria", "Archaea"):
+        cl = t.get("classification", {})
+        dom = (cl.get("domain") or {}).get("name", "")
+        kng = (cl.get("kingdom") or {}).get("name", "")
+        ok = kng == "Fungi" if kingdom == "fungi" else dom in ("Bacteria", "Archaea")
+        if t.get("rank") == "GENUS" and ok:
             tid = t.get("tax_id")
             break
     if tid:
-        known[name] = tid
+        known[key] = tid
         cache.mkdir(parents=True, exist_ok=True)
         cf.write_text(json.dumps(known, indent=1))
     return tid, name
@@ -193,12 +198,12 @@ def ts_label(organism: str, strain: str, acc: str = "") -> str:
         if st else " ".join(x for x in (organism + " T", acc) if x)
 
 
-def type_strains(genus: str, cache: Path, max_age_days: int = 90) -> list[dict]:
+def type_strains(genus: str, cache: Path, max_age_days: int = 90, kingdom: str = "bacteria") -> list[dict]:
     """One genome per (sub)species from NCBI 'assembly from type material'.
 
     Cached per genus; a stale cache is still used when NCBI cannot be reached.
     """
-    tid, gname = genus_taxid(genus, cache)
+    tid, gname = genus_taxid(genus, cache, kingdom)
     if not tid:
         return []
     cf = cache / "type_strains" / f"{tid}.v3.json"
@@ -1278,7 +1283,7 @@ def typestrain_analysis(S: str, asm: Path, s16: list[tuple[str, str]], gtdb: dic
     for g in cands[:5]:
         if len(genera) >= 2 and len(ts) >= enough:
             break
-        lst = type_strains(g, cache)
+        lst = type_strains(g, cache, kingdom=getattr(args, "kingdom", "bacteria") or "bacteria")
         if lst:
             ts += lst
             genera.append(g)

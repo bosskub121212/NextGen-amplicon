@@ -326,6 +326,9 @@ def main():
     import test_sanger_fast                  # Sanger: AB1 QC, F+R consensus, names / form, BLAST, identification, reports
     test_sanger_fast.main()
     FAILS.extend(test_sanger_fast.FAILS)
+    import test_wgs_fungi_fast               # WGS fungi: ITS, BUSCO (compleasm), AUGUSTUS, reports, package
+    test_wgs_fungi_fast.main()
+    FAILS.extend(test_wgs_fungi_fast.FAILS)
 
     import test_report_panel_fast            # Report (PDF / Word) for every pipeline: samples per run, several WGS runs
     test_report_panel_fast.main()

@@ -162,7 +162,7 @@ def main():
         fe = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
         check("console: Illumina / PacBio settings, Reads column, hybrid pairing by name",
               all(x in fe for x in ("wgs_short_min_len", "pacbio-hifi", "wgs_short_polish", "<th>Reads</th>",
-                                    "paired as hybrid by name", "Bacterial WGS isolate")))
+                                    "paired as hybrid by name", "WGS isolate (bacteria / fungi)")))
         st = (ROOT / "setup_wgs.sh").read_text()
         check("setup_wgs.sh: ngamp-short env", "ngamp-short" in st and "pypolca" in st and "spades" in st)
     except Exception:

@@ -915,7 +915,10 @@ def _asm_text(r, a, asm_in) -> str:
                     "reads correct the remaining small errors (Polypolish, then Pypolca). ")
     out.append(how + f"N50 {bp(a.get('n50'))}, "
                f"GC {pct(a.get('gc'), 2)}. "
-               + ("The chromosome closed into a single circular contig." if
+               + (f"{fmt(a.get('contigs'))} contigs; a fungal genome has several chromosomes, so the "
+                  "number of contigs is compared with the expected karyotype rather than with one."
+                  if r.get("kingdom") == "fungi" else
+                  "The chromosome closed into a single circular contig." if
                   a.get("chromosome_closed") else
                   "<b>The chromosome did not close</b> — the genome is in pieces; gene "
                   "content is still reliable, synteny and copy number less so.")
@@ -954,6 +957,74 @@ def _tech_line(ok, ri) -> str:
     return " · ".join(f"{n} × {esc(l)}" for l, n in labs.most_common())
 
 
+def _fungi_identification(r: dict) -> str:
+    """ITS from the assembly's rDNA, its BLAST hits and the call; bacterial k-mers."""
+    idn, rr, its = r.get("identification", {}), r.get("rrna", {}), r.get("its") or {}
+    out = ["<h3>Species identification (ITS)</h3>"]
+    out.append(f"<p>rDNA genes in the assembly (barrnap, fungal models): {rr.get('n18S', 0)} × 18S, "
+               f"{rr.get('n28S', 0)} × 28S, {rr.get('n5S', 0)} × 5S; {rr.get('its_copies', 0)} distinct ITS "
+               "sequence(s) cut between 18S and 28S (ITS1–5.8S–ITS2 with ~60 bp of both genes). "
+               "The rDNA is a tandem array, often collapsed or broken in an assembly.</p>")
+    if idn.get("method", "").startswith("ITS"):
+        line = (f"<p><b>{ital(idn.get('species'))}</b> — ITS {esc(idn.get('its_level', ''))}: "
+                f"{pct(idn.get('its_identity'), 2)} identity over {pct(idn.get('its_coverage'), 0)} of the ITS to "
+                f"<span class='mono'>{esc(idn.get('accession', ''))}</span> ({esc(idn.get('reference', ''))}).")
+        if idn.get("its_level") == "species (ambiguous)" and idn.get("its_tied"):
+            line += " Species matching equally well: " + ", ".join(ital(x) for x in idn["its_tied"][:5]) + "."
+        out.append(line + "</p>")
+    elif its.get("error"):
+        out.append(f"<p class='dim'>ITS BLAST failed: {esc(its['error'])}.</p>")
+    for c in (its.get("copies") or [])[:3]:
+        rows = [[f"<span class='mono'>{esc(h['accession'])}</span>",
+                 ital(h.get("species")) + (f" {esc(h['strain'])}" if h.get("strain") else "")
+                 + (" <sup>T</sup>" if h.get("type_material") else ""),
+                 pct(h.get("pident"), 2), pct(h.get("query_coverage"), 0), fmt(h.get("alignment_length"))]
+                for h in c.get("hits", [])[:8]]
+        if rows:
+            out.append(tbl(["Accession", "Organism", "Identity", "Cover", "Aln"], rows, left=(1,),
+                           caption=f"{esc(c['id'])} ({fmt(c.get('length'))} bp, {esc(c.get('location', ''))}) — "
+                                   f"BLAST against {esc(its.get('db', ''))}. ᵀ = type material."))
+    out.append('<div class="note acc">ITS is the fungal barcode (Schoch et al. 2012) and identifies most '
+               'fungi to genus, and many to species (≥ 98.4 % identity, Vu et al. 2019); in genera such as '
+               '<i>Aspergillus</i>, <i>Penicillium</i>, <i>Fusarium</i> and <i>Trichoderma</i> close species share '
+               'their ITS, so the genome comparison with type material below decides (ANI ≥ 95 %).</div>')
+    if r.get("bacterial_kmers_pct") is not None:
+        bp_ = r["bacterial_kmers_pct"]
+        out.append(f"<p class='dim' style='font-size:8pt'>Bacterial k-mers (sourmash vs GTDB): {bp_:.2f} % of the "
+                   "assembly" + (" — <b>bacterial contamination</b>." if bp_ >= 1 else " — no bacterial "
+                                 "contamination detected.") + "</p>")
+    return "".join(out)
+
+
+def _fungi_genome(r: dict) -> str:
+    """BUSCO completeness and AUGUSTUS genes; what is not done for fungi."""
+    bu, gn, S = r.get("busco") or {}, r.get("genes") or {}, r["sample"]
+    out = ["<h3>Completeness (BUSCO)</h3>"]
+    if bu:
+        rows = [[esc(k), pct(bu.get(v), 2), fmt(bu.get(v + "_n"))] for k, v in (
+            ("Complete, single copy", "single"), ("Complete, duplicated", "duplicated"),
+            ("Fragmented", "fragmented"), ("Incomplete", "incomplete"), ("Missing", "missing")) if bu.get(v) is not None]
+        out.append(tbl(["BUSCO genes", "%", "n"], rows, left=(0,),
+                       caption=f"compleasm with the {esc(bu.get('lineage', ''))} BUSCO set ({fmt(bu.get('n'))} genes). "
+                               "Complete ≥ 95 % is a near-complete genome; more than ~10 % duplicated points to a mixed "
+                               "culture, a diploid / hybrid genome assembled as two haplotypes, or a genome duplication."))
+    else:
+        out.append("<p class='dim'>Not run (compleasm not installed: setup_wgs.sh ngamp-fungi).</p>")
+    out.append("<h3>Gene prediction</h3>")
+    if gn:
+        out.append(tbl(["Feature", "Value"], [
+            ["Genes", fmt(gn.get("genes"))], ["Proteins", fmt(gn.get("proteins"))],
+            ["Mean protein length (aa)", num(gn.get("mean_protein_length"), 0)],
+            ["Exons per gene", num(gn.get("exons_per_gene"), 2)], ["Coding bases", bp(gn.get("coding_bp"))],
+            ["AUGUSTUS model", f"<span class='mono'>{esc(gn.get('model', ''))}</span> ({esc(gn.get('model_reason', ''))})"]],
+            left=(0, 1), caption=f"AUGUSTUS ab initio (no RNA-seq evidence). GFF3 and proteins: samples/{esc(S)}/genes/."))
+    else:
+        out.append("<p class='dim'>Not run (AUGUSTUS not installed: setup_wgs.sh ngamp-fungi).</p>")
+    out.append("<p class='dim' style='font-size:8pt'>MLST, AMR, virulence, plasmid, CARD and COG analyses describe "
+               "bacteria and are not run for fungal isolates.</p>")
+    return "".join(out)
+
+
 def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
     S = r["sample"]
     if r.get("status") != "ok":
@@ -963,6 +1034,8 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
     ck, ml = r.get("checkm2", {}), r.get("mlst", {})
     rq, fq = r.get("reads_raw", {}), r.get("reads_filtered", {})
     ri = r.get("run_info", {})
+    fungi = r.get("kingdom") == "fungi"
+    bu = r.get("busco") or {}
     out = [f'<h2 class="pbreak">{esc(r.get("_disp", S))} — {ital(idn.get("species"))}</h2>']
     src = []
     if r.get("barcode"):
@@ -985,10 +1058,13 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
         (f"{num(a.get('mean_depth'), 0)}x" if a.get("mean_depth") is not None else "—",
          "mean depth"),
         (pct(ani, 2) if ani is not None else "—", "ANI to closest reference"),
-        (f"{num(ck.get('completeness'))} / {num(ck.get('contamination'))}"
-         if ck else "—", "CheckM2 complete / contam. (%)"),
-        (f"ST{esc(ml.get('st'))}" if ml.get("st") not in (None, "", "-") else "—",
-         f"MLST {ml.get('scheme', '')}"),
+        ((f"{num(bu.get('complete'))} / {num(bu.get('duplicated'))}" if bu else "—",
+          "BUSCO complete / duplicated (%)") if fungi else
+         (f"{num(ck.get('completeness'))} / {num(ck.get('contamination'))}"
+          if ck else "—", "CheckM2 complete / contam. (%)")),
+        ((fmt((r.get("genes") or {}).get("genes")) if r.get("genes") else "—", "genes (AUGUSTUS)") if fungi else
+         (f"ST{esc(ml.get('st'))}" if ml.get("st") not in (None, "", "-") else "—",
+          f"MLST {ml.get('scheme', '')}")),
     ]))
     if r.get("warnings"):
         out.append('<div class="note"><b>Check before reporting:</b><ul>' + "".join(
@@ -1014,7 +1090,9 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                      "yes" if c.get("circular") else "no", esc(c.get("replicons", "")) or
                      "—"])
     out.append(tbl(["Contig", "Type", "Length", "GC", "Depth", "Circular", "Replicons"],
-                   crow, left=(1, 6), nowrap=(0,), caption=("Type: chromosome = largest replicon ≥ 1 Mb that is circular or holds at least half of the genome (in a fragmented draft the largest piece is just a contig); plasmid = MOB-suite "
+                   crow, left=(1, 6), nowrap=(0,), caption=(("Type: mitochondrial (putative) = circular contig of "
+                           "15–250 kb, which in a fungal isolate is almost always the mitochondrial genome; "
+                           "chromosomes are not named from the assembly alone.") if fungi else "Type: chromosome = largest replicon ≥ 1 Mb that is circular or holds at least half of the genome (in a fragmented draft the largest piece is just a contig); plasmid = MOB-suite "
                            "call or a circular contig carrying a PlasmidFinder replicon; "
                            "plasmid (putative) = circular replicon < 1 Mb with no MOB-suite / "
                            "PlasmidFinder support (common for Bacillales megaplasmids, which "
@@ -1023,7 +1101,7 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                     + (f" {len(r['contigs']) - 40} more contigs in assembly_contigs.csv."
                        if len(r.get("contigs", [])) > 40 else "")))
     cgv = figure_cgview(r, out_dir, genome_map)
-    gm = "" if cgv else svg_genome_map(r)
+    gm = "" if cgv or fungi else svg_genome_map(r)
     if cgv:
         out.append(cgv)
     if gm:
@@ -1035,6 +1113,13 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                    f'</figcaption></figure>')
 
     # identification
+    if fungi:
+        out.append(_fungi_identification(r))
+        out.append(section_anib_top(r))
+        out.append(section_typestrain(r))
+        out.append(section_mapping(r))
+        out.append(_fungi_genome(r))
+        return "\n".join(out)
     out.append("<h3>Species identification</h3>")
     if idn.get("method"):
         line = (f"<p><b>{ital(idn.get('species'))}</b> — {call_badge(idn.get('call', ''))}"
@@ -1263,7 +1348,9 @@ def build_html(out_dir, title: str | None = None, company: str = "",
     job = summ.get("job_name", out_dir.name)
     if summ.get("app_version") and "v" not in app:
         app = f"{app} v{summ['app_version']}"
-    title = title or "Whole-genome sequencing report — bacterial isolates"
+    fungal = bool(ok) and all(r.get("kingdom") == "fungi" for r in ok)
+    title = title or ("Whole-genome sequencing report — fungal isolates" if fungal else
+                      "Whole-genome sequencing report — bacterial isolates")
     ri = next((r.get("run_info", {}) for r in ok if r.get("run_info")), {})
     body = [f'<div class="eyebrow">{esc(job)} &middot; ONT-WGS &middot; '
             f'{esc(summ.get("timestamp", "")[:10])}</div>', f"<h1>{esc(title)}</h1>",
@@ -1274,7 +1361,8 @@ def build_html(out_dir, title: str | None = None, company: str = "",
     sp_ok = sum(1 for r in ok if str(r["identification"].get("call", "")).startswith("species"))
     body.append(kpis([(f"{len(ok)}/{len(results)}", "samples analysed" if summ.get("input") == "assembly"
                        else "samples assembled"),
-                      (str(closed), "closed chromosomes"),
+                      ((str(sum(1 for r in ok for c in r.get("contigs", []) if c.get("type", "").startswith("mito"))),
+                        "mitochondrial genomes") if fungal else (str(closed), "closed chromosomes")),
                       (str(sp_ok), "species-level IDs (ANI ≥ 95 %)"),
                       (f"{sum(len([x for x in r.get('amrfinder', []) if x.get('type') == 'AMR']) for r in ok)}",
                        "AMR determinants (all samples)")]))
@@ -1294,14 +1382,17 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                      f"{a.get('contigs')} ({a.get('circular')} circ.)",
                      (f"{num(a.get('mean_depth'), 0)}x" if a.get("mean_depth") is not None
                       else "—"),
-                     (f"{num(ck.get('completeness'))}/{num(ck.get('contamination'))}"
-                      if ck else "—"),
-                     f"{esc(r.get('mlst', {}).get('st') or '—')} · {nam} · "
-                     f"{a.get('plasmids', 0)}"
-                     + (f" (+{a['putative_plasmids']}?)" if a.get("putative_plasmids") else "")])
+                     ((f"{num((r.get('busco') or {}).get('complete'))}/{num((r.get('busco') or {}).get('duplicated'))}"
+                       if r.get("busco") else "—") if r.get("kingdom") == "fungi" else
+                      (f"{num(ck.get('completeness'))}/{num(ck.get('contamination'))}" if ck else "—")),
+                     (f"{fmt((r.get('genes') or {}).get('genes'))} genes" if r.get("kingdom") == "fungi" else
+                      f"{esc(r.get('mlst', {}).get('st') or '—')} · {nam} · "
+                      f"{a.get('plasmids', 0)}"
+                      + (f" (+{a['putative_plasmids']}?)" if a.get("putative_plasmids") else ""))])
     body.append("<h2>Summary</h2>")
     body.append(_tbl(["Sample", "Barcode", "Species", "ANI", "Genome", "Contigs", "Depth",
-                      "Compl./Cont. %", "ST · AMR · plasmids"], rows,
+                      "BUSCO C/D %" if fungal else "Compl./Cont. %",
+                      "Genes" if fungal else "ST · AMR · plasmids"], rows,
                      "Species from ANIb against the closest type-strain genome (NCBI type "
                      "material) where available, else ANI to the GTDB species "
                      "representative, else 16S rRNA (marked)."))
@@ -1368,7 +1459,20 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         reads_part = ("<p>Genome assemblies were supplied (one FASTA per sample) and analysed as "
                       "given: contigs shorter than 200 bp were left out; no reads were analysed, so "
                       "read QC, assembly, polishing, read mapping and read-based taxonomy did not run. ")
-    body.append(
+    if fungal:
+        body.append(
+            reads_part + "<b>Fungal isolates.</b> rDNA genes were found with barrnap"
+            f"{tv('barrnap')} (fungal / eukaryote models) and the ITS (ITS1–5.8S–ITS2) cut between 18S and 28S was "
+            f"searched with BLAST (blastn{tv('blastn')}) against NCBI ITS RefSeq (fungal type and reference material; "
+            "UNITE when that was not installed). The ITS call follows Vu et al. (2019): ≥ 98.41 % identity for species, "
+            "≥ 94.3 % for genus, species tied within 0.5 % reported at genus level. Type-material genomes of the ITS genus "
+            "(NCBI 'assembly from type material') were compared with skani"
+            f"{tv('skani')} (ANI; species ≥ 95 %) and placed in a FastME genome tree. Completeness: compleasm"
+            f"{tv('compleasm')} (BUSCO lineage {esc(next((r['busco'].get('lineage') for r in ok if r.get('busco')), st.get('busco_lineage') or 'fungi'))}). Genes: AUGUSTUS"
+            f"{tv('augustus')} ab initio with the species model closest to the genus. Bacterial contamination: "
+            "share of k-mers matching GTDB genomes (sourmash), when that database is installed.</p>")
+    else:
+        body.append(
         reads_part +
         f"Completeness and contamination: CheckM2{tv('checkm2')}. Species: sourmash"
         f"{tv('sourmash')} gather against GTDB species representatives, with ANI to the "
@@ -1379,7 +1483,7 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         f"with --plus. Virulence factors: abricate{tv('abricate')} with VFDB; plasmid "
         f"replicons with PlasmidFinder. Plasmid reconstruction: MOB-suite"
         f"{tv('mob_recon')}. Annotation: Bakta{tv('bakta')}.</p>")
-    if any(r.get("typestrain") for r in ok):
+    if any(r.get("typestrain") for r in ok) and not fungal:
         iq = v.get("iqtree3") or v.get("iqtree2") or v.get("iqtree")
         body.append(
             "<p><b>Comparison with type strains</b> (after the DSMZ TYGS workflow and "

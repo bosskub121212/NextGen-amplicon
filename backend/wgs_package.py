@@ -7,7 +7,7 @@ result files, plus tables the app derives from them:
 
     1.QcReads            read_statistics.tsv (before / after filtering); Illumina: fastp report + table
     2.Assembly           assembly FASTA + graph + Flye info, assembly_statistics.tsv (QUAST-style)
-    3.Completeness       CheckM2 quality report
+    3.Completeness       CheckM2 quality report (fungi: BUSCO genes, compleasm)
     4.Taxonomy           identification.tsv, Contig-based Taxonomy/, 16S/, MLST/, Phylogeny/,
                          Read-based Taxonomy/ (readtax.py), TYGS/ (tygs.py) when present
     5.ANI                type-strain ANIb / ANIm / TETRA, skani to the closest genome, ANI matrix
@@ -175,8 +175,21 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     if res.get("contigs"):
         keys = ["contig", "length", "gc", "depth", "circular", "type"]
         _tsv(F["2.Assembly"] / "contigs.tsv", keys, [[c.get(k, "") for k in keys] for c in res["contigs"]])
-    # 3. completeness
+    # 3. completeness (bacteria: CheckM2; fungi: BUSCO genes with compleasm)
     take("checkm2/quality_report.tsv", "3.Completeness", "checkm2_quality_report.tsv")
+    bu = res.get("busco") or {}
+    if bu:
+        _tsv(F["3.Completeness"] / "busco_summary.tsv", ["BUSCO genes", "%", "n"],
+             [[k, bu.get(v, ""), bu.get(v + "_n", "")] for k, v in (
+                 ("Complete, single copy", "single"), ("Complete, duplicated", "duplicated"),
+                 ("Fragmented", "fragmented"), ("Incomplete", "incomplete"), ("Missing", "missing"))]
+             + [["Lineage", bu.get("lineage", ""), bu.get("n", "")]])
+        for f, dest in (("summary.txt", "compleasm_summary.txt"),
+                        ("full_table_busco_format.tsv", "compleasm_full_table_busco_format.tsv"),
+                        ("full_table.tsv", "compleasm_full_table.tsv")):
+            hit = next(iter(sorted((sd / "busco").rglob(f))), None) if (sd / "busco").is_dir() else None
+            if hit:
+                _put(hit, F["3.Completeness"] / dest)
     # 4. taxonomy
     idn = res.get("identification") or {}
     if idn:
@@ -185,10 +198,23 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
              [[S, idn.get("species", ""), idn.get("call", ""), idn.get("method", ""), idn.get("ani", "") or "",
                idn.get("reference", ""), idn.get("accession", "")]])
     take("sourmash_gather.csv", "4.Taxonomy", "Contig-based Taxonomy/sourmash_gather_gtdb.csv")
-    take(f"{S}_16S.fasta", "4.Taxonomy", f"16S/{S}_16S.fasta")
-    take("barrnap.gff", "4.Taxonomy", "16S/barrnap.gff")
-    take("taxonomy/type_strain_16S.csv", "4.Taxonomy", "16S/type_strain_16S.csv")
+    if res.get("kingdom") != "fungi":                 # fungi: the rDNA goes with the ITS below
+        take(f"{S}_16S.fasta", "4.Taxonomy", f"16S/{S}_16S.fasta")
+        take("barrnap.gff", "4.Taxonomy", "16S/barrnap.gff")
+        take("taxonomy/type_strain_16S.csv", "4.Taxonomy", "16S/type_strain_16S.csv")
     take("mlst.tsv", "4.Taxonomy", "MLST/mlst.tsv")
+    # fungi: the ITS cut from the rDNA and its BLAST hits
+    if take(f"{S}_ITS.fasta", "4.Taxonomy", f"ITS/{S}_ITS.fasta"):
+        take("barrnap.gff", "4.Taxonomy", "ITS/barrnap_rDNA.gff")
+    its = res.get("its") or {}
+    rows = [[c.get("id", ""), i + 1, h.get("accession", ""), h.get("species", ""), h.get("strain", ""),
+             h.get("pident", ""), h.get("query_coverage", ""), h.get("alignment_length", ""), h.get("evalue", ""),
+             h.get("type_material", "")]
+            for c in its.get("copies") or [] for i, h in enumerate(c.get("hits") or [])]
+    if rows:
+        _tsv(F["4.Taxonomy"] / "ITS" / "its_blast_hits.tsv",
+             ["its_copy", "rank", "accession", "species", "strain", "identity", "query_coverage",
+              "alignment_length", "evalue", "type_material"], rows)
     for f in sorted((sd / "taxonomy").glob("*_tree.nwk")) + sorted((sd / "taxonomy").glob("*_alignment.fasta")):
         _put(f, F["4.Taxonomy"] / "Phylogeny" / f.name)
     # MLST tree / core-gene tree (run-level folders, one tree per scheme / genus)
@@ -211,9 +237,13 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     take("taxonomy/type_strain_ani.csv", "5.ANI")
     take("taxonomy/ani_matrix_skani.tsv", "5.ANI")
     take("skani.tsv", "5.ANI", "skani_closest_genome.tsv")
-    # 6. annotation
+    # 6. annotation (bacteria: Bakta; fungi: AUGUSTUS gene models)
     if (sd / "bakta").is_dir():
         _copy_tree(sd / "bakta", F["6.Annotation"])
+    if (sd / "genes").is_dir():
+        for f in sorted((sd / "genes").iterdir()):
+            if f.is_file() and f.suffix in (".gff3", ".gff", ".faa", ".fna", ".tsv", ".gtf"):
+                _put(f, F["6.Annotation"] / "AUGUSTUS" / f.name)
     if (sd / "cog").is_dir():
         for f in sorted((sd / "cog").iterdir()):
             if f.is_file() and f.suffix in (".tsv", ".png", ".html") and f.name != "rpsblast.tsv":

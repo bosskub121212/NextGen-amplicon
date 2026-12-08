@@ -1147,8 +1147,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
        desc:"Full-length 16S from Oxford Nanopore reads, quantified with Emu against its own database."}
     ]},
     {grp:"Whole genome", items:[
-      {key:"ONT-WGS",  label:"Bacterial WGS isolate", marker:"ONT-WGS",
-       desc:"Complete genomes of bacterial isolates from Oxford Nanopore, PacBio (HiFi / CLR) or Illumina reads — or long + short reads together (hybrid), or finished assemblies. Flye + Medaka, SPAdes, Polypolish + Pypolca; species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
+      {key:"ONT-WGS",  label:"WGS isolate (bacteria / fungi)", marker:"ONT-WGS",
+       desc:"Genomes of bacterial or fungal (yeast / mould) isolates from Oxford Nanopore, PacBio (HiFi / CLR) or Illumina reads — or long + short reads together (hybrid), or finished assemblies. Flye + Medaka, SPAdes, Polypolish + Pypolca; species by ANI, all 16S copies, MLST, AMR, virulence, plasmids and Bakta annotation."}
     ]},
     {grp:"Sanger", items:[
       {key:"Sanger",   label:"Sanger ID + phylogeny", marker:"SANGER",
@@ -2584,6 +2584,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       row("Read filter", (p.wgs_min_read_len !== undefined)
           ? "≥ " + p.wgs_min_read_len + " bp, mean Q ≥ " + p.wgs_min_read_q : "");
       row("Genome size / Flye coverage", (p.wgs_genome_size || "auto") + " / " + (p.wgs_asm_coverage === 0 ? "all reads" : (p.wgs_asm_coverage + "x")));
+      if(p.wgs_kingdom === "fungi")
+        row("Organism", "fungi · BUSCO " + (p.wgs_busco_lineage || "fungi") + " · AUGUSTUS " + (p.wgs_augustus_species || "auto"));
       row("Read type",           p.wgs_read_type);
       if(p.wgs_short_min_len !== undefined)
         row("Illumina (fastp · SPAdes · hybrid polish)", "≥ " + p.wgs_short_min_len + " bp, 3′ trim Q" + p.wgs_short_min_q
@@ -8796,7 +8798,17 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
          ["wgs_cgview_modes",  "Genome maps drawn", "select", "cog,genes", [["cog,genes", "both: COG categories + annotated genes"],
            ["cog", "genes coloured by COG category (COGclassifier)"], ["genes", "annotated genes (Bakta: known function / hypothetical, gene names)"]]]
        ]},
-      {n:8, title:"Resources", why:"Samples run one after another; each step uses this many cores.",
+      {n:8, title:"Fungal isolates", why:"Used only when Organism is Fungi: completeness with BUSCO genes (compleasm) and gene prediction with AUGUSTUS. The bacterial steps (MLST, AMR, VFDB, plasmids, CARD, Bakta, COG, CGView) are left out for fungi.",
+       fields:[
+         ["wgs_busco_lineage", "BUSCO lineage", "select", "fungi", [
+           ["fungi", "fungi (any fungus)"], ["ascomycota", "ascomycota"], ["basidiomycota", "basidiomycota"],
+           ["saccharomycetes", "saccharomycetes (budding yeasts)"], ["eurotiomycetes", "eurotiomycetes (Aspergillus, Penicillium)"],
+           ["sordariomycetes", "sordariomycetes (Fusarium, Trichoderma)"], ["dothideomycetes", "dothideomycetes"],
+           ["leotiomycetes", "leotiomycetes (Botrytis)"], ["agaricomycetes", "agaricomycetes (mushrooms)"],
+           ["mucoromycota", "mucoromycota (Rhizopus, Mucor)"]]],
+         ["wgs_augustus_species", "AUGUSTUS gene model", "mono", "auto", "auto = chosen from the genus the ITS gives (e.g. Aspergillus → aspergillus_nidulans)"]
+       ]},
+      {n:9, title:"Resources", why:"Samples run one after another; each step uses this many cores.",
        fields:[
          ["nThreads", "CPU threads", "int", "10", "Flye, Medaka alignment, Bakta"]
        ]}
@@ -8823,6 +8835,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           + '<div class="f"><label for="wgKind">Input data</label>'
           + '<select id="wgKind"><option value="reads">Reads — Nanopore, PacBio and/or Illumina FASTQ (assembled here)</option>'
           + '<option value="assembly">Assemblies — FASTA, one genome per file (.fasta / .fa / .fna)</option></select></div>'
+          + '<div class="f"><label for="wgOrg">Organism</label><select id="wgOrg">'
+          + '<option value="bacteria">Bacteria — 16S, GTDB, CheckM2, Bakta, MLST, AMR, plasmids</option>'
+          + '<option value="fungi">Fungi (yeast / mould) — ITS, type-material genomes, BUSCO, AUGUSTUS</option></select></div>'
         + '</div>'
         + '<div class="up">'
           + '<div class="drop">'
@@ -9133,8 +9148,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   }
 
   function wgPayload(){
+    var org = document.getElementById("wgOrg");
     var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "ONT-WGS",
              sequencerType: "ont", wgs_sample_names: {}, wgs_input_type: WG.input || "reads",
+             wgs_kingdom: org ? org.value : "bacteria",
              metadata: WG.groups.filter(function(g, i){
                var n = g.sample.trim();
                return WG.groups.findIndex(function(h){ return h.sample.trim() === n; }) === i;
@@ -9821,6 +9838,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
            ["web:LSU_eukaryote_rRNA", "NCBI 28S / LSU (fungal type material)"],
            ["web:SSU_eukaryote_rRNA", "NCBI 18S / SSU (eukaryotes)"],
            ["local:16S_type", "Offline: NCBI 16S type material on this machine"],
+           ["local:ITS_refseq", "Offline: NCBI ITS RefSeq (fungi) on this machine — setup_wgs.sh"],
            ["none", "No BLAST (QC and consensus only)"]]],
          ["sanger_target", "Locus when the names do not say", "text", "", "e.g. 16S rRNA — used for files like MH-518F.ab1 whose locus is not in the name"],
          ["sanger_species_identity", "Species-level identity (%)", "num", "0", "0 = by locus: 16S 98.65, ITS 98.41, other loci 99"]
@@ -10206,6 +10224,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '</td><td>' + stat + (msg[s] ? '<div class="err">' + esc(msg[s]) + '</div>' : "") + '</td></tr>';
     }
     function paint(D, err){
+      if(D && D.kingdom === "fungi"){ box.innerHTML = ""; return; }   /* TYGS: prokaryotes only */
       if(!box.isConnected) return;
       box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="sechdr"><h3>dDDH from TYGS (DSMZ)</h3>'
         + '<span class="hint">optional · fills Table 4.1, the dDDH table and the TYGS trees of the customer report</span></div>'
@@ -10248,6 +10267,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var enc = encodeURIComponent(id), poll = null, pick = null;
     function paint(D, err){
       if(!box.isConnected){ if(poll) clearInterval(poll); return; }
+      if(D && D.kingdom === "fungi"){ box.innerHTML = ""; return; }   /* bacterial add-ons */
       var t = D && D.task, busy = t && (t.status === "queued" || t.status === "running");
       var tools = (D && D.tools) || {};
       var keys = Object.keys(tools);
@@ -10566,10 +10586,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     "ONT-WGS": [
       ["Input",            /Grouping|Merging chunk|supplied assembly|Read QC|Filtering reads/i],
       ["Assembly",         /Flye|Medaka|Sub-sampling|Assembly QC/i],
-      ["Species ID",       /sourmash|Verifying ANI|skani/i],
+      ["Species ID",       /sourmash|Verifying ANI|skani|ITS|rDNA/i],
       ["Type strains",  /16S|Type strains|type-strain|ANI screen|ANIb|Genome tree|Mapping reads/i],
       ["MLST · AMR",     /^MLST$|AMR genes|Virulence|Plasmid/i],
-      ["QC · Bakta",     /CheckM2|Completeness|Bakta|annotation|Read-based/i],
+      ["QC · Bakta",     /CheckM2|Completeness|Bakta|annotation|AUGUSTUS|Gene prediction|Read-based/i],
       ["Trees · CARD",   /CARD|MLST tree|Core-gene|COG|CGView|typing trees/i],
       ["Report",           /Writing tables|Building report|Rebuilding|^Complete$|^Done$/i]
     ],

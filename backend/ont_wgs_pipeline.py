@@ -76,6 +76,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wgs_taxonomy as WT  # noqa: E402
 import wgs_extras as WX  # noqa: E402
+import wgs_fungi as WF  # noqa: E402
+WF.bind(sys.modules[__name__])          # wgs_fungi uses this module's find_tool / run / warn
 
 __version__ = "1.3.0"
 
@@ -535,6 +537,8 @@ TOOL_ENVS = {
                                                            "COGclassifier")},
     # short reads + hybrid polishing (setup_wgs.sh: ngamp-short)
     **{t: ["ngamp-short"] for t in ("fastp", "spades.py", "bwa", "polypolish", "pypolca")},
+    # fungal isolates (setup_wgs.sh: ngamp-fungi)
+    **{t: ["ngamp-fungi"] for t in ("compleasm", "augustus", "miniprot")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
     "samtools": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
 }
@@ -1821,6 +1825,74 @@ def supplied_assembly(g: dict, input_dir: Path, wdir: Path, res: dict, P):
 # ══════════════════════════════════════════════════════════════════════════════
 #  Per-sample driver
 # ══════════════════════════════════════════════════════════════════════════════
+def _wgs_db_root(args) -> Path:
+    return (Path(args.db_paths).resolve().parent if args.db_paths
+            else Path(__file__).resolve().parent / "databases") / "wgs"
+
+
+def fungal_identification(S, asm, seqs_by_contig, res, args, dbp, sdir, wdir, logs, P):
+    """Fungi: ITS from the rDNA → BLAST → genus; skani against that genus's type-material genomes
+    (no ANIb: 30-60 Mb genomes). The share of bacterial k-mers (GTDB) flags contamination."""
+    ident = {"method": "", "species": "", "genus": "", "ani": None, "af": None,
+             "reference": "", "accession": "", "call": "unresolved", "gtdb_species": ""}
+    if dbp.get("gtdb_sourmash") and Path(dbp["gtdb_sourmash"]).exists():
+        P(0.72, "Bacterial contamination check (sourmash / GTDB)")
+        sm = run_sourmash(asm, sdir, dbp.get("gtdb_sourmash", ""), dbp.get("gtdb_lineages", ""),
+                          args.threads, logs / "sourmash.log", cache=wdir / ".cache")
+        res["sourmash"] = sm[:10]
+        res["bacterial_kmers_pct"] = WF.bacterial_share(sm)
+        if res["bacterial_kmers_pct"] >= 1:
+            warn(f"[{S}] {res['bacterial_kmers_pct']:.1f}% of the assembly's k-mers match bacterial genomes "
+                 f"({', '.join(h['gtdb_species'] for h in sm[:3])}) — bacterial contamination")
+    P(0.74, "rDNA genes and ITS (barrnap, eukaryote mode)")
+    feats = WF.rdna_features(asm, sdir / "barrnap.gff", args.threads, logs / "barrnap.log")
+    res["rrna_features"] = feats
+    cnt = Counter(f["name"].split("_rRNA")[0] for f in feats)
+    its = WF.extract_its(feats, seqs_by_contig, S)
+    res["rrna"] = {"kingdom": "euk", "n18S": cnt.get("18S", 0), "n58S": cnt.get("5_8S", 0) + cnt.get("5.8S", 0),
+                   "n28S": cnt.get("28S", 0), "n5S": cnt.get("5S", 0), "its_copies": len(its), "copies": 0, "hits": []}
+    itsr = {}
+    if its:
+        write_fasta(sdir / f"{S}_ITS.fasta", its)
+        P(0.75, "Identifying the ITS (BLAST)")
+        itsr = WF.classify_its(its, dbp, _wgs_db_root(args), wdir / "its", args.threads)
+    else:
+        warn(f"[{S}] no ITS region found in the assembly (rDNA not assembled) — species from the genome "
+             "comparison only")
+    res["its"] = {k: v for k, v in itsr.items() if k != "best"}
+    best = itsr.get("best") or {}
+    top, idn = best.get("top") or {}, best.get("identification") or {}
+    if top:
+        lvl = idn.get("level", "")
+        ident.update({"method": f"ITS BLAST ({itsr.get('db', '')})",
+                      "species": idn.get("call") if lvl == "species" else
+                      (f"{idn.get('genus')} sp." if idn.get("genus") else top.get("species", "")),
+                      "genus": idn.get("genus", ""), "its_identity": top.get("pident"),
+                      "its_coverage": top.get("query_coverage"), "its_level": lvl,
+                      "its_tied": idn.get("tied_species", []),
+                      "reference": top.get("title", "")[:120], "accession": top.get("accession", ""),
+                      "call": "ITS: " + lvl if lvl else "unresolved"})
+    ts_res = {}
+    if not args.skip_typestrain and ident.get("genus"):
+        try:
+            import copy
+            targs = copy.copy(args)
+            targs.skip_anib = True            # ANIb on 30-60 Mb genomes takes hours; skani ANI only
+            targs.ts_max = int(args.ts_max)                  # the 10 closest, as for bacteria
+            targs.ts_download_max = min(max(int(args.ts_max) + 2, 12), 15)   # 12-60 Mb each
+            targs.kingdom = "fungi"
+            ts_res = WT.typestrain_analysis(
+                S, asm, [], {"genus": ident["genus"], "species": ident["species"] if idn.get("level") == "species" else "",
+                             "accession": "", "ncbi_name": "", "path": ""},
+                [], targs, dbp, _wgs_db_root(args), sdir, wdir, logs, P)
+        except Exception as e:
+            import traceback
+            (logs / "typestrain_error.log").write_text(traceback.format_exc())
+            warn(f"[{S}] type-material comparison failed: {e} (see logs/typestrain_error.log)")
+            ts_res = {}
+    return ident, ts_res, None
+
+
 def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                    pct0: float, pct1: float, input_dir: Path) -> dict:
     S = g["sample"]
@@ -1841,6 +1913,8 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     w0 = len(WARNINGS)
 
     asm_input = bool(g.get("assembly"))
+    fungi = getattr(args, "kingdom", "bacteria") == "fungi"
+    res["kingdom"] = "fungi" if fungi else "bacteria"
     mode = "assembly" if asm_input else (g.get("mode") or "long")
     long_kind = g.get("long_kind") or "ont"
     res["seq_mode"] = mode
@@ -1990,7 +2064,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                     med_reads = filt
             P(0.48, "Polishing with Medaka")
             cons, label = run_medaka(med_reads, flye_dir / "assembly.fasta", med_dir,
-                                     args.threads, args.medaka_model, args.medaka_bacteria,
+                                     args.threads, args.medaka_model, args.medaka_bacteria and not fungi,
                                      logs / "medaka.log")
             if med_reads != filt and med_reads.exists():
                 med_reads.unlink()
@@ -2041,7 +2115,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         contigs.append(c)
         topo = "circular" if c["circular"] else "linear"
         final_recs.append((f"{new} len={len(seq)} depth={c['depth']}x topology={topo}", seq))
-    classify_contigs(contigs)
+    (WF.classify_contigs_fungi if fungi else classify_contigs)(contigs)
     asm = sdir / f"{S}_assembly.fasta"
     write_fasta(asm, final_recs)
     if (flye_dir / "assembly_info.txt").exists() and not asm_input:
@@ -2077,162 +2151,166 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     # (post steps are cheap relative to Flye/Medaka and always rewrite their own
     #  outputs; the signature only decides whether the cleanup below may run)
 
-    # ── 6. species ID ────────────────────────────────────────────────────────
-    P(0.72, "Species identification (sourmash / GTDB)")
-    sm_hits = run_sourmash(asm, sdir, dbp.get("gtdb_sourmash", ""),
-                           dbp.get("gtdb_lineages", ""), args.threads, logs / "sourmash.log",
-                           cache=wdir / ".cache")
-    res["sourmash"] = sm_hits[:10]
-    top = sm_hits[0] if sm_hits else {}
-    ident = {"method": "", "species": "", "genus": "", "ani": None, "af": None,
-             "reference": "", "accession": "", "call": "unresolved"}
-    gtdb_ref = None
-    if top:
-        ident.update({"method": "sourmash gather (GTDB)", "species": top["gtdb_species"]
-                      or top["reference_name"], "genus": top["gtdb_genus"],
-                      "ani": fnum(top["ani"]), "reference": top["reference_name"],
-                      "accession": top["accession"], "lineage": top["gtdb_lineage"]})
-        # gather hands the k-mers the top genome does not explain to the next
-        # best genome — for a pure isolate that is usually a sister species of
-        # the same genus soaking up strain-specific and error k-mers. Only a
-        # different GENUS holding a real share of the assembly is evidence of a
-        # second organism; CheckM2 contamination is the authoritative check.
-        others = [h for h in sm_hits[1:] if h["gtdb_genus"] and top["gtdb_genus"]
-                  and h["gtdb_genus"] != top["gtdb_genus"] and h["f_query"] >= 5]
-        if others:
-            warn(f"[{S}] {len(others)} other genus/genera carry ≥5 % of the assembly "
-                 f"({', '.join(h['gtdb_species'] for h in others[:3])}) — possible "
-                 "mixed culture")
-        if args.verify_ani and top["accession"]:
-            P(0.74, f"Verifying ANI against {top['accession']}")
-            ref = fetch_ncbi_genome(top["accession"], Path(args.ref_cache))
-            gtdb_ref = ref
-            sk = run_skani(asm, ref, logs / "skani.log", sdir / "skani.tsv") if ref else {}
-            if sk.get("ani") is not None:
-                ident.update({"method": "skani ANI vs closest GTDB reference",
-                              "ani": sk["ani"], "af": sk.get("af_query"),
-                              "af_ref": sk.get("af_ref")})
-            elif not ref:
-                log("    (closest reference genome not downloadable — keeping the "
-                    "sourmash ANI estimate)")
-    ident["call"] = species_call(ident["ani"])
-
-    # ── 7. 16S ───────────────────────────────────────────────────────────────
-    P(0.76, "Extracting 16S rRNA genes")
-    rrna = {"copies": 0, "partial": 0, "operons_23S": 0, "operons_5S": 0, "hits": []}
-    s16: list = []
-    br = find_tool("barrnap")
-    if br:
-        gff = sdir / "barrnap.gff"
-        # Sequences are cut from the assembly here rather than taken from
-        # barrnap --outseq: barrnap 0.9 names them "16S_rRNA::contig:a-b(+)",
-        # 1.x only "contig:a-b(+)", so the name no longer says which gene it is.
-        if run(br, ["--kingdom", "bac", "--threads", args.threads, asm],
-               logs / "barrnap.log", stdout_to=gff) == 0:
-            feats = []
-            for line in gff.read_text().splitlines():
-                if line.startswith("#"):
-                    continue
-                v = line.split("\t")
-                if len(v) >= 9:
-                    nm = re.search(r"Name=([^;]+)", v[8])
-                    feats.append({"contig": v[0], "start": int(v[3]), "end": int(v[4]),
-                                  "strand": v[6], "name": nm.group(1) if nm else "",
-                                  "partial": "partial" in v[8].lower()})
-            res["rrna_features"] = feats
-            rrna["operons_23S"] = sum(1 for f in feats if f["name"].startswith("23S"))
-            rrna["operons_5S"] = sum(1 for f in feats if f["name"].startswith("5S"))
-            comp = str.maketrans("ACGTNacgtn", "TGCANtgcan")
-            s16 = []
-            for f in sorted((f for f in feats if f["name"].startswith("16S")),
-                            key=lambda f: (natural_key(f["contig"]), f["start"])):
-                cs = seqs_by_contig.get(f["contig"], "")
-                seq = cs[f["start"] - 1: f["end"]]
-                if f["strand"] == "-":
-                    seq = seq.translate(comp)[::-1]
-                loc = f"{f['contig']}:{f['start']}-{f['end']}({f['strand']})"
-                if len(seq) >= 1200 and not f["partial"]:
-                    s16.append((f"{S}_16S_{len(s16) + 1} {loc} len={len(seq)}", seq))
-                else:
-                    rrna["partial"] += 1
-            rrna["copies"] = len(s16)
-            if s16:
-                write_fasta(sdir / f"{S}_16S.fasta", s16)
-                uniq = len({s for _, s in s16})
-                rrna["distinct_sequences"] = uniq
-                db_fa, tax_dir, db_label = resolve_16s_db(args.db_16s, dbp)
-                if db_fa:
-                    P(0.77, f"Classifying 16S copies ({db_label})")
-                    rrna["db"] = db_label
-                    rrna["hits"] = classify_16s(s16, db_fa, tax_dir, args.threads, wdir,
-                                                logs / "vsearch.log")
-                else:
-                    warn(f"[{S}] no 16S database found — 16S copies extracted but not "
-                         "classified")
-            else:
-                warn(f"[{S}] no full-length 16S gene found in the assembly")
+    if fungi:
+        ident, ts_res, gtdb_ref = fungal_identification(S, asm, seqs_by_contig, res, args, dbp, sdir, wdir,
+                                                        logs, P)
     else:
-        warn("barrnap not installed — 16S extraction skipped")
-    res["rrna"] = rrna
-    if rrna["hits"]:
-        # What 16S can honestly say: the species every copy agrees on, or — when
-        # copies tie between close species (Cronobacter sakazakii/malonaticus,
-        # B. cereus group…) — the genus with the tied names, never one of them
-        # picked by a 0.1 % identity difference.
-        genus16 = Counter(h["best_genus"] for h in rrna["hits"] if h["best_genus"])
-        g16 = genus16.most_common(1)[0][0] if genus16 else ""
-        # full tie lists (the CSV column is truncated to 8 names), same genus only
-        sets = [set(x for x in (h.get("tied_all") or h["tied_species"].split("; "))
-                    if x and (not g16 or x.split()[0] == g16))
-                for h in rrna["hits"] if h["tied_species"]]
-        sets = [x for x in sets if x]
-        common = set.intersection(*sets) if sets else set()
-        odd = sorted({x for h in rrna["hits"] for x in h.get("off_genus", "").split("; ") if x})
-        if odd:
-            res["rrna"]["off_genus"] = odd
-            warn(f"[{S}] 16S copies also match {', '.join(odd[:3])} at the same identity — "
-                 f"a minority of reference names outside {g16}; most likely mislabelled "
-                 "database entries, ignored for the genus call")
-        if len(common) == 1:
-            res["rrna"]["consensus_species"] = next(iter(common))
-            res["rrna"]["resolved"] = True
+        # ── 6. species ID ────────────────────────────────────────────────────────
+        P(0.72, "Species identification (sourmash / GTDB)")
+        sm_hits = run_sourmash(asm, sdir, dbp.get("gtdb_sourmash", ""),
+                               dbp.get("gtdb_lineages", ""), args.threads, logs / "sourmash.log",
+                               cache=wdir / ".cache")
+        res["sourmash"] = sm_hits[:10]
+        top = sm_hits[0] if sm_hits else {}
+        ident = {"method": "", "species": "", "genus": "", "ani": None, "af": None,
+                 "reference": "", "accession": "", "call": "unresolved"}
+        gtdb_ref = None
+        if top:
+            ident.update({"method": "sourmash gather (GTDB)", "species": top["gtdb_species"]
+                          or top["reference_name"], "genus": top["gtdb_genus"],
+                          "ani": fnum(top["ani"]), "reference": top["reference_name"],
+                          "accession": top["accession"], "lineage": top["gtdb_lineage"]})
+            # gather hands the k-mers the top genome does not explain to the next
+            # best genome — for a pure isolate that is usually a sister species of
+            # the same genus soaking up strain-specific and error k-mers. Only a
+            # different GENUS holding a real share of the assembly is evidence of a
+            # second organism; CheckM2 contamination is the authoritative check.
+            others = [h for h in sm_hits[1:] if h["gtdb_genus"] and top["gtdb_genus"]
+                      and h["gtdb_genus"] != top["gtdb_genus"] and h["f_query"] >= 5]
+            if others:
+                warn(f"[{S}] {len(others)} other genus/genera carry ≥5 % of the assembly "
+                     f"({', '.join(h['gtdb_species'] for h in others[:3])}) — possible "
+                     "mixed culture")
+            if args.verify_ani and top["accession"]:
+                P(0.74, f"Verifying ANI against {top['accession']}")
+                ref = fetch_ncbi_genome(top["accession"], Path(args.ref_cache))
+                gtdb_ref = ref
+                sk = run_skani(asm, ref, logs / "skani.log", sdir / "skani.tsv") if ref else {}
+                if sk.get("ani") is not None:
+                    ident.update({"method": "skani ANI vs closest GTDB reference",
+                                  "ani": sk["ani"], "af": sk.get("af_query"),
+                                  "af_ref": sk.get("af_ref")})
+                elif not ref:
+                    log("    (closest reference genome not downloadable — keeping the "
+                        "sourmash ANI estimate)")
+        ident["call"] = species_call(ident["ani"])
+
+        # ── 7. 16S ───────────────────────────────────────────────────────────────
+        P(0.76, "Extracting 16S rRNA genes")
+        rrna = {"copies": 0, "partial": 0, "operons_23S": 0, "operons_5S": 0, "hits": []}
+        s16: list = []
+        br = find_tool("barrnap")
+        if br:
+            gff = sdir / "barrnap.gff"
+            # Sequences are cut from the assembly here rather than taken from
+            # barrnap --outseq: barrnap 0.9 names them "16S_rRNA::contig:a-b(+)",
+            # 1.x only "contig:a-b(+)", so the name no longer says which gene it is.
+            if run(br, ["--kingdom", "bac", "--threads", args.threads, asm],
+                   logs / "barrnap.log", stdout_to=gff) == 0:
+                feats = []
+                for line in gff.read_text().splitlines():
+                    if line.startswith("#"):
+                        continue
+                    v = line.split("\t")
+                    if len(v) >= 9:
+                        nm = re.search(r"Name=([^;]+)", v[8])
+                        feats.append({"contig": v[0], "start": int(v[3]), "end": int(v[4]),
+                                      "strand": v[6], "name": nm.group(1) if nm else "",
+                                      "partial": "partial" in v[8].lower()})
+                res["rrna_features"] = feats
+                rrna["operons_23S"] = sum(1 for f in feats if f["name"].startswith("23S"))
+                rrna["operons_5S"] = sum(1 for f in feats if f["name"].startswith("5S"))
+                comp = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+                s16 = []
+                for f in sorted((f for f in feats if f["name"].startswith("16S")),
+                                key=lambda f: (natural_key(f["contig"]), f["start"])):
+                    cs = seqs_by_contig.get(f["contig"], "")
+                    seq = cs[f["start"] - 1: f["end"]]
+                    if f["strand"] == "-":
+                        seq = seq.translate(comp)[::-1]
+                    loc = f"{f['contig']}:{f['start']}-{f['end']}({f['strand']})"
+                    if len(seq) >= 1200 and not f["partial"]:
+                        s16.append((f"{S}_16S_{len(s16) + 1} {loc} len={len(seq)}", seq))
+                    else:
+                        rrna["partial"] += 1
+                rrna["copies"] = len(s16)
+                if s16:
+                    write_fasta(sdir / f"{S}_16S.fasta", s16)
+                    uniq = len({s for _, s in s16})
+                    rrna["distinct_sequences"] = uniq
+                    db_fa, tax_dir, db_label = resolve_16s_db(args.db_16s, dbp)
+                    if db_fa:
+                        P(0.77, f"Classifying 16S copies ({db_label})")
+                        rrna["db"] = db_label
+                        rrna["hits"] = classify_16s(s16, db_fa, tax_dir, args.threads, wdir,
+                                                    logs / "vsearch.log")
+                    else:
+                        warn(f"[{S}] no 16S database found — 16S copies extracted but not "
+                             "classified")
+                else:
+                    warn(f"[{S}] no full-length 16S gene found in the assembly")
         else:
-            names = sorted(common or set.union(*sets) if sets else set())
-            res["rrna"]["consensus_species"] = (f"{g16} sp." if g16 else "") + (
-                f" (16S ties: {', '.join(names[:4])})" if names else "")
-            res["rrna"]["resolved"] = False
-        res["rrna"]["consensus_genus"] = g16
-        res["rrna"]["max_tied"] = max(h["n_tied"] for h in rrna["hits"])
-    if not ident["species"] and rrna.get("consensus_species"):
-        ident.update({"method": "16S rRNA (genus-level reliability)",
-                      "species": rrna["consensus_species"],
-                      "genus": rrna.get("consensus_genus", ""), "call": "16S only"})
-    # ── 7b. type strains (TYGS / JSpecies style) ─────────────────────────────
-    ident["gtdb_species"] = ident.get("species", "") if ident.get("method", "").startswith(
-        ("sourmash", "skani")) else ""
-    ts_res = {}
-    if not args.skip_typestrain:
-        try:
-            neigh = []
-            pf = sdir / "sourmash_prefetch.csv"
-            if pf.exists():
-                with open(pf, newline="") as fh:
-                    prow = sorted(csv.DictReader(fh), key=lambda r: -(fnum(pick(
-                        r, "max_containment_ani", "average_containment_ani"), 0) or 0))
-                neigh = [" ".join((r.get("match_name") or r.get("name") or "").split()[1:3])
-                         for r in prow[:25]]
-            ts_res = WT.typestrain_analysis(
-                S, asm, s16,
-                {"genus": ident.get("genus", ""), "species": ident.get("gtdb_species", ""),
-                 "accession": ident.get("accession", ""), "ncbi_name": ident.get("reference", ""),
-                 "path": str(gtdb_ref) if gtdb_ref else ""},
-                neigh, args, dbp, Path(args.db_paths).resolve().parent / "wgs" if args.db_paths else
-                Path(__file__).resolve().parent / "databases" / "wgs", sdir, wdir, logs, P)
-        except Exception as e:
-            import traceback
-            (logs / "typestrain_error.log").write_text(traceback.format_exc())
-            warn(f"[{S}] type-strain comparison failed: {e} (see logs/typestrain_error.log)")
-            ts_res = {}
+            warn("barrnap not installed — 16S extraction skipped")
+        res["rrna"] = rrna
+        if rrna["hits"]:
+            # What 16S can honestly say: the species every copy agrees on, or — when
+            # copies tie between close species (Cronobacter sakazakii/malonaticus,
+            # B. cereus group…) — the genus with the tied names, never one of them
+            # picked by a 0.1 % identity difference.
+            genus16 = Counter(h["best_genus"] for h in rrna["hits"] if h["best_genus"])
+            g16 = genus16.most_common(1)[0][0] if genus16 else ""
+            # full tie lists (the CSV column is truncated to 8 names), same genus only
+            sets = [set(x for x in (h.get("tied_all") or h["tied_species"].split("; "))
+                        if x and (not g16 or x.split()[0] == g16))
+                    for h in rrna["hits"] if h["tied_species"]]
+            sets = [x for x in sets if x]
+            common = set.intersection(*sets) if sets else set()
+            odd = sorted({x for h in rrna["hits"] for x in h.get("off_genus", "").split("; ") if x})
+            if odd:
+                res["rrna"]["off_genus"] = odd
+                warn(f"[{S}] 16S copies also match {', '.join(odd[:3])} at the same identity — "
+                     f"a minority of reference names outside {g16}; most likely mislabelled "
+                     "database entries, ignored for the genus call")
+            if len(common) == 1:
+                res["rrna"]["consensus_species"] = next(iter(common))
+                res["rrna"]["resolved"] = True
+            else:
+                names = sorted(common or set.union(*sets) if sets else set())
+                res["rrna"]["consensus_species"] = (f"{g16} sp." if g16 else "") + (
+                    f" (16S ties: {', '.join(names[:4])})" if names else "")
+                res["rrna"]["resolved"] = False
+            res["rrna"]["consensus_genus"] = g16
+            res["rrna"]["max_tied"] = max(h["n_tied"] for h in rrna["hits"])
+        if not ident["species"] and rrna.get("consensus_species"):
+            ident.update({"method": "16S rRNA (genus-level reliability)",
+                          "species": rrna["consensus_species"],
+                          "genus": rrna.get("consensus_genus", ""), "call": "16S only"})
+        # ── 7b. type strains (TYGS / JSpecies style) ─────────────────────────────
+        ident["gtdb_species"] = ident.get("species", "") if ident.get("method", "").startswith(
+            ("sourmash", "skani")) else ""
+        ts_res = {}
+        if not args.skip_typestrain:
+            try:
+                neigh = []
+                pf = sdir / "sourmash_prefetch.csv"
+                if pf.exists():
+                    with open(pf, newline="") as fh:
+                        prow = sorted(csv.DictReader(fh), key=lambda r: -(fnum(pick(
+                            r, "max_containment_ani", "average_containment_ani"), 0) or 0))
+                    neigh = [" ".join((r.get("match_name") or r.get("name") or "").split()[1:3])
+                             for r in prow[:25]]
+                ts_res = WT.typestrain_analysis(
+                    S, asm, s16,
+                    {"genus": ident.get("genus", ""), "species": ident.get("gtdb_species", ""),
+                     "accession": ident.get("accession", ""), "ncbi_name": ident.get("reference", ""),
+                     "path": str(gtdb_ref) if gtdb_ref else ""},
+                    neigh, args, dbp, Path(args.db_paths).resolve().parent / "wgs" if args.db_paths else
+                    Path(__file__).resolve().parent / "databases" / "wgs", sdir, wdir, logs, P)
+            except Exception as e:
+                import traceback
+                (logs / "typestrain_error.log").write_text(traceback.format_exc())
+                warn(f"[{S}] type-strain comparison failed: {e} (see logs/typestrain_error.log)")
+                ts_res = {}
     map_ref = ts_res.pop("_mapping_ref", None) if ts_res else None
     v = ts_res.get("verdict", {}) if ts_res else {}
     if v.get("level") in ("known", "borderline") and ts_res.get("type_strains"):
@@ -2298,48 +2376,51 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     genus = ident.get("genus") or (ident.get("species") or "").split(" ")[0]
     species = ident.get("species") if ident.get("call") == "species" else ""
 
-    # ── 8. MLST ──────────────────────────────────────────────────────────────
-    P(0.79, "MLST")
-    res["mlst"] = run_mlst(asm, sdir, args.threads, logs / "mlst.log")
-
-    # ── 9. AMRFinderPlus ─────────────────────────────────────────────────────
-    if not args.skip_amr:
-        org = amr_organism(genus, species)
-        P(0.81, f"AMR genes (AMRFinderPlus{', ' + org if org else ''})")
-        res["amr_organism"] = org
-        res["amrfinder"] = run_amrfinder(asm, sdir, org, args.threads,
-                                         dbp.get("amrfinder_db", ""), logs / "amrfinder.log")
+    if fungi:                   # MLST, AMR, virulence and plasmid tools describe bacteria
+        res.update({"mlst": {}, "amrfinder": [], "vfdb": [], "plasmidfinder": [], "mobsuite": {}})
     else:
-        res["amrfinder"] = []
+        # ── 8. MLST ──────────────────────────────────────────────────────────────
+        P(0.79, "MLST")
+        res["mlst"] = run_mlst(asm, sdir, args.threads, logs / "mlst.log")
 
-    # ── 10. VFDB / PlasmidFinder via abricate ───────────────────────────────
-    if not args.skip_vf:
-        P(0.84, "Virulence factors (VFDB)")
-        vf = run_abricate(asm, sdir, "vfdb", args.threads, logs / "abricate.log")
-        if vf is None:
-            warn("abricate not installed — VFDB virulence screen skipped")
-        res["vfdb"] = vf or []
-    else:
-        res["vfdb"] = []
-    P(0.85, "Plasmid replicons (PlasmidFinder)")
-    res["plasmidfinder"] = run_abricate(asm, sdir, "plasmidfinder", args.threads,
-                                        logs / "abricate.log", minid=80, mincov=60) or []
+        # ── 9. AMRFinderPlus ─────────────────────────────────────────────────────
+        if not args.skip_amr:
+            org = amr_organism(genus, species)
+            P(0.81, f"AMR genes (AMRFinderPlus{', ' + org if org else ''})")
+            res["amr_organism"] = org
+            res["amrfinder"] = run_amrfinder(asm, sdir, org, args.threads,
+                                             dbp.get("amrfinder_db", ""), logs / "amrfinder.log")
+        else:
+            res["amrfinder"] = []
 
-    # ── 11. MOB-suite ────────────────────────────────────────────────────────
-    if not args.skip_mobsuite:
-        P(0.86, "Plasmid reconstruction (MOB-suite)")
-        mob = run_mobsuite(asm, sdir, args.threads, logs / "mobsuite.log")
-        res["mobsuite"] = mob
-        for c in contigs:
-            m = mob.get("contigs", {}).get(c["contig"])
-            if m:
-                c["mob_molecule"] = m["molecule"]
-                c["mob_cluster"] = m["cluster"]
-                if m["molecule"] == "plasmid":
-                    c["type"] = "plasmid"
-                # MOB-suite's reference set is mostly Enterobacterales: a circular
-                # sub-Mb replicon it calls "chromosome" (typical for Bacillus /
-                # Priestia megaplasmids) stays a putative plasmid, not a contig.
+        # ── 10. VFDB / PlasmidFinder via abricate ───────────────────────────────
+        if not args.skip_vf:
+            P(0.84, "Virulence factors (VFDB)")
+            vf = run_abricate(asm, sdir, "vfdb", args.threads, logs / "abricate.log")
+            if vf is None:
+                warn("abricate not installed — VFDB virulence screen skipped")
+            res["vfdb"] = vf or []
+        else:
+            res["vfdb"] = []
+        P(0.85, "Plasmid replicons (PlasmidFinder)")
+        res["plasmidfinder"] = run_abricate(asm, sdir, "plasmidfinder", args.threads,
+                                            logs / "abricate.log", minid=80, mincov=60) or []
+
+        # ── 11. MOB-suite ────────────────────────────────────────────────────────
+        if not args.skip_mobsuite:
+            P(0.86, "Plasmid reconstruction (MOB-suite)")
+            mob = run_mobsuite(asm, sdir, args.threads, logs / "mobsuite.log")
+            res["mobsuite"] = mob
+            for c in contigs:
+                m = mob.get("contigs", {}).get(c["contig"])
+                if m:
+                    c["mob_molecule"] = m["molecule"]
+                    c["mob_cluster"] = m["cluster"]
+                    if m["molecule"] == "plasmid":
+                        c["type"] = "plasmid"
+                    # MOB-suite's reference set is mostly Enterobacterales: a circular
+                    # sub-Mb replicon it calls "chromosome" (typical for Bacillus /
+                    # Priestia megaplasmids) stays a putative plasmid, not a contig.
     for c in contigs:
         reps = sorted({h["gene"] for h in res["plasmidfinder"] if h["contig"] == c["contig"]})
         c["replicons"] = ", ".join(reps)
@@ -2351,8 +2432,21 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     res["assembly"]["putative_plasmids"] = sum(1 for c in contigs
                                                if c["type"] == "plasmid (putative)")
 
-    # ── 5b. CheckM2 ──────────────────────────────────────────────────────────
-    if not args.skip_checkm2:
+    # ── 5b. CheckM2 (bacteria) / BUSCO with compleasm (fungi) ─────────────────
+    if fungi and not args.skip_checkm2:
+        P(0.88, f"Completeness (BUSCO {args.busco_lineage}, compleasm)")
+        res["checkm2"] = {}
+        res["busco"] = WF.run_compleasm(asm, sdir / "busco", args.busco_lineage, args.threads,
+                                        _wgs_db_root(args) / "busco_lineages", logs / "compleasm.log")
+        bu = res["busco"]
+        if bu.get("complete") is not None and bu["complete"] < 90:
+            warn(f"[{S}] BUSCO completeness {bu['complete']:.1f}% (<90 %) — the assembly misses part of the genome")
+        if bu.get("duplicated") is not None and bu["duplicated"] > 10:
+            warn(f"[{S}] {bu['duplicated']:.1f}% of BUSCO genes are duplicated (>10 %) — a mixed culture, a "
+                 "diploid / hybrid genome assembled as two haplotypes, or a recent genome duplication")
+    elif fungi:
+        res["checkm2"], res["busco"] = {}, {}
+    elif not args.skip_checkm2:
         P(0.88, "Completeness / contamination (CheckM2)")
         res["checkm2"] = run_checkm2(asm, sdir, dbp.get("checkm2_db", ""), args.threads,
                                      logs / "checkm2.log", cache=wdir / ".cache")
@@ -2365,8 +2459,17 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     else:
         res["checkm2"] = {}
 
-    # ── 12. Bakta ────────────────────────────────────────────────────────────
-    if not args.skip_annotation:
+    # ── 12. Bakta (bacteria) / AUGUSTUS (fungi) ───────────────────────────────
+    if fungi and not args.skip_annotation:
+        model, why = WF.pick_model(genus, WF.augustus_models(), args.augustus_species)
+        P(0.90, f"Gene prediction (AUGUSTUS, {model})")
+        res["bakta"] = {}
+        res["genes"] = WF.run_augustus(asm, sdir / "genes", model, args.threads, logs / "augustus.log", S)
+        if res["genes"]:
+            res["genes"]["model_reason"] = why
+    elif fungi:
+        res["bakta"], res["genes"] = {}, {}
+    elif not args.skip_annotation:
         P(0.90, "Genome annotation (Bakta)")
         complete = bool(contigs) and all(c["circular"] for c in contigs)
         res["bakta"] = run_bakta(asm, sdir, S, dbp.get("bakta_db", ""), genus, species,
@@ -2422,7 +2525,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
 # ══════════════════════════════════════════════════════════════════════════════
 def write_tables(results: list[dict], out: Path):
     summ, readqc, contig_rows, sp_rows, r16, mlst, amr, vf, pls, ann = ([] for _ in range(10))
-    tsrows, maprows = [], []
+    tsrows, maprows, its_rows = [], [], []
     for r in results:
         S = r["sample"]
         if r.get("status") != "ok":
@@ -2462,6 +2565,19 @@ def write_tables(results: list[dict], out: Path):
             "snps_vs_reference": r.get("mapping", {}).get("snps", ""),
             "warnings": " | ".join(r.get("warnings", [])),
         })
+        if r.get("kingdom") == "fungi":
+            bu, gn, its = r.get("busco") or {}, r.get("genes") or {}, ident
+            summ[-1].update({"kingdom": "fungi", "completeness": bu.get("complete", ""),
+                             "contamination": "", "busco_complete": bu.get("complete", ""),
+                             "busco_duplicated": bu.get("duplicated", ""), "busco_lineage": bu.get("lineage", ""),
+                             "genes": gn.get("genes", ""), "its_identity": its.get("its_identity", ""),
+                             "its_level": its.get("its_level", ""),
+                             "bacterial_kmers_pct": r.get("bacterial_kmers_pct", "")})
+            for c in (r.get("its") or {}).get("copies", []):
+                for k, h in enumerate(c.get("hits", [])[:10], 1):
+                    its_rows.append({"sample": S, "its_copy": c["id"], "rank": k, **{x: h.get(x, "") for x in (
+                        "accession", "species", "strain", "pident", "query_coverage", "alignment_length",
+                        "evalue", "bitscore", "type_material", "title")}})
         for i, t in enumerate(r.get("typestrain", {}).get("type_strains", []), 1):
             tsrows.append({"sample": S, "rank": i, **{k: t.get(k, "") for k in (
                 "organism", "strain", "accession", "level", "anib", "anib_qr", "anib_rq",
@@ -2504,6 +2620,8 @@ def write_tables(results: list[dict], out: Path):
     write_csv(out / "assembly_contigs.csv", contig_rows)
     write_csv(out / "species_id_gtdb.csv", sp_rows)
     write_csv(out / "rrna_16S_hits.csv", r16)
+    if its_rows:
+        write_csv(out / "its_blast_hits.csv", its_rows)
     write_csv(out / "mlst.csv", mlst)
     write_csv(out / "amr_stress_virulence_amrfinder.csv", amr)
     write_csv(out / "virulence_vfdb.csv", vf)
@@ -2539,6 +2657,13 @@ def parse_args(argv=None):
     p.add_argument("--short_min_q", type=int, default=20,
                    help="fastp: sliding-window (--cut_right) mean quality; bases < Q15 count as low")
     p.add_argument("--min_contig", type=int, default=500, help="SPAdes: shortest contig kept")
+    p.add_argument("--kingdom", default="bacteria", choices=["bacteria", "fungi"],
+                   help="fungi: ITS + type-material genomes for the species, BUSCO (compleasm) for "
+                        "completeness, AUGUSTUS genes; the bacterial typing / AMR / plasmid steps are left out")
+    p.add_argument("--busco_lineage", default="fungi",
+                   help="compleasm / BUSCO lineage for fungi: fungi, ascomycota, basidiomycota, "
+                        "saccharomycetes, eurotiomycetes, sordariomycetes …")
+    p.add_argument("--augustus_species", default="auto", help="AUGUSTUS model; auto = from the genus")
     p.add_argument("--skip_short_polish", action="store_true",
                    help="hybrid samples: no Polypolish / Pypolca on the long-read assembly")
     p.add_argument("--flye_meta", action="store_true")
@@ -2695,7 +2820,7 @@ def main(argv=None) -> int:
               "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "filtlong",
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
               "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier",
-              "fastp", "spades.py", "bwa", "polypolish", "pypolca"):
+              "fastp", "spades.py", "bwa", "polypolish", "pypolca", "compleasm", "augustus"):
         v = tool_version(t)
         if v:
             versions[t] = v
@@ -2729,7 +2854,7 @@ def main(argv=None) -> int:
             results.append({"sample": g["sample"], "barcode": g.get("barcode", ""),
                             "status": "failed", "error": f"{type(e).__name__}: {e}"})
 
-    extras = [t for t, skip in (("card", args.skip_card), ("mlst_tree", args.skip_mlst_tree),
+    extras = [] if args.kingdom == "fungi" else [t for t, skip in (("card", args.skip_card), ("mlst_tree", args.skip_mlst_tree),
                                 ("core_tree", args.skip_core_tree), ("cog", args.skip_cog),
                                 ("cgview", args.skip_cgview))
               if not skip]
@@ -2768,8 +2893,10 @@ def main(argv=None) -> int:
             "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
             "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
             "skip_mlst_tree", "skip_core_tree", "skip_cog", "skip_cgview",
-            "short_min_len", "short_min_q", "min_contig", "skip_short_polish")},
+            "short_min_len", "short_min_q", "min_contig", "skip_short_polish", "kingdom",
+            "busco_lineage", "augustus_species")},
         "input": "assembly" if asm_mode else "reads",
+        "kingdom": args.kingdom,
         "seq_modes": dict(Counter(r.get("seq_mode", "") for r in results if r.get("seq_mode"))),
         "extras": extras,
         "databases": {k: dbp.get(k, "") for k in ("gtdb_sourmash", "gtdb_lineages",

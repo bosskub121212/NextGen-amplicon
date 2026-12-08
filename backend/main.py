@@ -226,6 +226,9 @@ class RunParams(BaseModel):
     wgs_short_min_q:      int   = 20       # Illumina: fastp sliding-window mean quality
     wgs_min_contig:       int   = 500      # Illumina-only: shortest SPAdes contig kept
     wgs_short_polish:     bool  = True     # hybrid: Polypolish + Pypolca with the Illumina reads
+    wgs_kingdom:          str   = "bacteria"  # bacteria | fungi (ITS + type material, BUSCO, AUGUSTUS)
+    wgs_busco_lineage:    str   = "fungi"  # fungi: compleasm / BUSCO lineage
+    wgs_augustus_species: str   = "auto"   # fungi: AUGUSTUS model; auto = from the genus
     wgs_medaka_model:     str   = "auto"   # auto = taken from the read headers
     wgs_medaka_bacteria:  bool  = True     # bacterial methylation-aware model
     wgs_skip_medaka:      bool  = False
@@ -484,6 +487,8 @@ def _sanger_blast(v: str) -> str:
         for cand in (Path(x), BASE_DIR / "databases" / "sanger" / x):
             if cand.exists() or any(cand.parent.glob(cand.name + ".*")):
                 return f"local:{cand}"
+        if x == "ITS_refseq":
+            return f"local:{BASE_DIR / 'databases' / 'wgs' / 'its_refseq' / 'ITS_RefSeq_Fungi'}"
         if x == "16S_type":
             try:
                 _dpf = BASE_DIR / "databases" / "db_paths.json"
@@ -1537,6 +1542,10 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--sample_names", json.dumps(params.wgs_sample_names, ensure_ascii=False)]
         if (params.wgs_input_type or "auto") in ("reads", "assembly"):
             cmd += ["--input_type", params.wgs_input_type]
+        if (params.wgs_kingdom or "bacteria") == "fungi":
+            cmd += ["--kingdom", "fungi",
+                    "--busco_lineage", re.sub(r"[^A-Za-z0-9_]", "", params.wgs_busco_lineage or "fungi") or "fungi",
+                    "--augustus_species", re.sub(r"[^A-Za-z0-9_]", "", params.wgs_augustus_species or "auto") or "auto"]
         cmd += ["--short_min_len", str(max(20, int(params.wgs_short_min_len or 50))),
                 "--short_min_q", str(max(5, min(40, int(params.wgs_short_min_q or 20)))),
                 "--min_contig", str(max(200, int(params.wgs_min_contig or 500)))]
@@ -2950,6 +2959,13 @@ def _run_streaming(t: dict, cmd: list, log_path: Path):
     return rc
 
 
+def _wgs_kingdom(out: Path) -> str:
+    try:
+        return json.loads((out / "summary.json").read_text()).get("kingdom") or "bacteria"
+    except Exception:
+        return "bacteria"
+
+
 def _wgs_check(job_id: str):
     if not _JOB_ID_RE.fullmatch(job_id):
         return None, JSONResponse(status_code=400, content={"error": "bad job id"})
@@ -3144,6 +3160,8 @@ def wgs_extras_status(job_id: str):
     out, err = _wgs_check(job_id)
     if err:
         return err
+    if _wgs_kingdom(out) == "fungi":          # CARD, MLST / core-gene trees, COG, CGView: bacteria only
+        return {"task": None, "samples": [], "tools": {}, "kingdom": "fungi"}
     try:
         res = json.loads((out / "wgs_results.json").read_text())
     except Exception:
@@ -3379,6 +3397,8 @@ def wgs_tygs_status(job_id: str):
     out, err = _wgs_check(job_id)
     if err:
         return err
+    if _wgs_kingdom(out) == "fungi":          # TYGS takes prokaryote genomes only
+        return {"samples": [], "recheck_minutes": 0, "kingdom": "fungi"}
     import importlib
     ty = importlib.reload(importlib.import_module("tygs"))
     rows = []

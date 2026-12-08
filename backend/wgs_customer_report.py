@@ -63,6 +63,14 @@ REFS = {
     "cogclassifier": "Shimoyama Y. (2022). COGclassifier: a tool for classifying prokaryote protein sequences into COG functional category (software, https://github.com/moshi4/COGclassifier).",
     "cog": "Galperin MY, Wolf YI, Makarova KS, et al. (2021). COG database update: focus on microbial diversity, model organisms, and widespread pathogens. Nucleic Acids Research 49:D274–D281.",
     "cdd": "Wang J, Chitsaz F, Derbyshire MK, et al. (2023). The conserved domain database in 2023. Nucleic Acids Research 51:D384–D388.",
+    "compleasm": "Huang N, Li H. (2023). compleasm: a faster and more accurate reimplementation of BUSCO. Bioinformatics 39:btad595.",
+    "miniprot": "Li H. (2023). Protein-to-genome alignment with miniprot. Bioinformatics 39:btad014.",
+    "augustus": "Stanke M, Keller O, Gunduz I, Hayes A, Waack S, Morgenstern B. (2006). AUGUSTUS: ab initio prediction of alternative transcripts. Nucleic Acids Research 34:W435–W439.",
+    "barrnap": "Seemann T. barrnap: BAsic Rapid Ribosomal RNA Predictor (software).",
+    "blast": "Camacho C, Coulouris G, Avagyan V, et al. (2009). BLAST+: architecture and applications. BMC Bioinformatics 10:421.",
+    "its_refseq": "Schoch CL, Robbertse B, Robert V, et al. (2014). Finding needles in haystacks: linking scientific names, reference specimens and molecular data for Fungi. Database 2014:bau061.",
+    "schoch2012": "Schoch CL, Seifert KA, Huhndorf S, et al. (2012). Nuclear ribosomal internal transcribed spacer (ITS) region as a universal DNA barcode marker for Fungi. PNAS 109:6241–6246.",
+    "vu2019": "Vu D, Groenewald M, de Vries M, et al. (2019). Large-scale generation and analysis of filamentous fungal DNA barcodes boosts coverage for kingdom fungi and reveals thresholds for fungal species and higher taxon delimitation. Studies in Mycology 92:135–154.",
     "gbdp": "Meier-Kolthoff JP, Auch AF, Klenk HP, Göker M. (2013). Genome sequence-based species delimitation with confidence intervals and improved distance functions. BMC Bioinformatics 14:60.",
 }
 
@@ -364,6 +372,122 @@ def s_completeness(S, res, root, used) -> str:
     o.append("<p>Genome completeness and contamination were estimated with CheckM2.</p>")
     o.append(_tbl([h.replace("_", " ") for h in head], body, "t tiny"))
     return "".join(o) + results("3.Completeness")
+
+
+# ── fungi (kingdom 'fungi'): BUSCO completeness, ITS + type-material identification, AUGUSTUS ──────
+def s_completeness_fungi(S, res, root, used) -> str:
+    o = ['<h2>3. Estimates of genome completeness</h2>']
+    bu = res.get("busco") or {}
+    if not bu:
+        return "".join(o) + "<p>BUSCO completeness (compleasm) was not run for this sample.</p>" + results("3.Completeness")
+    used.update({"compleasm", "busco", "miniprot"})
+    o.append(f"<p>Genome completeness was estimated with compleasm against the {esc(bu.get('lineage', ''))} BUSCO set "
+             f"({_i(bu.get('n'))} single-copy orthologous genes). Bacterial completeness tools (CheckM2) do not apply to "
+             "fungal genomes.</p>")
+    o.append(_tbl(["BUSCO genes", "%", "Genes"],
+                  [[esc(k), _f(bu.get(v)), _i(bu.get(v + "_n"))] for k, v in (
+                      ("Complete, single copy (S)", "single"), ("Complete, duplicated (D)", "duplicated"),
+                      ("Fragmented (F)", "fragmented"), ("Incomplete (I)", "incomplete"), ("Missing (M)", "missing"))
+                   if bu.get(v) is not None], "t narrow"))
+    o.append("<p class='m'>Complete (S + D) ≥ 95 % is a near-complete genome. More than ~10 % duplicated points to a "
+             "mixed culture, a diploid or hybrid genome assembled as two haplotypes, or a genome duplication.</p>")
+    return "".join(o) + results("3.Completeness")
+
+
+def s_taxonomy_fungi(S, res, sd, root, used) -> str:
+    o = ['<h2>4. Genome-based taxonomy</h2>', "<h3>Table 4.1 Genome-based identification of strain</h3>"]
+    ts = res.get("typestrain") or {}
+    idn = res.get("identification") or {}
+    v = ts.get("verdict") or {}
+    if v.get("species") and v.get("level") in ("known", "borderline"):
+        concl, sp = CONCLUSION.get(v.get("level"), ""), v.get("species")
+        rem = v.get("text", "")
+        used.add("skani")
+    else:
+        concl = {"species": "belongs to known species (ITS)", "species (ambiguous)": "genus identified (ITS)",
+                 "genus": "genus identified (ITS)"}.get(idn.get("its_level", ""), idn.get("call", "") or "undetermined")
+        sp = idn.get("species", "")
+        rem = (f"ITS {_f(idn.get('its_identity'))} % identity over {_f(idn.get('its_coverage'), 0)} % to "
+               f"{idn.get('accession', '')}" if idn.get("its_identity") is not None else "")
+        if v.get("text"):
+            rem += ("; " if rem else "") + v["text"]
+    o.append(_tbl(["Strain", "Conclusion", "Identification result", "Remark"],
+                  [[esc(f"{S}_assembly"), esc(concl), ital(sp), esc(rem)]]))
+    # ITS
+    rr, its = res.get("rrna") or {}, res.get("its") or {}
+    o.append("<h3>ITS (internal transcribed spacer)</h3>")
+    used.update({"barrnap", "schoch2012", "vu2019"})
+    o.append(f"<p>rDNA genes were located in the assembly with barrnap (fungal models): {_i(rr.get('n18S', 0))} × 18S, "
+             f"{_i(rr.get('n28S', 0))} × 28S and {_i(rr.get('n5S', 0))} × 5S; {_i(rr.get('its_copies', 0))} distinct ITS "
+             "sequence(s) (ITS1–5.8S–ITS2) were cut between 18S and 28S and searched with BLAST against "
+             f"{esc(its.get('db', 'NCBI ITS RefSeq'))}. ITS is the fungal DNA barcode; ≥ 98.41 % identity is compatible with "
+             "the same species (Vu et al. 2019), but close species of many genera share their ITS — the genome comparison "
+             "with type material decides.</p>")
+    if its.get("copies"):
+        used.update({"blast", "its_refseq"})
+        c = its["copies"][0]
+        rows = [[esc(h.get("accession", "")), ital(h.get("species", "")) + (f" {esc(h['strain'])}" if h.get("strain") else "")
+                 + (" [T]" if h.get("type_material") else ""), _f(h.get("pident")), _f(h.get("query_coverage"), 0)]
+                for h in (c.get("hits") or [])[:10]]
+        o.append(_tbl(["Accession", "Organism", "Identity %", "Coverage %"], rows, "t tiny"))
+        o.append(f"<p class='cap'>Table 4.2 Closest ITS sequences ({esc(c.get('id', ''))}, {_i(c.get('length'))} bp); "
+                 "[T] = type material.</p>")
+    elif not rr.get("its_copies"):
+        o.append("<p>No complete ITS region was found in the assembly (the rDNA array is often collapsed or broken in "
+                 "an assembly); the identification rests on the genome comparison.</p>")
+    o.append(results("4.Taxonomy/ITS"))
+    # genome tree with type material
+    o.append("<h3>Phylogenetic tree</h3>")
+    from wgs_report import svg_tree
+    if ts.get("genome_tree"):
+        used.update({"skani", "fastme"})
+        sv = svg_tree(ts["genome_tree"], S, w=640)
+        save_png(sv, root / "4.Taxonomy" / "Phylogeny" / "genome_tree.png")
+        o.append(_fig(sv, f"Genome tree of the isolate and its closest type-material genomes — "
+                          f"{esc(ts.get('genome_tree_method', ''))}."))
+    else:
+        o.append("<p>A genome tree was not built for this sample (no type-material genome of the genus could be "
+                 "compared).</p>")
+    o.append(results("4.Taxonomy/Phylogeny"))
+    bk = res.get("bacterial_kmers_pct")
+    if bk is not None:
+        used.update({"sourmash", "gtdb"})
+        o.append("<h3>Bacterial contamination check</h3>")
+        o.append(f"<p>{_f(bk)} % of the assembly's k-mers matched bacterial genomes (sourmash against GTDB) — "
+                 + ("<b>bacterial contamination is likely</b>." if bk >= 1 else "no bacterial contamination detected.")
+                 + "</p>")
+    return "".join(o)
+
+
+def s_annotation_fungi(S, res, sd, root, used) -> str:
+    o = ['<h2>6. Gene prediction</h2>']
+    gn = res.get("genes") or {}
+    if not gn:
+        return "".join(o) + "<p>Gene prediction (AUGUSTUS) was not run for this sample.</p>" + results("6.Annotation")
+    used.add("augustus")
+    o.append(f"<p>Protein-coding genes of {esc(S)} were predicted ab initio with AUGUSTUS using the "
+             f"<i>{esc(gn.get('model', ''))}</i> gene model ({esc(gn.get('model_reason', ''))}); no RNA-seq evidence was "
+             "used, so gene structures (exon–intron boundaries) are predictions.</p>")
+    o.append(_tbl(["Feature", "Value"], [
+        ["Genes", _i(gn.get("genes"))], ["Proteins", _i(gn.get("proteins"))],
+        ["Mean protein length (aa)", _f(gn.get("mean_protein_length"), 0)],
+        ["Exons per gene", _f(gn.get("exons_per_gene"))], ["Coding bases", _i(gn.get("coding_bp"))]], "t narrow"))
+    faa = Path((gn.get("files") or {}).get("faa", "")) if (gn.get("files") or {}).get("faa") else sd / "genes" / f"{S}.faa"
+    if not faa.exists():
+        faa = next(iter(sorted((sd / "genes").glob("*.faa"))), Path("/nonexistent")) if (sd / "genes").is_dir() else faa
+    if faa.exists():
+        sv = svg_protein_hist(_faa_lengths(faa))
+        if sv:
+            save_png(sv, root / "6.Annotation" / "protein_size_distribution.png")
+            o.append(_fig(sv, "Predicted protein lengths."))
+    return "".join(o) + results("6.Annotation")
+
+
+def s_amr_fungi(S, res, root, used) -> str:
+    return ('<h2>7. Antimicrobial Resistance Genes</h2><p>AMRFinderPlus, CARD, VFDB and the plasmid tools describe '
+            "bacterial genes and are not run for fungal isolates. Antifungal resistance is usually conferred by point "
+            "mutations in target genes (e.g. <i>ERG11</i>, <i>FKS1</i>, <i>cyp51A</i>) and is assessed against a "
+            "species-specific reference, not by gene presence.</p>")
 
 
 CONCLUSION = {"known": "belongs to known species", "borderline": "borderline (95–96 % ANI)",
@@ -777,11 +901,18 @@ def build_html(result_dir: Path, sample: str, root: Path, tygs: dict | None = No
     except Exception:
         rp = {}
     used: set = set()
-    body = ['<h1>Whole genome sequencing report</h1>', f'<div class="sample">Sample: {esc(sample)}</div>',
-            s_qc(sample, res, rp, root, used), s_assembly(sample, res, root, used),
-            s_completeness(sample, res, root, used), s_taxonomy(sample, res, sd, root, used, tygs),
-            s_ani(sample, res, root, used), s_annotation(sample, res, sd, root, used), s_amr(sample, res, root, used),
-            s_mapping(sample, res, root, used)]
+    if res.get("kingdom") == "fungi":
+        body = ['<h1>Whole genome sequencing report</h1>', f'<div class="sample">Sample: {esc(sample)} (fungal isolate)</div>',
+                s_qc(sample, res, rp, root, used), s_assembly(sample, res, root, used),
+                s_completeness_fungi(sample, res, root, used), s_taxonomy_fungi(sample, res, sd, root, used),
+                s_ani(sample, res, root, used), s_annotation_fungi(sample, res, sd, root, used),
+                s_amr_fungi(sample, res, root, used), s_mapping(sample, res, root, used)]
+    else:
+        body = ['<h1>Whole genome sequencing report</h1>', f'<div class="sample">Sample: {esc(sample)}</div>',
+                s_qc(sample, res, rp, root, used), s_assembly(sample, res, root, used),
+                s_completeness(sample, res, root, used), s_taxonomy(sample, res, sd, root, used, tygs),
+                s_ani(sample, res, root, used), s_annotation(sample, res, sd, root, used), s_amr(sample, res, root, used),
+                s_mapping(sample, res, root, used)]
     order = list(REFS)
     refs = [REFS[k] for k in order if k in used]
     body.append('<h2>Reference</h2><ol class="m">' + "".join(f"<li>{esc(r)}</li>" for r in refs) + "</ol>")
