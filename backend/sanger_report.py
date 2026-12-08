@@ -170,8 +170,12 @@ def section_sample(r: dict, out: Path, idx: int) -> str:
     return "".join(o)
 
 
-def section_tree(name: str, t: dict, out: Path) -> str:
-    o = [f'<h2 class="pbreak">Phylogeny — {esc(name)}</h2>']
+def section_tree(name: str, t: dict, out: Path, brief: bool = False) -> str:
+    """A tree with its caption and reference table; brief: a heading and the figure only (several
+    to a page — one tree per sample makes 27 trees for a 27-sample order; the references are in
+    the workbook's Tree_References sheet and Tree/post_alignment_qc.csv)."""
+    o = [f'<h3 style="break-inside:avoid">Phylogeny — {esc(name)}</h3>' if brief
+         else f'<h2 class="pbreak">Phylogeny — {esc(name)}</h2>']
     if t.get("status") != "ok":
         return "".join(o) + f'<p class="dim">No tree: {esc(t.get("status"))}.</p>'
     from sanger_pipeline import slug
@@ -184,6 +188,8 @@ def section_tree(name: str, t: dict, out: Path) -> str:
              f'replicates. Purple circles: UFBoot support (value shown when ≥ 50). Samples in orange; ᵀ type material. '
              + ("Rooted on the outgroup." if og else "Unrooted analysis, drawn midpoint-rooted.")
              + "</figcaption></figure>")
+    if brief:
+        return '<div style="break-inside:avoid">' + "".join(o) + "</div>"
     refs = t.get("references") or []
     if refs:
         inn = set((t.get("labels") or {}).keys())
@@ -249,10 +255,22 @@ def build_html(out_dir, title=None, company: str = "", app: str = "NextGen-Ampli
     gen = [w for w in S.get("warnings", []) if not w.startswith("[")]
     if gen:
         body.append('<div class="note"><b>Run notes:</b><ul>' + "".join(f"<li>{esc(w)}</li>" for w in gen) + "</ul></div>")
+    # a tree of one sample goes with that sample (full report) or into one compact Phylogeny section
+    # (summary); trees of several samples (one per locus) keep a section of their own
+    own = {n for n, t in trees.items() if len(t.get("samples") or []) == 1}
     for i, r in enumerate(rs if detail else [], 1):
         body.append(section_sample(r, out, i))
+        if r.get("tree") in own:
+            body.append(section_tree(r["tree"], trees[r["tree"]], out, brief=True))
+    if not detail and own:
+        body.append('<h2 class="pbreak">Phylogeny — one tree per sample</h2>'
+                    "<p class='dim' style='font-size:8pt'>References of each tree: workbook sheet Tree_References and "
+                    "Tree/post_alignment_qc.csv in the sample's folder.</p>")
+        for name in [r.get("tree") for r in rs if r.get("tree") in own]:
+            body.append(section_tree(name, trees[name], out, brief=True))
     for name, t in trees.items():
-        body.append(section_tree(name, t, out))
+        if name not in own:
+            body.append(section_tree(name, t, out))
     P = S.get("parameters", {})
     tv = S.get("tools", {})
     iq = tv.get("iqtree3") or tv.get("iqtree2") or tv.get("iqtree") or ""
