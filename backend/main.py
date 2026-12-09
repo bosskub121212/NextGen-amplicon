@@ -2612,8 +2612,9 @@ class ReportRequest(BaseModel):
     genome_map: str = "both"       # WGS: the CGView map(s) shown — cog | genes | both
 
 
-def _wgs_reports_zip(wr, each: list, req, app_name: str):
-    """WGS: one report per sample — <job>_<sample>_report.pdf / .docx — in one zip."""
+def _wgs_reports_zip(wr, each: list, req, app_name: str, out_dir_of: dict):
+    """WGS: one report per sample — <job>_<sample>_report.pdf / .docx — in one zip.
+    each: [(job id, sample)]; out_dir_of: {job id: result folder}."""
     import importlib, tempfile, zipfile as _zf
     tmp = Path(tempfile.mkdtemp(prefix="wgs_reports_"))
     word = (req.format or "pdf").lower() in ("docx", "word")
@@ -2635,7 +2636,7 @@ def _wgs_reports_zip(wr, each: list, req, app_name: str):
         stem = re.sub(r"[^A-Za-z0-9_.-]", "", (f"{lab}_{smp}" if len(jobs_) > 1 else smp).replace(" ", "_"))[:80] \
             + "_report"
         try:
-            doc = wr.build_html(_out_of(k), title=req.title, company=req.company or "", app=app_name,
+            doc = wr.build_html(out_dir_of[k], title=req.title, company=req.company or "", app=app_name,
                                 subtitle=req.subtitle, samples=[smp], genome_map=req.genome_map)
             dest = tmp / (stem + (".docx" if word else ".pdf"))
             if word:
@@ -3580,7 +3581,7 @@ def build_report(req: ReportRequest):
                 want = picks.get(k) or names
                 each += [(k, x) for x in names if x in set(want)]
             if req.per_sample and len(each) > 1:
-                return _wgs_reports_zip(wr, each, req, app_name)
+                return _wgs_reports_zip(wr, each, req, app_name, {k: _out_of(k) for k in _wgs_ids})
             doc = wr.build_html(out, title=req.title, company=req.company or "",
                                 app=app_name, subtitle=req.subtitle,
                                 samples=picks.get(jid) or None, more=more, genome_map=req.genome_map)

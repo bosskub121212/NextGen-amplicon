@@ -289,6 +289,24 @@ def main():
             okc = e
         check("customer report: core-gene tree under MLST with its genome count", okc is True, okc)
 
+        # Report (PDF / Word), one per sample: the helper runs outside the /report endpoint (no _out_of there)
+        import re as _re2, zipfile as _zf2
+        mp = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        a_, b_ = mp.index("def _wgs_reports_zip("), mp.index("\ndef ", mp.index("def _wgs_reports_zip(") + 10)
+
+        class _FR:
+            def __init__(self, path, **k):
+                self.path = path
+        nsz = {"re": _re2, "sys": sys, "shutil": shutil, "Path": Path, "jobs": {"J1": {"job_name": "Run"}},
+               "FileResponse": _FR, "JSONResponse": lambda **k: k}
+        exec(mp[a_:b_], nsz)
+        from types import SimpleNamespace as _SN
+        zr = nsz["_wgs_reports_zip"](WR, [("J1", "A")], _SN(format="pdf", title=None, company="", subtitle=None,
+                                                          genome_map="both"), "app", {"J1": rc})
+        names = _zf2.ZipFile(zr.path).namelist() if hasattr(zr, "path") else []
+        check("one report per sample: a zip of <sample>_report.pdf, no error file",
+              (names == ["A_report.pdf"]) or (not hasattr(zr, "path") and zr.get("status_code") == 501), (names, zr))
+
         # ── wiring ─────────────────────────────────────────────────────────
         a = OW.parse_args(["--input", "x", "--output", "y", "--input_type", "assembly",
                            "--skip_core_tree", "--skip_cog"])
