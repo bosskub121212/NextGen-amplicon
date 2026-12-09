@@ -627,7 +627,7 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
         sv = svg_tree(ct["newick"], S + " ", w=640, highlight=set(ct.get("isolates") or []))
         save_png(sv, root / "4.Taxonomy" / "Phylogeny" / "Core-gene tree" / "core_gene_tree.png")
         o.append("<h3>Core-gene phylogeny (autoMLST-style)</h3>")
-        o.append(_fig(sv, f"Core-gene (multi-locus species) tree after autoMLST from {esc(ct.get('n_genomes', ''))} "
+        o.append(_fig(sv, f"Core-gene (multi-locus species) tree after autoMLST from {esc(str(ct.get('n_genomes', '')))} "
                           f"genomes — the isolate, its closest type strains, the GTDB species representatives and other "
                           f"strains of the species — {esc(ct.get('method', ''))}."))
         o.append(results("4.Taxonomy/Phylogeny/Core-gene tree"))

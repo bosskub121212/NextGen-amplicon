@@ -275,6 +275,20 @@ def main():
               all(x in fe2 for x in ("data-wsplit", "data-gmap", "per_sample:", "wgSmp", "wgMap",
                                      "wgs_core_max", "wgs_cgview_modes")))
 
+        # customer report with a core-gene tree (its genome count is an int: html.escape needs a str)
+        rc = tmp / "rc"
+        (rc / "samples" / "A").mkdir(parents=True)
+        rr = dict(r, core_tree=dict(r["core_tree"], n_genomes=20))
+        (rc / "samples" / "A" / "result.json").write_text(json.dumps(rr))
+        (rc / "wgs_results.json").write_text(json.dumps([rr]))
+        (rc / "summary.json").write_text("{}")
+        try:
+            hc = WC.build_html(rc, "A", tmp / "rcpkg")
+            okc = "from 20 genomes" in hc and "Core-gene phylogeny (autoMLST-style)" in hc
+        except Exception as e:
+            okc = e
+        check("customer report: core-gene tree under MLST with its genome count", okc is True, okc)
+
         # ── wiring ─────────────────────────────────────────────────────────
         a = OW.parse_args(["--input", "x", "--output", "y", "--input_type", "assembly",
                            "--skip_core_tree", "--skip_cog"])
