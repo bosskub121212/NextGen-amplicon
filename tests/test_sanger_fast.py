@@ -184,6 +184,10 @@ def main():
         go = SP.group_reads(["9-Ph-matK-390F.ab1", "9-Ph-matK-1326R.ab1", "54-1-rbcL_1F.ab1", "54-1-rbcL724_R.ab1"], fo)
         check("samples in the request form's row order, not the file names'",
               [g["sample"] for g in go] == ["1_NN", "9_Ph"], [g["sample"] for g in go])
+        ov = [{"key": "form|9_Ph|matK", "sample": "9_Ph", "locus": "matK", "F": "9-Ph-matK-390F.ab1", "R": "x"},
+              {"key": "form|1_NN|rbcL", "sample": "1_NN", "locus": "rbcL", "F": "54-1-rbcL_1F.ab1", "R": "y"}]
+        check("Run again (the app's table): still in the request form's order",
+              [g["sample"] for g in SP.group_reads([], fo, ov)] == ["1_NN", "9_Ph"])
 
         # ── names: current NCBI Taxonomy (offline: _http replaced) ─────────
         _real = SP._http

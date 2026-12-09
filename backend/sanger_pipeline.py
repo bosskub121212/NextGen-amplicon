@@ -774,6 +774,8 @@ def group_reads(files: list[str], form: dict | None = None, overrides: list | No
     primers}] — one row per sample × locus.
 
     overrides: the table edited in the app [{key, sample, locus, F, R}] wins outright."""
+    form = form or {}
+    rows = form.get("samples") or []
     if overrides:
         out = []
         for o in overrides:
@@ -783,9 +785,8 @@ def group_reads(files: list[str], form: dict | None = None, overrides: list | No
                         "sample": str(o.get("sample") or "").strip() or "sample",
                         "locus": str(o.get("locus") or "").strip(), "F": o.get("F") or None,
                         "R": o.get("R") or None, "extra": [], "primers": o.get("primers") or []})
-        return out
-    form = form or {}
-    rows = form.get("samples") or []
+        # the table edited in the app keeps the request form's row order too (Run again sends it)
+        return _form_order(out, rows)
     byfile = {}
     # longest result-file names first so 54-1 never claims 54-10's files
     for fr in sorted(rows, key=lambda x: -len(x["file_name"])):
@@ -815,18 +816,21 @@ def group_reads(files: list[str], form: dict | None = None, overrides: list | No
             g[slot] = f
         else:
             g["extra"].append(f)
-    # the request form's row order (No. 1, 2, 3 …), not the file names' ('9-Phnka' sorts before '54-1');
-    # samples missing from the form after them, in file-name order
+    return _form_order(list(groups.values()), rows)
+
+
+def _form_order(groups: list[dict], rows: list[dict]) -> list[dict]:
+    """The request form's row order (No. 1, 2, 3 …), not the file names' ('9-Phnka' sorts before
+    '54-1'); by (sample, locus) of the form, then by sample; the rest after them, as they came."""
+    if not rows:
+        return groups
     order = {}
     for i, fr in enumerate(rows):
-        order.setdefault(f"form|{fr['sample']}|{fr['locus'] or ''}", i)
-        order.setdefault(f"form|{fr['sample']}|", i)
+        order.setdefault((fr["sample"], fr["locus"] or ""), i)
+        order.setdefault((fr["sample"], ""), i)
     big = len(rows) + 1
-
-    def rank(g):
-        k = g["key"]
-        return order.get(k, order.get(f"form|{g['sample']}|", big)) if k.startswith("form|") else big
-    return sorted(groups.values(), key=rank)
+    return sorted(groups, key=lambda g: order.get((g["sample"], g.get("locus") or ""),
+                                                  order.get((g["sample"], ""), big)))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
