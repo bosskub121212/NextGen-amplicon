@@ -3275,10 +3275,15 @@ def job_preview(job_id: str):
         pipe = str(json.loads((out / "summary.json").read_text()).get("pipeline") or "")
     except Exception:
         pipe = ""
-    if (out / "wgs_results.json").exists() or not (out / "asv_table.csv").exists():
-        return {"sections": [], "reason": "previews cover amplicon runs"}
+    more = "wgs" if (out / "wgs_results.json").exists() else "sanger" if (out / "sanger_results.json").exists() else ""
+    if not more and not (out / "asv_table.csv").exists():
+        return {"sections": [], "reason": "no previews for this kind of run"}
     try:
         import importlib
+        if more:                                   # Sanger / WGS: result_preview_more.py
+            importlib.reload(importlib.import_module("result_preview"))
+            rm = importlib.reload(importlib.import_module("result_preview_more"))
+            return rm.build(out, more)
         rp = importlib.reload(importlib.import_module("result_preview"))
         return rp.build(out)
     except Exception as e:

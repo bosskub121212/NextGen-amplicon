@@ -289,6 +289,14 @@ def main():
             okc = e
         check("customer report: core-gene tree under MLST with its genome count", okc is True, okc)
 
+        # result previews on the job page (WGS)
+        import result_preview_more as RPM
+        pvw = RPM.build(rc, "wgs", use_cache=False)
+        tw = [x["title"] for x in pvw["sections"]]
+        check("job page previews (WGS): summary, assembly, taxonomy with the core-gene tree, AMR",
+              tw[0] == "Summary" and "4.Taxonomy and 5.ANI" in tw and any(
+                  "core-gene" in (i.get("title") or "") for x in pvw["sections"] for i in x["items"]), tw)
+
         # Report (PDF / Word), one per sample: the helper runs outside the /report endpoint (no _out_of there)
         import re as _re2, zipfile as _zf2
         mp = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")

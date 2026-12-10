@@ -266,6 +266,17 @@ def main():
         _os.utime(zp, (1, 1))
         check("delivery zip: rebuilt after the results change", ns["_sg_pkg_view"]("J1", out)["state"] == "none")
 
+        # ── result previews on the job page ─────────────────────────────────
+        import result_preview_more as RPM
+        pv = RPM.build(out, "sanger", use_cache=False)
+        titles = [x["title"] for x in pv["sections"]]
+        check("job page previews: identification table, read QC, trees, Download results",
+              titles[:2] == ["Identification", "Chromatograms and read QC"] and "Download results" in titles
+              and pv["sections"][0]["items"][0]["kind"] == "table", titles)
+        fe0 = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+        check("previews shown for Sanger / WGS jobs too", "!isWgs && !isPg && !isSg ? '<div id=\"prevBox\">" not in fe0
+              and '"result_preview_more"' in (ROOT / "backend" / "main.py").read_text(encoding="utf-8"))
+
         # ── wiring ─────────────────────────────────────────────────────────
         check("main.py: SANGER run, upload preview, results, package, report",
               all(x in main_py for x in ('marker == "SANGER"', "sanger_pipeline.py", "_sanger_preview",

@@ -2363,7 +2363,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
               + '</div>'
             + '</div>';
           })()
-        + (M.st === "completed" && !isWgs && !isPg && !isSg ? '<div id="prevBox"></div>' : "");
+        + (M.st === "completed" && !isPg ? '<div id="prevBox"></div>' : "");
 
       lastPipe = "";
       paintPipe(M);
@@ -2373,7 +2373,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         doneOpen = !doneOpen;
         if(lastM) paintPipe(lastM);
       });
-      if(M.st === "completed" && !isWgs && !isPg && !isSg) loadPreview(jid);
+      if(M.st === "completed" && !isPg) loadPreview(jid);
 
       var box = document.getElementById("logBox");
       if(box){
