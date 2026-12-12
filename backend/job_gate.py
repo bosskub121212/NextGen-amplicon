@@ -44,6 +44,7 @@ class JobGate:
         self._clock = clock
         self._pause_until = 0.0
         self._light: set = set()                         # light tasks waiting or running
+        self._hold: str | None = None                    # set: nothing starts (server update), the label says why
 
     # ── settings ──────────────────────────────────────────────────────────────
     def configure(self, slots: int | None = None, pause: float | None = None) -> None:
@@ -53,6 +54,22 @@ class JobGate:
             if pause is not None:
                 self._pause = max(0.0, float(pause))
             self._cv.notify_all()
+
+    def hold(self, label: str) -> None:
+        """No job starts until release() (the server is updating; waiting jobs keep their place)."""
+        with self._cv:
+            self._hold = label
+            self._cv.notify_all()
+
+    def release(self) -> None:
+        with self._cv:
+            self._hold = None
+            self._cv.notify_all()
+
+    def active(self) -> int:
+        """How many jobs / tasks are running now."""
+        with self._cv:
+            return len(self._active)
 
     def pause_now(self) -> None:
         """Start a pause now (after a backend restart: an interrupted job may still be
@@ -71,6 +88,8 @@ class JobGate:
 
     def _blocker(self, job_id: str, exclusive: bool, light: bool = False) -> str | None:
         """None when the job may start now, else the label to show."""
+        if self._hold:
+            return self._hold
         i = self._pos(job_id)
         pos = i + 1
         ahead = self._queue[:i]

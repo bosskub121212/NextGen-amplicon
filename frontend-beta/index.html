@@ -10443,6 +10443,14 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       +   'background:var(--bg,#fff);color:inherit;font:inherit}'
       + '.srv-card .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}'
       + '.srv-err{color:#c0392b;font-size:13px;min-height:18px;margin-top:8px}'
+      + '.srv-upd{position:fixed;inset:0;z-index:99995;display:flex;align-items:center;justify-content:center;padding:20px;'
+      +   'background:rgba(20,20,35,.35);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)}'
+      + '.srv-upd-card{background:var(--panel,#fff);color:var(--ink,#111);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.35);'
+      +   'width:min(440px,100%);padding:30px 28px 24px;text-align:center}'
+      + '.srv-upd-card h3{margin:14px 0 6px;font-size:20px}.srv-upd-card p{margin:0 0 14px;opacity:.75;font-size:14px}'
+      + '.srv-upd-step{font-size:14px;font-weight:600;min-height:20px}.srv-upd-by{font-size:12px;opacity:.6;margin-top:6px;min-height:16px}'
+      + '.srv-upd-spin{width:42px;height:42px;margin:0 auto;border-radius:50%;border:4px solid var(--line,#ddd);'
+      +   'border-top-color:var(--accent,#0f6b74);animation:ppSpin 1s linear infinite}'
       + '.srv-pk-crumb{font-size:13px;margin:4px 0 8px;word-break:break-all}.srv-pk-crumb a{color:var(--accent,#0f6b74)}'
       + '.srv-pk-list{border:1px solid var(--line,#ddd);border-radius:10px;height:min(380px,50vh);overflow:auto;padding:4px}'
       + '.srv-pk-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:7px;cursor:pointer;font-size:14px}'
@@ -10555,6 +10563,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         SERVER.nickname = (st && st.nickname) || "";
         SERVER.user = (st && st.user) || null;
         if(!SERVER.enabled){ SERVER.booted = true; boot(); return; }
+        srvUpdWatch();                 /* the "server is updating" screen, also over the login screen */
         if(!SERVER.user){ showLogin(); return; }
         srvHeader();
         SERVER.booted = true;
@@ -11083,7 +11092,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(c && d.summary && d.summary.count){ c.hidden = false; c.textContent = d.summary.count; }
     }).catch(function(){});
   }
-  var ADM_TABS = [["users","ผู้ใช้"],["log","Log"],["trash","รอลบ"],["settings","ตั้งค่า server"]];
+  var ADM_TABS = [["users","ผู้ใช้"],["log","Log"],["trash","รอลบ"],["settings","ตั้งค่า server"],["update","อัปเดต server"]];
   function renderAdmin(tab){
     if(!(SERVER.user && SERVER.user.role === "admin")) return go({name:"history"});
     work.innerHTML = '<div class="crumb">Server · ' + esc(SERVER.nickname || location.host) + '</div><h2 class="ttl">Admin</h2>'
@@ -11092,7 +11101,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '</div><div class="panel" id="admBox"><div class="skel">กำลังโหลด…</div></div>';
     Array.prototype.forEach.call(work.querySelectorAll("[data-atab]"), function(b){
       b.addEventListener("click", function(){ go({name:"admin", tab:b.dataset.atab}); }); });
-    ({users:admUsers, log:admLog, trash:admTrash, settings:admSettings}[tab] || admUsers)(document.getElementById("admBox"));
+    ({users:admUsers, log:admLog, trash:admTrash, settings:admSettings, update:admUpdate}[tab] || admUsers)(document.getElementById("admBox"));
   }
   function admFail(box){ return function(e){ box.innerHTML = '<div class="errbox">' + esc(e.message || e) + '</div>'; }; }
 
@@ -11138,7 +11147,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     }).catch(admFail(box));
   }
 
-  var ACT_TH = {login:"เข้าสู่ระบบ", login_failed:"เข้าสู่ระบบไม่สำเร็จ", logout:"ออกจากระบบ", upload:"ส่งไฟล์ขึ้น", download:"ดึงไฟล์ลง",
+  var ACT_TH = {server_update:"อัปเดต server", login:"เข้าสู่ระบบ", login_failed:"เข้าสู่ระบบไม่สำเร็จ", logout:"ออกจากระบบ", upload:"ส่งไฟล์ขึ้น", download:"ดึงไฟล์ลง",
     mkdir:"สร้างโฟลเดอร์", rename:"เปลี่ยนชื่อ", delete_request:"ขอลบ", delete_cancel:"ยกเลิกการลบ", delete_restore:"admin กู้คืน",
     delete_now:"ลบถาวร", purge_auto:"ลบอัตโนมัติ (ครบ 15 วัน)", purge_failed:"ลบอัตโนมัติไม่สำเร็จ", job_delete:"ลบงาน",
     export_result:"ออก Result", export_report:"ออก Report", settings:"ตั้งค่า"};
@@ -11225,6 +11234,134 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       });
     }).catch(admFail(box));
   }
+  /* ── update this server: update.sh, then the backend restarts in place (v2.59) ── */
+  function srvWhen(t){ return t ? new Date(t * 1000).toLocaleString() : ""; }
+  function admUpdate(box){
+    srvJSON("/server/admin/update", {cache:"no-store"}).then(function(d){
+      var c = d.check || {}, st = d.state || {}, run = d.running || [];
+      var last = "";
+      if(st.phase === "done")
+        last = '<div style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:rgba(30,132,73,.1)">✓ อัปเดตล่าสุด v'
+          + esc(st.from_version || "?") + ' → <b>v' + esc(st.to_version || "?") + '</b> โดย ' + esc(st.by || "") + ' · ' + esc(srvWhen(st.finished_at)) + '</div>';
+      else if(st.phase === "failed")
+        last = '<div class="errbox" style="margin:0 0 12px">✗ อัปเดตไม่สำเร็จ (' + esc(srvWhen(st.finished_at)) + ')'
+          + '<pre class="mono" style="white-space:pre-wrap;margin:6px 0 0;font-size:12px">' + esc(st.error || "") + '</pre></div>';
+      var latest = c.available ? 'มีเวอร์ชันใหม่ <b>v' + esc(c.latest_version) + '</b>' + (c.release_date ? ' (' + esc(c.release_date) + ')' : '')
+        : c.latest_version ? 'เป็นเวอร์ชันล่าสุดแล้ว (GitHub: v' + esc(c.latest_version) + ')' : 'ตรวจ GitHub ไม่ได้ตอนนี้';
+      box.innerHTML = '<div class="sechdr"><h3>อัปเดต server</h3><button class="btn" id="auChk">ตรวจอีกครั้ง</button></div>'
+        + '<div style="padding:6px 14px 14px;max-width:760px">' + last
+        + '<div class="f"><label>เวอร์ชันที่รันอยู่</label><div><b>v' + esc(d.current_version || "") + '</b></div></div>'
+        + '<div class="f"><label>บน GitHub</label><div>' + latest + '</div></div>'
+        + (c.available && c.changelog ? '<div class="f"><label>มีอะไรใหม่</label><div style="max-height:180px;overflow:auto;font-size:13px;'
+          + 'line-height:1.5;padding:8px 10px;border:1px solid var(--line,#ddd);border-radius:8px">' + esc(c.changelog) + '</div></div>' : '')
+        + (run.length ? '<div class="errbox" style="margin:10px 0">มีงานกำลังรันอยู่ อัปเดตได้เมื่องานจบ: ' + esc(run.join(", ")) + '</div>' : '')
+        + '<div class="row" style="margin-top:12px;justify-content:flex-start">'
+        + '<button class="btn pri" id="auGo"' + (run.length ? ' disabled' : '') + '>'
+        + (c.available ? 'อัปเดตเป็น v' + esc(c.latest_version) + ' และรีสตาร์ต' : 'รัน update.sh และรีสตาร์ต') + '</button>'
+        + '<span class="s" id="auMsg"></span></div>'
+        + '<div class="s" style="margin-top:10px;line-height:1.6">server จะรัน <span class="mono">update.sh</span> แล้วรีสตาร์ตตัวเอง (ประมาณ 1–5 นาที) '
+        + 'ระหว่างนั้นทุกคนที่เปิดโปรแกรมอยู่จะเห็นหน้าจอรอ แล้วกลับมาเองเมื่อเสร็จ — login ยังอยู่ งานที่รอคิวจะเริ่มหลังรีสตาร์ต<br>'
+        + 'ถ้าเวอร์ชันใหม่ต้องลง tool หรือ database เพิ่ม (<span class="mono">upgrade.sh</span>) ยังต้องรันที่เครื่อง server</div>'
+        + (d.log ? '<details style="margin-top:12px"><summary class="s">log ของการอัปเดตครั้งล่าสุด</summary><pre class="mono" '
+          + 'style="white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto">' + esc(d.log) + '</pre></details>' : '')
+        + '</div>';
+      document.getElementById("auChk").addEventListener("click", function(){ admUpdate(box); });
+      document.getElementById("auGo").addEventListener("click", function(){
+        srvAsk("อัปเดต server และรีสตาร์ต?", '<p>ทุกคนที่ใช้ ' + esc(SERVER.nickname || location.host) + ' อยู่จะเห็นหน้าจอรอประมาณ 1–5 นาที '
+          + 'แล้วกลับมาใช้งานต่อได้เอง</p>', [{label:"ยกเลิก", value:null}, {label:"อัปเดตเลย", value:1, cls:"pri"}]).then(function(r){
+          if(!r.value) return;
+          var m = document.getElementById("auMsg");
+          srvPost("/server/admin/update", {}).then(function(){
+            srvUpdShow({active:true, phase:"updating", by: SERVER.user ? SERVER.user.name : "", started_at: Date.now() / 1000});
+          }, function(e){
+            var b = e.body || {};
+            if(m) m.textContent = (e.message || e) + (b.running && b.running.length ? " — " + b.running.join(", ") : "");
+          });
+        });
+      });
+    }).catch(admFail(box));
+  }
+
+  /* every console: while the server updates, a blurred screen with a message; when it is back, reload */
+  var UPD = {shown:false, timer:null, since:0, gen:0, downSince:0, reload:null};
+  function srvUpdShow(u){
+    var ov = document.getElementById("srvUpd");
+    if(!ov){
+      ov = document.createElement("div");
+      ov.id = "srvUpd"; ov.className = "srv-upd";
+      ov.innerHTML = '<div class="srv-upd-card" role="alertdialog" aria-live="polite"><div class="srv-upd-spin"></div>'
+        + '<h3>server กำลังอัปเดต</h3><p>กรุณารอสักครู่ — หน้าจอจะกลับมาเองเมื่อเสร็จ</p>'
+        + '<div class="srv-upd-step" id="srvUpdStep"></div><div class="srv-upd-by" id="srvUpdBy"></div>'
+        + '<div class="row" id="srvUpdAct" style="justify-content:center;margin-top:14px" hidden></div></div>';
+      document.body.appendChild(ov);
+      UPD.since = Date.now();
+      if(UPD.timer){ clearTimeout(UPD.timer); UPD.timer = null; }
+      UPD.gen++;                                  /* look again now, at the fast rate; an older look stops */
+      setTimeout(srvUpdWatch, 0);
+    }
+    UPD.shown = true;
+    srvUpdText(u.phase === "restarting" ? "กำลังรีสตาร์ต server…" : (u.step || "กำลังดึงโค้ดเวอร์ชันใหม่…"),
+      (u.by ? "เริ่มโดย " + u.by : "") + (u.started_at ? " · " + new Date(u.started_at * 1000).toLocaleTimeString() : ""));
+  }
+  function srvUpdText(step, by){
+    var a = document.getElementById("srvUpdStep"), b = document.getElementById("srvUpdBy");
+    if(a && step != null) a.textContent = step + (Date.now() - UPD.since > 30 * 60000 ? " (นานผิดปกติ — แจ้ง admin)" : "");
+    if(b && by != null) b.textContent = by;
+  }
+  /* the update is over: failed → the server kept its version, just close; done → reload for the new pages,
+     unless the user wants to stay (an unsent form, a file being sent) */
+  function srvUpdEnd(u){
+    var act = document.getElementById("srvUpdAct"), ov = document.getElementById("srvUpd");
+    var spin = ov && ov.querySelector(".srv-upd-spin");
+    if(spin) spin.style.display = "none";
+    function close(){
+      if(UPD.reload){ clearTimeout(UPD.reload); UPD.reload = null; }
+      if(ov) ov.remove();
+      UPD.shown = false; UPD.downSince = 0;
+      if(UPD.timer){ clearTimeout(UPD.timer); } UPD.timer = null; UPD.gen++;     /* keep watching for the next update */
+      srvUpdWatch();
+    }
+    if(u.last === "failed"){
+      srvUpdText("อัปเดตไม่สำเร็จ — server ยังใช้เวอร์ชันเดิม ใช้งานต่อได้ตามปกติ", "");
+      if(act){ act.hidden = false; act.innerHTML = '<button class="btn pri" type="button">ปิด</button>';
+               act.firstChild.addEventListener("click", close); }
+      return;
+    }
+    srvUpdText("✓ อัปเดตเสร็จ" + (u.to_version ? " (v" + u.to_version + ")" : "") + " — โหลดหน้าใหม่ใน 5 วินาที", "");
+    if(act){
+      act.hidden = false;
+      act.innerHTML = '<button class="btn" type="button" id="srvUpdStay">อยู่หน้านี้ต่อ</button>'
+        + '<button class="btn pri" type="button" id="srvUpdGo">โหลดหน้าใหม่เลย</button>';
+      act.querySelector("#srvUpdStay").addEventListener("click", close);
+      act.querySelector("#srvUpdGo").addEventListener("click", function(){ location.reload(); });
+    }
+    UPD.reload = setTimeout(function(){ location.reload(); }, 5000);
+  }
+  function srvUpdWatch(){
+    if(UPD.timer) return;
+    var gen = UPD.gen;
+    function tick(){
+      if(gen !== UPD.gen) return;              /* a newer watch took over */
+      fetch("/server/status", {cache:"no-store"}).then(function(r){ return r.ok ? r.json() : null; }).then(function(st){
+        var u = st && st.update;
+        if(u && u.active){ UPD.downSince = 0; srvUpdShow(u); return false; }
+        if(st && UPD.shown){ srvUpdEnd(u || {}); return true; }
+        return false;
+      }, function(){
+        if(UPD.shown){                                   /* down for a few seconds while it restarts */
+          if(!UPD.downSince) UPD.downSince = Date.now();
+          srvUpdText(Date.now() - UPD.downSince > 120000
+            ? "server ยังไม่กลับมา — ให้ admin เปิด backend ที่เครื่อง server (Start-ScheduledTask \"NextGen-Amplicon Server\")"
+            : "กำลังรีสตาร์ต server…", null);
+        }
+        return false;
+      }).then(function(stop){
+        if(!stop && gen === UPD.gen) UPD.timer = setTimeout(tick, UPD.shown ? 2500 : 5000);
+      });
+    }
+    UPD.timer = setTimeout(tick, 100);
+  }
+
   /* ── job finished: ask to export the result / report into <results root>\<job name> on the server ── */
   var SEEN = null;                       /* job id → status at the last look; null until the first look after login */
   function srvWatch(){

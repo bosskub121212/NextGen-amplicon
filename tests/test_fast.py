@@ -341,6 +341,10 @@ def main():
     import test_server_fast                  # LAN server mode: login, server files, log, 15-day trash, export, setup
     test_server_fast.main()
     FAILS.extend(test_server_fast.FAILS)
+
+    import test_server_update_fast           # server update from the Admin page: update.sh, restart in place
+    test_server_update_fast.main()
+    FAILS.extend(test_server_update_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")

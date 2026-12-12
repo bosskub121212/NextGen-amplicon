@@ -28,6 +28,9 @@ import server_log as SL
 import server_paths as SP
 import server_trash as ST
 import server_transfer as TR
+import server_update as SU
+
+APP_DIR = Path(__file__).resolve().parent.parent
 
 COOKIE = "ngamp_session"
 MAX_CHUNK = 32 * 1024 * 1024
@@ -48,6 +51,7 @@ class _State:
         self.uploads = TR.Uploads(self.dir, self.trash)
         self.log = self.dir / "file_log.jsonl"
         self.zip_tickets: dict = {}
+        self.updater = SU.Updater(self.dir, APP_DIR, lambda: _version())
 
 
 S = _State(SC.SERVER_DIR)
@@ -57,11 +61,13 @@ def configure(server_dir: Path) -> None:
     """Tests: keep server state in a temp folder."""
     global S
     S = _State(server_dir)
+    S.updater.after_boot()
 
 
 def bind(main_module):
     global M
     M = main_module
+    S.updater.after_boot()                 # a restart after an update from the Admin page: record it as done
     return router
 
 
@@ -206,11 +212,15 @@ def _version() -> str:
         return ""
 
 
+_RUNNING_VERSION = _version()          # the version this process loaded (the files may be newer)
+
+
 @router.get("/server/status")
 def status(request: Request):
     cfg = SC.load(S.dir)
-    return {"enabled": cfg["enabled"], "nickname": cfg["nickname"], "version": _version(),
-            "user": _user(request) if cfg["enabled"] else None}
+    return {"enabled": cfg["enabled"], "nickname": cfg["nickname"], "version": _RUNNING_VERSION or _version(),
+            "user": _user(request) if cfg["enabled"] else None,
+            "update": S.updater.public(with_name=bool(_user(request))) if cfg["enabled"] else {"active": False}}
 
 
 class LoginBody(BaseModel):
@@ -614,6 +624,55 @@ def admin_settings_set(body: Settings, request: Request):
     if restart:
         out.update({"restart_needed": True, "hint": "รัน server_setup.ps1 ใหม่ (Run as Administrator) แล้วรีสตาร์ต backend"})
     return out
+
+
+# ── update this server (update.sh, then restart in place) ───────────────────
+def _snapshot(d: dict) -> list:
+    for _ in range(5):                       # no lock: also asked while jobs_lock is held for the restart
+        try:
+            return list(d.items())
+        except RuntimeError:                 # changed while copying
+            time.sleep(0.01)
+    return []
+
+
+def _running_jobs() -> list:
+    """Running jobs (and ones paused at a checkpoint), plus add-on tasks waiting or running: those live only in
+    memory and would be lost by a restart."""
+    out = [f"{j.get('job_name') or jid} ({j.get('owner') or '-'})" for jid, j in _snapshot(M.jobs)
+           if j.get("status") in ("running", "waiting_checkpoint")]
+    out += [f"{t.get('job_name') or tid} (task)" for tid, t in _snapshot(getattr(M, "TASKS", {}) or {})
+            if t.get("status") in ("queued", "running")]
+    return out
+
+
+@router.get("/server/admin/update")
+def admin_update_info():
+    try:
+        import updater as UPD
+        chk = UPD.check_update()
+    except Exception as e:                                   # GitHub unreachable: still show the rest
+        chk = {"available": False, "error": str(e)}
+    st = S.updater.state()
+    return {"check": chk, "current_version": _RUNNING_VERSION or _version(), "state": st,
+            "log": S.updater.log_tail(60) if st.get("phase") in ("failed", "done", "updating") else "",
+            "running": _running_jobs()}
+
+
+@router.post("/server/admin/update")
+def admin_update_start(request: Request):
+    gate = getattr(M, "GATE", None)
+    hold = gate.hold if gate else (lambda label: None)
+    release = gate.release if gate else (lambda: None)
+    active = gate.active if gate else (lambda: 0)
+
+    try:
+        st = S.updater.start(_uname(request), _running_jobs, hold, release, active, M.save_jobs,
+                             lock=getattr(M, "jobs_lock", None))
+    except SU.Refused as e:
+        return _err(409, str(e), running=e.running)
+    _log(request, "server_update", [], note=f"from {st.get('from_version', '')}")
+    return {"state": st}
 
 
 # ── export a finished job into <results root>\<job name> ─────────────────────

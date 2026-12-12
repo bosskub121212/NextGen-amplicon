@@ -11,7 +11,7 @@ from pathlib import Path
 
 ACTIONS = ("login", "login_failed", "logout", "upload", "download", "mkdir", "rename", "delete_request",
            "delete_cancel", "delete_restore", "delete_now", "purge_auto", "purge_failed", "job_delete",
-           "export_result", "export_report", "settings")
+           "export_result", "export_report", "settings", "server_update")
 _lock = threading.Lock()
 
 

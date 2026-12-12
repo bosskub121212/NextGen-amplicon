@@ -144,8 +144,12 @@ def save_jobs():
         snapshot = {}
         for jid, j in jobs.items():
             snapshot[jid] = {k: v for k, v in j.items() if k != "log_lines"}
-        with open(JOBS_FILE, "w") as f:
+        # temp file + rename: a save cut off half-way (crash, restart after an update) never leaves a
+        # truncated history that would load as empty and then be saved over
+        tmp = str(JOBS_FILE) + ".tmp"
+        with open(tmp, "w") as f:
             json.dump(snapshot, f, indent=2)
+        os.replace(tmp, JOBS_FILE)
     except Exception as e:
         print(f"[history] Save failed: {e}")
 
@@ -4171,6 +4175,8 @@ try:
 
     @app.post("/update/apply")
     def update_apply():
+        if _srv.server_on():                 # a LAN server updates through Admin → อัปเดต server (holds the queue, restarts)
+            return JSONResponse(status_code=409, content={"error": "server mode: use Admin → อัปเดต server"})
         return apply_update()
 
     @app.post("/update/save-token")
