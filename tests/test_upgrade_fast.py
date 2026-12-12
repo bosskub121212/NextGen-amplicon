@@ -65,6 +65,11 @@ def main():
         check("setup_qiime2.sh: official QIIME2 environment file", "data.qiime2.org/distro/amplicon/qiime2-amplicon-" in q2
               and "env create" in q2, "")
         check("setup_qiime2.sh: no conda-forge qiime2-amplicon package", '"$PKG"' not in q2)
+        # "Rscript << EOF" stops with "file name is missing": Rscript needs "-" to read the script from stdin
+        bad = [ln for ln in q2.splitlines() if re.match(r"\s*Rscript\b.*<<", ln) and not re.search(r"\s-\s*<<", ln)]
+        check("setup_qiime2.sh: Rscript reads its here-document with '-'", not bad, bad)
+        check("setup_qiime2.sh: a failed q2-picrust2 install is not reported as installed",
+              'ok "PICRUSt2 installed"' not in q2)
         sys.path.insert(0, str(ROOT / "backend"))
         try:
             import qiime2_pipeline as Q2

@@ -1,5 +1,5 @@
 <#
-  NextGen-Amplicon — started by the scheduled task "NextGen-Amplicon Server" at Windows start-up (v2.57).
+  NextGen-Amplicon - started by the scheduled task "NextGen-Amplicon Server" at Windows start-up (v2.57).
   Starts the backend in the WSL distro, forwards the port from this PC's LAN addresses to WSL (the WSL
   address changes at every start), and keeps running while the backend runs. Log: server_boot.log beside it.
 #>
@@ -12,8 +12,9 @@ $log = Join-Path $PSScriptRoot "server_boot.log"
 function Say($m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Encoding UTF8 $log }
 
 Say "start: distro=$Distro user=$LinuxUser port=$Port"
-$p = Start-Process -FilePath "wsl.exe" -WindowStyle Hidden -PassThru -ArgumentList @(
-  "-d", $Distro, "-u", $LinuxUser, "--", "bash", "-lc", "cd ~/r16s-app && PORT=$Port bash start.sh")
+# one argument string: Start-Process does not quote list items, and the bash command has spaces
+$wslArgs = "-d $Distro -u $LinuxUser -- bash -lc `"cd ~/r16s-app && PORT=$Port bash start.sh`""
+$p = Start-Process -FilePath "wsl.exe" -WindowStyle Hidden -PassThru -ArgumentList $wslArgs
 Say "backend process $($p.Id)"
 
 # the distro's address (it changes at every start)

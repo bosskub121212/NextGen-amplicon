@@ -1,5 +1,5 @@
 <#
-  NextGen-Amplicon — make this PC a LAN server (v2.57). Run once, as Administrator:
+  NextGen-Amplicon - make this PC a LAN server (v2.57). Run once, as Administrator:
 
     powershell -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-D\home\adminedge\r16s-app\desktop\server_setup.ps1" `
                -Distro Ubuntu-D -LinuxUser adminedge -Port 8000
@@ -13,7 +13,7 @@
        backend in the distro and forwards the port from the LAN addresses to WSL (server_boot.ps1)
     5. starts it now
   It does not change any other distro (EDGE / Docker keep running as they are).
-  Run it again after a port change (Admin page → ตั้งค่า server).
+  Run it again after a port change (Admin page -> Server settings).
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Distro,
@@ -68,7 +68,7 @@ Write-Host "Firewall: TCP $Port open for Domain and Private networks."
 
 # 4. the start-up task (runs whether anyone is logged on or not)
 $cred = Get-Credential -UserName "$env:USERDOMAIN\$env:USERNAME" `
-  -Message "Windows password of $env:USERNAME — the task runs as this user at start-up (WSL belongs to this user)"
+  -Message "Windows password of $env:USERNAME - the task runs as this user at start-up (WSL belongs to this user)"
 $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$boot`" -Distro `"$Distro`" -LinuxUser `"$LinuxUser`" -Port $Port"
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
 $trigger = New-ScheduledTaskTrigger -AtStartup

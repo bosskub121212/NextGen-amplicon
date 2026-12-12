@@ -87,16 +87,13 @@ fi
 ok "$QIIME_VER"
 
 # ── PICRUSt2 (optional functional prediction) ─────────────────────────
-step "PICRUSt2 plugin (optional)"
-if conda run -n "$QIIME2_ENV" --no-capture-output qiime info 2>/dev/null | grep -q picrust2; then
-  ok "PICRUSt2 already installed"
+# q2-picrust2 is not on PyPI (the old "pip install q2-picrust2" always failed); the app runs PICRUSt2 from its
+# own conda env "picrust2" (upgrade.sh / install_extensions.sh), so nothing is needed inside QIIME2.
+step "PICRUSt2"
+if conda env list | grep -qE "^picrust2[[:space:]]"; then
+  ok "PICRUSt2 env 'picrust2' present (used by the app; no QIIME2 plugin needed)"
 else
-  info "Installing q2-picrust2..."
-  conda run -n "$QIIME2_ENV" --no-capture-output \
-    pip install q2-picrust2 --quiet || warn "PICRUSt2 install failed — skipping (optional)"
-  conda run -n "$QIIME2_ENV" --no-capture-output \
-    qiime dev refresh-cache 2>/dev/null || true
-  ok "PICRUSt2 installed"
+  warn "PICRUSt2 env 'picrust2' missing — bash ~/r16s-app/upgrade.sh installs it (optional)"
 fi
 
 # ── R packages for visualization ─────────────────────────────────────
@@ -105,7 +102,7 @@ step "R packages — phyloseq, vegan, ANCOMBC2, FUNGuildR, LULU"
 R_LIBS_USER="$HOME/R/library"
 mkdir -p "$R_LIBS_USER"
 
-Rscript --no-save --no-restore << 'REOF'
+Rscript --no-save --no-restore - << 'REOF'
 user_lib <- Sys.getenv("R_LIBS_USER", unset=file.path(Sys.getenv("HOME"),"R","library"))
 dir.create(user_lib, recursive=TRUE, showWarnings=FALSE)
 .libPaths(c(user_lib, .libPaths()))

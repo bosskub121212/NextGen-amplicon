@@ -660,10 +660,18 @@ def t_console(tmp: Path):
 def t_setup(tmp: Path):
     su = (ROOT / "desktop" / "server_setup.ps1").read_text(encoding="utf-8")
     bo = (ROOT / "desktop" / "server_boot.ps1").read_text(encoding="utf-8")
+    # Windows PowerShell 5.1 reads a .ps1 without BOM as the ANSI code page: the UTF-8 bytes of "—" turn into
+    # a curly quote there, which PowerShell accepts as a quote and the string breaks ("missing the terminator")
+    for nm, txt in (("server_setup.ps1", su), ("server_boot.ps1", bo)):
+        bad = [(i + 1, ln) for i, ln in enumerate(txt.splitlines()) if any(ord(c) > 127 for c in ln)]
+        check(f"{nm}: plain ASCII only (Windows PowerShell 5.1)", not bad, bad[:3])
     for k in ("Register-ScheduledTask", "AtStartup", "New-NetFirewallRule", "Domain,Private", "Get-Credential",
               "ExecutionTimeLimit", "RunLevel Highest", "IsInRole"):
         check(f"setup script: {k}", k in su)
     check("setup script: leaves the WSL config of other distros alone", ".wslconfig" not in su and ".wslconfig" not in bo)
+    # PowerShell 5.1's Start-Process joins -ArgumentList items with spaces WITHOUT quoting them, so the bash
+    # command must arrive as one quoted argument
+    check("boot script: bash command passed as one quoted argument", '-lc `"cd ~/r16s-app && PORT=$Port bash start.sh`"' in bo)
     for k in ("portproxy add v4tov4", "hostname -I", "PORT=$Port", "Wait-Process", "server_boot.log"):
         check(f"boot script: {k}", k in bo)
     check("boot script: listens on the LAN addresses, not 127.0.0.1 (WSL's own localhost relay owns that)",
