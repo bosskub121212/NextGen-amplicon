@@ -113,6 +113,6 @@ pkill -f "uvicorn.*main:app"; bash start.sh
   ```
 - **เช็กว่ารันอยู่ไหม:** `Get-ScheduledTask -TaskName "NextGen-Amplicon Server" | Select-Object TaskName, State` → `Running`
 - **คำเตือน "ไม่ปลอดภัย" ใน browser** เป็นเพราะใช้ http ธรรมดาในวงแลน (ไม่มี https) — ปกติของการใช้ภายใน
-- **กล่องเล็กมุมขวาล่างของ NextGen-Amplicon.exe บนเครื่องนี้** ทำให้ log ขึ้น `/jobs 401` ถี่ ๆ — ไม่ใช่ error (.exe ยัง login ไม่เป็น)
+- **log ขึ้น `/jobs 401` ถี่ ๆ** มาจาก NextGen-Amplicon.exe รุ่นก่อน v2.59 (ยัง login ไม่เป็น) ไม่ใช่ error — .exe v2.59 ส่ง login ไปด้วย จึงไม่ขึ้นอีกเมื่อ login ในหน้าต่างโปรแกรมแล้ว (ระหว่างยังไม่ login จะเหลือแค่ทุก 30 วินาที)
 
 คู่มือการใช้งานประจำวันและงาน admin อยู่ใน `desktop/SERVER-TH.md`

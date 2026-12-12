@@ -1,6 +1,6 @@
 // NextGen-Amplicon desktop — logic with no window in it (unit-tested under Mono: desktop/build.sh test).
 // Talks to the WSL side through the @@ lines of desktop/desktop_check.sh and desktop/install_desktop.sh,
-// and to the app's backend at http://localhost:8000.
+// and to the app's backend: http://localhost:8000, or a LAN server picked on the connect screen.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -17,10 +17,27 @@ namespace NgAmp
     public static class App
     {
         public const string Name = "NextGen-Amplicon";
-        public const string Url = "http://localhost:8000";
-        public const string ApiUrl = "http://127.0.0.1:8000";
+        public const string LocalUrl = "http://localhost:8000";
+        public const string LocalApiUrl = "http://127.0.0.1:8000";
+        // where the console is: this PC's backend, or a LAN server picked on the connect screen (phase 2)
+        public static string Url = LocalUrl;
+        public static string ApiUrl = LocalApiUrl;
+        public static bool Remote;
+        public static string ServerName = "";
         // the console as this program shows it: ?app=desktop turns on Settings → Appearance (skins)
-        public const string PageUrl = Url + "/?app=desktop";
+        public static string PageUrl { get { return Url + "/?app=desktop"; } }
+
+        public static void UseServer(string url, string name)
+        {
+            Url = ApiUrl = url.TrimEnd('/');
+            ServerName = name ?? "";
+            Remote = true;
+        }
+
+        public static void UseLocal()
+        {
+            Url = LocalUrl; ApiUrl = LocalApiUrl; ServerName = ""; Remote = false;
+        }
         public const string RepoRaw = "https://raw.githubusercontent.com/bosskub121212/NextGen-amplicon/main/";
         // the app's own WSL distro, on the drive chosen at install (the PC's other distros are not touched)
         public const string OwnDistro = "NextGen-Amplicon";
@@ -49,6 +66,160 @@ namespace NgAmp
         public static string ChromeProfile { get { return Path.Combine(DataDir, "chrome-profile"); } }
         public static string WebViewData { get { return Path.Combine(DataDir, "webview2"); } }
         public static string ConfigFile { get { return Path.Combine(DataDir, "launcher.json"); } }
+        public static string ServersFile { get { return Path.Combine(DataDir, "servers.json"); } }
+    }
+
+    // ── LAN servers saved on this PC (%LOCALAPPDATA%\NextGen-Amplicon\servers.json) ──
+    public class ServerEntry
+    {
+        public string Name = "", Url = "";
+    }
+
+    public static class Servers
+    {
+        // "192.168.1.200" → "http://192.168.1.200:8000"; own port kept; path dropped; null when not an address
+        public static string Normalize(string input)
+        {
+            var s = (input ?? "").Trim();
+            if (s == "" || s.Any(char.IsWhiteSpace)) return null;
+            if (!s.Contains("://")) s = "http://" + s;
+            Uri u;
+            if (!Uri.TryCreate(s, UriKind.Absolute, out u)) return null;
+            if (u.Scheme != "http" && u.Scheme != "https") return null;
+            if (string.IsNullOrEmpty(u.Host)) return null;
+            int port = u.IsDefaultPort && !Regex.IsMatch(s, @"^\w+://[^/]+:\d+") ? 8000 : u.Port;
+            if (port <= 0 || port > 65535) return null;
+            return u.Scheme + "://" + u.Host + ":" + port;
+        }
+
+        // null = fine; else the reason in Thai. editIndex: the row being edited (-1 = a new one)
+        public static string Validate(List<ServerEntry> list, string name, string url, int editIndex)
+        {
+            var n = (name ?? "").Trim();
+            if (n == "") return "ใส่ชื่อเล่นของ server (เช่น NGS1)";
+            if (Normalize(url) == null) return "ที่อยู่ไม่ถูกต้อง — ใส่ IP หรือชื่อเครื่อง เช่น 192.168.1.200 หรือ 192.168.1.200:8000";
+            for (int i = 0; i < list.Count; i++)
+                if (i != editIndex && string.Equals(list[i].Name.Trim(), n, StringComparison.OrdinalIgnoreCase))
+                    return "มีชื่อเล่น \"" + n + "\" อยู่แล้ว";
+            return null;
+        }
+
+        public static List<ServerEntry> Load(string path = null)
+        {
+            var outp = new List<ServerEntry>();
+            try
+            {
+                var o = Json.Parse(File.ReadAllText(path ?? App.ServersFile, Encoding.UTF8));
+                foreach (var s in Json.List(o, "servers"))
+                {
+                    var url = Normalize(Json.Str(s, "url"));
+                    var name = Json.Str(s, "name").Trim();
+                    if (url != null && name != "") outp.Add(new ServerEntry { Name = name, Url = url });
+                }
+            }
+            catch { }
+            return outp;
+        }
+
+        public static void Save(List<ServerEntry> list, string path = null)
+        {
+            var f = path ?? App.ServersFile;
+            Directory.CreateDirectory(Path.GetDirectoryName(f));
+            var rows = list.Select(s => new Dictionary<string, object> { { "name", s.Name }, { "url", s.Url } }).ToList();
+            var tmp = f + ".tmp";
+            File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "servers", rows } }), Encoding.UTF8);
+            if (File.Exists(f)) File.Delete(f);
+            File.Move(tmp, f);
+        }
+    }
+
+    // ── GET /server/status ────────────────────────────────────────────────────
+    public class ServerStatus
+    {
+        public bool Ok, Enabled;
+        public string Nickname = "", Version = "", User = "";
+
+        public static ServerStatus Parse(string json)
+        {
+            var o = Json.Parse(json) as IDictionary<string, object>;
+            var s = new ServerStatus();
+            if (o == null || !o.ContainsKey("enabled")) return s;
+            s.Ok = true;
+            s.Enabled = Json.Get(o, "enabled") is bool && (bool)Json.Get(o, "enabled");
+            s.Nickname = Json.Str(o, "nickname");
+            s.Version = Json.Str(o, "version");
+            s.User = Json.Str(Json.Get(o, "user"), "name");
+            return s;
+        }
+    }
+
+    // ── which addresses the program window may show itself (the rest open in the browser) ──
+    public static class Nav
+    {
+        public static bool SameOrigin(string url, string origin)
+        {
+            Uri a, b;
+            if (!Uri.TryCreate(url ?? "", UriKind.Absolute, out a) || !Uri.TryCreate(origin ?? "", UriKind.Absolute, out b)) return false;
+            return a.Scheme == b.Scheme && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port;
+        }
+
+        public static bool Allowed(string u)
+        {
+            u = u ?? "";
+            if (u.StartsWith("about:", StringComparison.OrdinalIgnoreCase) || u.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (u.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)) u = u.Substring(5);
+            if (SameOrigin(u, App.Url)) return true;
+            return !App.Remote && (SameOrigin(u, App.LocalUrl) || SameOrigin(u, App.LocalApiUrl));
+        }
+    }
+
+    // ── connect screen or straight to this PC ────────────────────────────────
+    public static class Launch
+    {
+        // this PC may have the app: wsl.exe and at least one distro (docker-desktop ones do not count)
+        public static bool LocalFound(bool wslExe, string wslList)
+        {
+            return wslExe && Wsl.Names(wslList).Count > 0;
+        }
+
+        // no saved servers and a local install: start as before, no extra screen
+        public static bool NeedPicker(bool force, int servers, bool localFound)
+        {
+            return force || servers > 0 || !localFound;
+        }
+    }
+
+    // ── downloads from a server into a folder picked on this PC ──────────────
+    public static class Downloads
+    {
+        // downloads that start within 20 s of the last one belong to the same batch: one folder question
+        public static bool NeedAsk(DateTime? last, DateTime now)
+        {
+            return last == null || (now - last.Value).TotalSeconds > 20;
+        }
+
+        // dir\name, or dir\name (2).ext … when taken; Windows-unsafe characters become _
+        public static string Target(string dir, string name, Func<string, bool> taken)
+        {
+            var n = (name ?? "").Trim();
+            foreach (var c in Path.GetInvalidFileNameChars().Concat(new[] { ':', '?', '*', '"', '<', '>', '|', '/', '\\' }))
+                n = n.Replace(c, '_');
+            if (n == "" || n.Trim('.') == "") n = "download";
+            // "a.fastq.gz" → stem "a", ext ".fastq.gz"; "report.v2.pdf" → "report.v2", ".pdf"
+            string stem = n, ext = "";
+            var m = Regex.Match(n, @"^(.+?)((\.[A-Za-z0-9]{1,5})?\.(gz|bz2|xz|zst))$", RegexOptions.IgnoreCase);
+            if (m.Success) { stem = m.Groups[1].Value; ext = m.Groups[2].Value; }
+            else
+            {
+                int dot = n.LastIndexOf('.');
+                if (dot > 0) { stem = n.Substring(0, dot); ext = n.Substring(dot); }
+            }
+            var d = (dir ?? "").TrimEnd('\\');
+            var p = d + "\\" + stem + ext;
+            for (int i = 2; taken(p); i++) p = d + "\\" + stem + " (" + i + ")" + ext;
+            return p;
+        }
     }
 
     // ── %LOCALAPPDATA%\NextGen-Amplicon\launcher.json: the distro picked last time, the window size ──
@@ -205,7 +376,7 @@ namespace NgAmp
     // ── /jobs → the widget's line ────────────────────────────────────────────
     public class JobInfo
     {
-        public string Id = "", Name = "", Status = "", Step = "";
+        public string Id = "", Name = "", Status = "", Step = "", Owner = "";
         public int Percent;
     }
 
@@ -223,11 +394,27 @@ namespace NgAmp
             {
                 var ji = new JobInfo {
                     Id = Json.Str(j, "job_id"), Name = Json.Str(j, "job_name"), Status = Json.Str(j, "status"),
-                    Step = Json.Str(j, "step_label"), Percent = (int)Math.Round(Json.Num(j, "progress")) };
+                    Step = Json.Str(j, "step_label"), Percent = (int)Math.Round(Json.Num(j, "progress")),
+                    Owner = Json.Str(j, "owner") };
                 if (string.IsNullOrEmpty(ji.Name)) ji.Name = ji.Id;
                 v.Jobs.Add(ji);
                 if (ji.Status == "running") v.Running.Add(ji);
                 else if (ji.Status == "queued" || ji.Status == "pending") v.Queued++;
+            }
+            return v;
+        }
+
+        // only the jobs this user started (a LAN server lists everyone's); nobody known yet → none
+        public JobsView ForOwner(string user)
+        {
+            var v = new JobsView();
+            if (string.IsNullOrEmpty(user)) return v;
+            foreach (var j in Jobs)
+            {
+                if (!string.Equals(j.Owner, user, StringComparison.OrdinalIgnoreCase)) continue;
+                v.Jobs.Add(j);
+                if (j.Status == "running") v.Running.Add(j);
+                else if (j.Status == "queued" || j.Status == "pending") v.Queued++;
             }
             return v;
         }
@@ -321,9 +508,29 @@ namespace NgAmp
         // WSL backend over ::1 can wait out the whole timeout although the browser reaches it fine
         public Backend(string baseUrl = null)
         {
-            alts = baseUrl != null ? new[] { baseUrl.TrimEnd('/') } : new[] { App.ApiUrl, App.Url };
+            alts = baseUrl != null ? new[] { baseUrl.TrimEnd('/') } : new[] { App.ApiUrl, App.Url }.Distinct().ToArray();
             Base = alts[0];
         }
+
+        // the user's session on a LAN server ("ngamp_session=..."), taken from the program window
+        public string Cookie = "";
+
+        HttpWebRequest Make(string url, int timeoutMs)
+        {
+            var rq = (HttpWebRequest)WebRequest.Create(url);
+            rq.Timeout = timeoutMs; rq.ReadWriteTimeout = timeoutMs; rq.Proxy = null;
+            if (!string.IsNullOrEmpty(Cookie)) rq.Headers[HttpRequestHeader.Cookie] = Cookie;
+            return rq;
+        }
+
+        // the server answered 401: nobody is logged in (yet), or the session ended
+        public static bool IsUnauthorized(Exception e)
+        {
+            var h = e as HttpStatusException;
+            return h != null && h.Code == 401;
+        }
+
+        static Backend() { try { ServicePointManager.DefaultConnectionLimit = Math.Max(8, ServicePointManager.DefaultConnectionLimit); } catch { } }
 
         public string Get(string path, int timeoutMs = 3000)
         {
@@ -332,8 +539,7 @@ namespace NgAmp
             {
                 try
                 {
-                    var rq = (HttpWebRequest)WebRequest.Create(b + path);
-                    rq.Timeout = timeoutMs; rq.ReadWriteTimeout = timeoutMs; rq.Proxy = null;
+                    var rq = Make(b + path, timeoutMs);
                     using (var rs = (HttpWebResponse)rq.GetResponse())
                     using (var sr = new StreamReader(rs.GetResponseStream(), Encoding.UTF8))
                     {
@@ -342,15 +548,24 @@ namespace NgAmp
                         return t;
                     }
                 }
-                catch (WebException e) { if (e.Response != null) throw; last = e; }
+                catch (WebException e)
+                {
+                    var r = e.Response as HttpWebResponse;
+                    if (r == null && e.Response == null) { last = e; continue; }
+                    // the server answered with an error: release that response (.NET Framework keeps only 2
+                    // connections per host, and an unreleased one blocks later requests) and pass the code on
+                    var code = r != null ? (int)r.StatusCode : 0;
+                    try { e.Response.Close(); } catch { }
+                    throw new HttpStatusException(code, e.Message);
+                }
             }
             throw last ?? new WebException("backend not reachable");
         }
 
         public string Post(string path, string json, int timeoutMs = 15000)
         {
-            var rq = (HttpWebRequest)WebRequest.Create(Base + path);
-            rq.Method = "POST"; rq.ContentType = "application/json"; rq.Timeout = timeoutMs; rq.Proxy = null;
+            var rq = Make(Base + path, timeoutMs);
+            rq.Method = "POST"; rq.ContentType = "application/json";
             var b = Encoding.UTF8.GetBytes(json);
             using (var s = rq.GetRequestStream()) s.Write(b, 0, b.Length);
             try
@@ -371,6 +586,13 @@ namespace NgAmp
         {
             try { Get("/version", timeoutMs); return true; } catch { return false; }
         }
+    }
+
+    // the backend answered with an HTTP error (the response itself is already released)
+    public class HttpStatusException : WebException
+    {
+        public readonly int Code;
+        public HttpStatusException(int code, string message) : base(message, WebExceptionStatus.ProtocolError) { Code = code; }
     }
 
     // ── wsl.exe ──────────────────────────────────────────────────────────────
@@ -431,6 +653,22 @@ namespace NgAmp
             }
         }
 
+        // "wsl -l -v" (UTF-16 output), "" when wsl.exe is not there or does not answer
+        public static string ListVerbose(int timeoutMs = 20000)
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                if (Path.IsPathRooted(Exe) && !File.Exists(Exe)) return "";
+                Run(new ProcessStartInfo(Exe, "-l -v") {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                    RedirectStandardError = true, StandardOutputEncoding = Encoding.Unicode },
+                    l => { lock (sb) sb.Append(l).Append('\n'); }, timeoutMs);
+            }
+            catch { }
+            return sb.ToString();
+        }
+
         // "wsl -l -v": is a distro of this name there (the list is UTF-16; stray zero bytes ignored)
         public static bool HasDistro(string wslListVerbose, string name)
         {
@@ -449,7 +687,8 @@ namespace NgAmp
             foreach (var raw in (wslListVerbose ?? "").Replace("\0", "").Split('\n'))
             {
                 var parts = raw.Trim().TrimStart('*').Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length < 2 || parts[0] == "NAME") continue;
+                // a distro row is NAME STATE VERSION: the "no installed distributions" sentence is not one
+                if (parts.Length < 3 || parts[0] == "NAME" || !parts[parts.Length - 1].All(char.IsDigit)) continue;
                 if (parts[0].StartsWith("docker-desktop", StringComparison.OrdinalIgnoreCase)) continue;
                 names.Add(parts[0]);
             }

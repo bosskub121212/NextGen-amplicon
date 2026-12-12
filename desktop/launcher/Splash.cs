@@ -1,5 +1,7 @@
 // Start-up screen: icon, name, version, a % bar and the last two things it is doing.
 // Checks the WSL side (desktop_check.sh), starts or reuses the backend, then hands over.
+// Connected to a LAN server (App.Remote): only asks the server whether it answers and runs in server mode —
+// no WSL, no backend start, no licence here (the server's licence applies).
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -13,7 +15,7 @@ namespace NgAmp
     {
         readonly Label title, version, log1, log2;
         readonly Bar bar;
-        readonly Button repair, close;
+        readonly Button repair, close, pick;
         public bool Succeeded { get; private set; }
         public bool BackendIsOurs { get; private set; }
 
@@ -45,7 +47,10 @@ namespace NgAmp
                 Program.StartRepair(); Close();
             };
             close.Click += (s, e) => Close();
-            Controls.AddRange(new Control[] { pic, title, version, bar, log1, log2, repair, close });
+            // to the connect screen, when this PC has no install of its own
+            pick = Ui.Btn("เชื่อมต่อ server", false); pick.SetBounds(40, 252, 140, 34); pick.Visible = false;
+            pick.Click += (s, e) => { Program.Relaunch("--pick"); Close(); };
+            Controls.AddRange(new Control[] { pic, title, version, bar, log1, log2, repair, close, pick });
             foreach (Control c in Controls) if (!(c is Button)) Ui.Draggable(c, this);
             Ui.Draggable(this, this);
             Shown += (s, e) => new Thread(Work) { IsBackground = true }.Start();
@@ -62,7 +67,7 @@ namespace NgAmp
 
         void Reset()
         {
-            bar.Failed = false; log1.ForeColor = Ui.Muted; repair.Visible = false; close.Visible = false;
+            bar.Failed = false; log1.ForeColor = Ui.Muted; repair.Visible = false; close.Visible = false; pick.Visible = false;
         }
 
         void FailRetry(string what, string fix, string button, Action action)
@@ -86,19 +91,17 @@ namespace NgAmp
 
         void Work()
         {
+            if (App.Remote) { WorkRemote(); return; }
             try
             {
                 Say("ตรวจ WSL...", 4);
                 if (Path.IsPathRooted(Wsl.Exe) ? !File.Exists(Wsl.Exe) : Environment.GetFolderPath(Environment.SpecialFolder.Windows) != "")
                 {
                     Fail("ไม่พบ WSL ในเครื่องนี้", "ติดตั้ง WSL + Ubuntu ก่อน (PowerShell: wsl --install) แล้วเปิดตัวติดตั้งของโปรแกรม", false);
+                    ShowPick();
                     return;
                 }
-                string list = "";
-                Wsl.Run(new ProcessStartInfo(Wsl.Exe, "-l -v") {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                    RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.Unicode },
-                    l => list += l + "\n", 20000);
+                string list = Wsl.ListVerbose(20000);
                 // the app's own distro, or an install that is already there (~/r16s-app in e.g. Ubuntu)
                 Say("หาโปรแกรมใน WSL...", 7);
                 var picked = Wsl.PickDistro(list, Config.Get("distro"), d =>
@@ -110,7 +113,8 @@ namespace NgAmp
                 {
                     App.Distro = App.OwnDistro;
                     Fail("ไม่พบ NextGen-Amplicon ใน WSL ของเครื่องนี้ (~/r16s-app)",
-                         "เปิดตัวติดตั้ง (NextGen-Amplicon-Setup.exe) หรือกด \"ซ่อมการติดตั้ง\"", true);
+                         "เปิดตัวติดตั้ง (NextGen-Amplicon-Setup.exe) หรือกด \"ซ่อมการติดตั้ง\" — ใช้ server ในวง LAN: กด \"เชื่อมต่อ server\"", true);
+                    ShowPick();
                     return;
                 }
                 App.Distro = picked;
@@ -167,6 +171,56 @@ namespace NgAmp
                 Fail("เปิดโปรแกรมไม่สำเร็จ: " + ex.Message, "ลองเปิดใหม่ ถ้ายังไม่ได้ ให้เปิดตัวติดตั้งแล้วเลือกซ่อม", true);
             }
         }
+
+        void ShowPick()
+        {
+            UI(() => { pick.Visible = true; repair.Left = 190; repair.Width = 130; close.Left = 330; });
+        }
+
+        // a LAN server: does it answer, is it our program, is server mode on (no login there = open to anyone)
+        void WorkRemote()
+        {
+            try
+            {
+                var host = App.Url.Replace("http://", "").Replace("https://", "");
+                UI(() => version.Text = App.ServerName + "  ·  " + host);
+                Say("เชื่อมต่อ " + App.ServerName + " (" + host + ")...", 20);
+                string js;
+                try { js = new Backend().Get("/server/status", 6000); }
+                catch (Exception e)
+                {
+                    FailRetry("ติดต่อ " + App.ServerName + " (" + host + ") ไม่ได้",
+                              "ตรวจว่าเครื่อง server เปิดอยู่ และเครื่องนี้อยู่ในวง LAN เดียวกัน (" + Short(e.Message) + ")",
+                              "ลองใหม่", WorkRemote);
+                    ShowPick();
+                    return;
+                }
+                var st = ServerStatus.Parse(js);
+                if (!st.Ok)
+                {
+                    Fail("ที่อยู่ " + host + " ไม่ใช่ NextGen-Amplicon (หรือเป็นเวอร์ชันก่อน v2.57)", "แก้ที่อยู่ในหน้าเลือก server", false);
+                    ShowPick();
+                    return;
+                }
+                if (!st.Enabled)
+                {
+                    Fail(App.ServerName + " ยังไม่ได้เปิดโหมด server", "ให้ admin เปิดโหมด server บนเครื่องนั้นก่อน (คู่มือ desktop/SERVER-TH.md)", false);
+                    ShowPick();
+                    return;
+                }
+                UI(() => version.Text = "v" + st.Version + "  ·  " + App.ServerName + " (" + host + ")");
+                Say("✓ " + App.ServerName + (st.Nickname != "" && st.Nickname != App.ServerName ? " (" + st.Nickname + ")" : "")
+                    + " ออนไลน์ · v" + st.Version, 80);
+                OpenRest();
+            }
+            catch (Exception ex)
+            {
+                Fail("เชื่อมต่อไม่สำเร็จ: " + ex.Message, "ลองเปิดใหม่ หรือเลือก server อื่น", false);
+                ShowPick();
+            }
+        }
+
+        static string Short(string s) { s = s ?? ""; return s.Length <= 60 ? s : s.Substring(0, 59) + "…"; }
 
         static string BackendLog { get { return Path.Combine(App.DataDir, "backend.log"); } }
 
@@ -227,10 +281,14 @@ namespace NgAmp
             {
                 var be = new Backend();
 
-                Say("ตรวจ license...", 90);
                 string st = "";
-                try { st = be.Get("/license/status", 8000); } catch { }
-                if (!License.IsActive(st))
+                // on a LAN server the server's own licence decides; nothing to activate on this PC
+                if (!App.Remote)
+                {
+                    Say("ตรวจ license...", 90);
+                    try { st = be.Get("/license/status", 8000); } catch { }
+                }
+                if (!App.Remote && !License.IsActive(st))
                 {
                     bool ok = false;
                     Invoke((Action)(() => { using (var lf = new LicenseForm(st)) ok = lf.ShowDialog(this) == DialogResult.OK; }));

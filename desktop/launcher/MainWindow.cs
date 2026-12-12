@@ -1,8 +1,9 @@
-// The program's own window: the console (http://localhost:8000) inside a WebView2 control, so nothing opens in
-// a browser. WebView2 is the Edge engine that Windows 10/11 already have (the "WebView2 Runtime"); its two .NET
+// The program's own window: the console (http://localhost:8000, or the LAN server picked on the connect screen)
+// inside a WebView2 control, so nothing opens in a browser. WebView2 is the Edge engine that Windows 10/11 already have (the "WebView2 Runtime"); its two .NET
 // libraries and the native loader travel inside this exe (resources) and are unpacked on first use.
 // If the runtime is missing the launcher falls back to the Edge app window (AppWindow) it used before.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -123,6 +124,13 @@ namespace NgAmp
             return true;
         }
 
+        // the user's server session (cookie "ngamp_session=...") from the program window, "" when there is none
+        public static async Task<string> SessionCookie()
+        {
+            if (edge || main == null || main.IsDisposed) return "";
+            return await main.Cookie("ngamp_session");
+        }
+
         public static void CloseAll()
         {
             try { if (main != null && !main.IsDisposed) { main.ClosingForQuit = true; main.Close(); } } catch { }
@@ -157,7 +165,7 @@ namespace NgAmp
         public MainWindow(string url, bool isMain)
         {
             this.isMain = isMain;
-            Text = App.Name;
+            Text = Title("");
             Icon = Ui.AppIcon;
             BackColor = Color.White;
             MinimumSize = new Size(980, 640);
@@ -194,13 +202,95 @@ namespace NgAmp
             };
         }
 
-        static bool Local(string u)
+        // this PC's backend, or the chosen LAN server (by origin: 192.168.1.20 is not 192.168.1.200)
+        static bool Local(string u) { return Nav.Allowed(u); }
+
+        // "Job page — NextGen-Amplicon", with the server's nickname when connected to one
+        static string Title(string page)
         {
-            return u.StartsWith(App.Url, StringComparison.OrdinalIgnoreCase)
-                || u.StartsWith("http://127.0.0.1:8000", StringComparison.OrdinalIgnoreCase)
-                || u.StartsWith("about:", StringComparison.OrdinalIgnoreCase)
-                || u.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-                || u.StartsWith("blob:", StringComparison.OrdinalIgnoreCase);
+            var app = App.Remote && App.ServerName != "" ? App.Name + " · " + App.ServerName : App.Name;
+            if (string.IsNullOrWhiteSpace(page) || page.StartsWith("http")) return app;
+            return page.Contains(App.Name) ? (App.Remote ? page + " · " + App.ServerName : page) : page + " — " + app;
+        }
+
+        public async Task<string> Cookie(string name)
+        {
+            var c = web.CoreWebView2;
+            if (c == null) return "";
+            foreach (var k in await c.CookieManager.GetCookiesAsync(App.Url))
+                if (k.Name == name) return k.Name + "=" + k.Value;
+            return "";
+        }
+
+        // ── downloads from a LAN server: into a folder picked on this PC, asked once per batch ──
+        // (the files panel starts several downloads 0.7 s apart; they share one answer)
+        static DateTime? lastDownload;
+        static string batchDir;                        // the folder of the current batch (null: ask)
+        static bool asking;                            // the folder dialog is open
+        static DateTime? cancelSeen;                   // last download dropped by a cancel (the rest of that pull follows it)
+        // downloads that started while the dialog was open: they get its answer
+        static readonly List<Tuple<CoreWebView2DownloadStartingEventArgs, CoreWebView2Deferral, string>> waiting =
+            new List<Tuple<CoreWebView2DownloadStartingEventArgs, CoreWebView2Deferral, string>>();
+        // every target handed out this session: a file still downloading does not exist yet, but its name is taken
+        static readonly HashSet<string> reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void PlaceDownload(CoreWebView2DownloadStartingEventArgs e, CoreWebView2Deferral def, string name)
+        {
+            // the dialog's own message loop runs queued calls: these wait for its answer, no second dialog
+            if (asking) { waiting.Add(Tuple.Create(e, def, name)); return; }
+            // the rest of a cancelled pull (files keep starting 0.7 s apart): dropped too, no dialog per file;
+            // a new pull a few seconds later asks again
+            if (batchDir == null && cancelSeen != null && (DateTime.Now - cancelSeen.Value).TotalSeconds < 2.5)
+            {
+                cancelSeen = DateTime.Now;
+                Finish(e, def, name, null);
+                return;
+            }
+            if (batchDir != null && !Downloads.NeedAsk(lastDownload, DateTime.Now))
+            {
+                lastDownload = DateTime.Now;
+                Finish(e, def, name, batchDir);
+                return;
+            }
+            string dir = null;
+            asking = true;
+            try { dir = AskFolder(); } catch { }
+            finally { asking = false; }
+            var queued = waiting.ToArray();
+            waiting.Clear();
+            // cancelled: this download and the ones that came in meanwhile are dropped; the next pull asks again
+            batchDir = dir;
+            lastDownload = dir == null ? (DateTime?)null : DateTime.Now;
+            cancelSeen = dir == null ? (DateTime?)DateTime.Now : null;
+            if (dir != null) Config.Set("download_dir", dir);
+            Finish(e, def, name, dir);
+            foreach (var q in queued) Finish(q.Item1, q.Item2, q.Item3, dir);
+        }
+
+        static void Finish(CoreWebView2DownloadStartingEventArgs e, CoreWebView2Deferral def, string name, string dir)
+        {
+            try
+            {
+                if (dir == null) { e.Cancel = true; return; }
+                var target = Downloads.Target(dir, name, p => File.Exists(p) || reserved.Contains(p));
+                reserved.Add(target);
+                e.ResultFilePath = target;
+            }
+            catch { }
+            finally { try { def.Complete(); } catch { } }
+        }
+
+        string AskFolder()
+        {
+            var last = Config.Get("download_dir");
+            if (string.IsNullOrEmpty(last) || !Directory.Exists(last))
+                last = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            using (var d = new FolderBrowserDialog {
+                Description = "เก็บไฟล์จาก " + App.ServerName + " ไว้ที่โฟลเดอร์ไหนในเครื่องนี้?",
+                SelectedPath = last, ShowNewFolderButton = true })
+            {
+                return d.ShowDialog(this) == DialogResult.OK && d.SelectedPath != "" ? d.SelectedPath : null;
+            }
         }
 
         static void External(string u)
@@ -227,12 +317,21 @@ namespace NgAmp
                 // a program update changes the console's files: start from the server's copy, no Ctrl+F5 needed
                 if (isMain)
                     try { await c.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache); } catch { }
-                c.DocumentTitleChanged += (s, e) =>
+                c.DocumentTitleChanged += (s, e) => Text = Title(c.DocumentTitle ?? "");
+                // "แยกไฟล์" starts the 2nd, 3rd ... download from a timer, which Chromium asks about
+                // (multiple automatic downloads): allowed for the console's own address
+                c.PermissionRequested += (s, e) =>
                 {
-                    var t = c.DocumentTitle ?? "";
-                    Text = string.IsNullOrWhiteSpace(t) || t.StartsWith("http") ? App.Name
-                         : t.Contains(App.Name) ? t : t + " — " + App.Name;
+                    if (e.PermissionKind == CoreWebView2PermissionKind.MultipleAutomaticDownloads && Local(e.Uri))
+                        e.State = CoreWebView2PermissionState.Allow;
                 };
+                if (App.Remote)
+                    c.DownloadStarting += (s, e) =>
+                    {
+                        var def = e.GetDeferral();
+                        var name = Path.GetFileName(e.ResultFilePath ?? "");
+                        BeginInvoke((Action)(() => PlaceDownload(e, def, name)));
+                    };
                 // reports and other "new tab" links: a window of our own; outside links: the default browser
                 c.NewWindowRequested += (s, e) =>
                 {

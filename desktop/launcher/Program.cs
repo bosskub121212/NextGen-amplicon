@@ -1,6 +1,8 @@
 // NextGen-Amplicon.exe — one program, three jobs:
 //   NextGen-Amplicon-Setup.exe (or --install [--repair])   install everything into WSL, shortcuts, uninstaller
 //   NextGen-Amplicon.exe                                    start-up screen → app window → widget while jobs run
+//   NextGen-Amplicon.exe --pick                             the connect screen (LAN servers by nickname / This PC)
+//     (shown by itself when servers are saved on this PC, or when this PC has no WSL install)
 //   NextGen-Amplicon.exe --uninstall                        remove what Setup put on Windows
 using System;
 using System.Collections.Generic;
@@ -39,9 +41,46 @@ namespace NgAmp
                     try { EventWaitHandle.OpenExisting(ShowEvent).Set(); } catch { }
                     return 0;
                 }
+                if (!ChooseTarget(args.Contains("--pick"))) return 0;
                 Application.Run(new Controller());
             }
+            // "change server": the next copy starts only after this one has let go of the single-instance lock
+            if (relaunchArgs != null)
+                try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, relaunchArgs) { UseShellExecute = false }); } catch { }
             return 0;
+        }
+
+        static string relaunchArgs;
+
+        // this PC may have the app: a WSL distro, or a distro the launcher already used here (WSL slow to answer)
+        public static bool LocalInstall()
+        {
+            bool exe = !Path.IsPathRooted(Wsl.Exe) || File.Exists(Wsl.Exe);
+            return Launch.LocalFound(exe, Wsl.ListVerbose(15000)) || (exe && Config.Get("distro") != "");
+        }
+
+        // start again with these arguments once this copy has closed (Controller exits right after)
+        public static void Relaunch(string args) { relaunchArgs = args; }
+
+        // a LAN server (remote) or this PC's WSL install (local); false = the user closed the connect screen
+        static bool ChooseTarget(bool force)
+        {
+            var servers = Servers.Load();
+            bool probe = true;
+            if (!force && servers.Count == 0)
+            {
+                // the start-up as before: only this PC to go to, if it has an install (decided before any window)
+                if (!Launch.NeedPicker(false, 0, LocalInstall())) { App.UseLocal(); return true; }
+                probe = false;                    // just asked: no WSL install here
+            }
+            // with servers saved the screen opens at once; "This PC" is added when WSL answers
+            using (var f = new ServerPicker(servers, false, probe))
+            {
+                if (f.ShowDialog() != DialogResult.OK) return false;
+                if (f.Local) App.UseLocal();
+                else App.UseServer(f.Choice.Url, f.Choice.Name);
+            }
+            return true;
         }
 
         public static void StartBackend()
@@ -57,6 +96,7 @@ namespace NgAmp
 
         public static void StopBackend()
         {
+            if (App.Remote) return;          // the server's backend is not ours, and this PC's WSL is not involved
             try { Wsl.Run(Wsl.Bash("pkill -f '[u]vicorn.*main:app' || true"), null, 20000); } catch { }
             try { if (backend != null && !backend.HasExited) backend.Kill(); } catch { }
         }
@@ -96,7 +136,7 @@ namespace NgAmp
             Program.ShowEventLoop(SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext(), ShowApp);
 
             tray.Icon = Ui.AppIcon;
-            tray.Text = App.Name;
+            tray.Text = App.Remote ? Trim63(App.Name + " · " + App.ServerName) : App.Name;
             var menu = new ContextMenuStrip();
             menu.Items.Add("เปิดโปรแกรม", null, (s, e) => ShowApp());
             // which window shows the app: built-in, or Chrome / Edge app window (if one draws badly on this PC)
@@ -115,12 +155,24 @@ namespace NgAmp
                 vChrome.Enabled = AppWindow.Available("chrome"); vEdge.Enabled = AppWindow.Available("edge");
             };
             menu.Items.Add(view);
+            menu.Items.Add(App.Remote ? "เปลี่ยน server..." : "เชื่อมต่อ server...", null, (s, e) => SwitchServer());
             menu.Items.Add("ปิด NextGen-Amplicon", null, (s, e) => Quit());
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += (s, e) => ShowApp();
             widget.OpenRequested += ShowApp;
             widget.QuitRequested += Quit;
             timer.Tick += (s, e) => Tick();
+        }
+
+        static string Trim63(string s) { return s.Length <= 63 ? s : s.Substring(0, 63); }   // NotifyIcon.Text limit
+
+        // back to the connect screen. A job running in this PC's backend keeps running (the backend is left on).
+        void SwitchServer()
+        {
+            AppView.CloseAll();
+            if (!App.Remote && backendOurs && !last.Active) Program.StopBackend();
+            Program.Relaunch("--pick");
+            Exit();
         }
 
         void AfterSplash()
@@ -152,17 +204,49 @@ namespace NgAmp
         // long as the backend took to answer — the console stuttered every 3 s while a job kept the CPU busy.
         int deadTicks;
 
-        void Tick()
+        string me = "";                   // the user logged in (a LAN server, or this PC in server mode)
+        string deniedCookie;              // the session that got 401 last time (null: none did)
+        DateTime deniedAt;
+
+        async void Tick()
         {
             if (busy) return;
             busy = true;
             var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            // server mode (a LAN server, or this PC with server mode on): the session the user logged in with in the
+            // program window, kept when that window is closed. Nothing changes for a PC without server mode.
+            string c = "";
+            try { c = await AppView.SessionCookie(); } catch { }
+            if (c != "" && c != be.Cookie) { be.Cookie = c; me = ""; }
+            // not logged in yet: ask again only every 30 s (each 401 is a line in the server's log), or at once
+            // after a login
+            bool quiet = deniedCookie != null && deniedCookie == be.Cookie && (DateTime.Now - deniedAt).TotalSeconds < 30;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 JobsView v = null;
-                bool alive = true;
-                try { v = JobsView.From(be.Get("/jobs", 8000)); }
-                catch { alive = be.Alive(5000); }
+                bool alive = true, denied = quiet;
+                try
+                {
+                    if (!quiet)
+                    {
+                        if (me == "" && be.Cookie != "")
+                            me = ServerStatus.Parse(be.Get("/server/status", 5000)).User;
+                        v = JobsView.From(be.Get("/jobs", 8000));
+                        deniedCookie = null;
+                        // a LAN server lists everyone's jobs: the box (and staying open) follows this user's own
+                        if (App.Remote) v = v.ForOwner(me);
+                    }
+                }
+                // 401: nobody logged in (yet) or the session ended. The jobs are unknown, not "none": on this PC
+                // that must never lead to stopping a backend that may be running other people's jobs.
+                catch (Exception e)
+                {
+                    if (Backend.IsUnauthorized(e)) { denied = true; deniedCookie = be.Cookie; deniedAt = DateTime.Now; }
+                    else alive = be.Alive(5000);
+                }
+                // remote and not logged in: nothing of ours to stop and nothing to follow, so the program may close.
+                // A slow or failed answer (timeout, 5xx) stays "unknown": it must not hide a job of this user's.
+                if (v == null && denied && App.Remote) v = new JobsView();
                 ui.Post(__ =>
                 {
                     try { Apply(v, alive); }
@@ -187,6 +271,8 @@ namespace NgAmp
 
             foreach (var j in JobsView.Finished(wasRunning, v))
             {
+                // on a server everyone's jobs are listed: tell this user about their own
+                if (me != "" && j.Owner != "" && !string.Equals(j.Owner, me, StringComparison.OrdinalIgnoreCase)) continue;
                 bool ok = j.Status == "completed";
                 tray.ShowBalloonTip(8000, App.Name, (ok ? "✓ " + j.Name + " เสร็จแล้ว" : "✗ " + j.Name + " หยุด (" + j.Status + ")"),
                                     ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
@@ -212,6 +298,13 @@ namespace NgAmp
 
         void Quit()
         {
+            if (App.Remote)
+            {
+                // jobs run on the server and go on without this program
+                AppView.CloseAll();
+                Exit();
+                return;
+            }
             if (last.Active)
             {
                 var r = MessageBox.Show("มีงานกำลังรันหรือรอคิวอยู่ (" + last.Text + ")\n\nถ้าปิดโปรแกรมตอนนี้ งานจะหยุด ต้องการปิดไหม?",

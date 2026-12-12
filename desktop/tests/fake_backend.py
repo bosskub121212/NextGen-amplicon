@@ -25,7 +25,11 @@ class H(BaseHTTPRequestHandler):
             return self._send({"status": "active" if STATE["licensed"] else "no_license", "message": "No licence"})
         if self.path == "/license/machine-id":
             return self._send({"machine_id": "3f9a12c4ab"})
-        if self.path == "/jobs":
+        if self.path == "/server/status":
+            return self._send({"enabled": True, "nickname": "FAKE", "version": "2.59.0", "user": None})
+        if self.path == "/srv/jobs" and "ngamp_session=tok123" not in (self.headers.get("Cookie") or ""):
+            return self._send({"detail": "login"}, 401)
+        if self.path in ("/jobs", "/srv/jobs"):
             return self._send({"jobs": [{"job_id": "a1", "job_name": "U2BI-188", "status": "running", "progress": 40,
                                          "step_label": "Taxonomy"}]})
         self._send({"error": "not found"}, 404)

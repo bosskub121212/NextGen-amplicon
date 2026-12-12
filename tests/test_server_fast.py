@@ -680,6 +680,11 @@ def t_setup(tmp: Path):
     md = (ROOT / "desktop" / "SERVER-TH.md").read_text(encoding="utf-8")
     check("desktop/SERVER-TH.md: server how-to", "ใช้เป็น server ในวงแลน" in md and "server_admin.py enable" in md
           and "server_setup.ps1" in md)
+    check("desktop/SERVER-TH.md: notebook .exe how-to", "เลือก server" in md and "servers.json" in md)
+    m140 = (ROOT / "desktop" / "SERVER-140-TH.md").read_text(encoding="utf-8")
+    check("desktop/SERVER-140-TH.md: .140 values (Ubuntu-D, adminedge, NGS2, port check)",
+          "-Distro Ubuntu-D -LinuxUser adminedge" in m140 and "--nickname NGS2" in m140
+          and 'findstr ":8000"' in m140 and "mirrored" in m140)
     # users, sessions and the trash index must never reach git, whatever the repo's .gitignore says
     import server_config as SC
     import server_routes as R

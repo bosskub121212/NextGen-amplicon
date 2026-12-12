@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using NgAmp;
 
 static class CoreTests
@@ -39,6 +40,16 @@ static class CoreTests
         Check("jobs: 1 running, 2 queued, active", v.Running.Count == 1 && v.Queued == 2 && v.Active);
         Check("jobs: widget line", v.Text == "U2BI-188 · DADA2 denoising 72%  +2 ในคิว", v.Text);
         Check("jobs: percent", v.Percent == 72, v.Percent.ToString());
+        var mixed = JobsView.From("{\"jobs\":[{\"job_id\":\"1\",\"job_name\":\"mine\",\"status\":\"running\",\"owner\":\"Boss\"},"
+                  + "{\"job_id\":\"2\",\"job_name\":\"theirs\",\"status\":\"running\",\"owner\":\"bi1\"},"
+                  + "{\"job_id\":\"3\",\"status\":\"queued\",\"owner\":\"bi1\"},{\"job_id\":\"4\",\"status\":\"queued\",\"owner\":\"boss\"}]}");
+        var mine = mixed.ForOwner("boss");
+        Check("jobs: on a server the box follows the user's own jobs (any case)", mine.Jobs.Count == 2 && mine.Running.Count == 1
+              && mine.Running[0].Name == "mine" && mine.Queued == 1, mine.Text);
+        Check("jobs: someone else's job does not keep the program open", !mixed.ForOwner("bi2").Active);
+        Check("jobs: user not known yet -> nothing", !mixed.ForOwner("").Active && mixed.ForOwner("").Jobs.Count == 0);
+        Check("jobs: owner (server mode)", JobsView.From("{\"jobs\":[{\"job_id\":\"x\",\"status\":\"running\",\"owner\":\"boss\"}]}").Jobs[0].Owner == "boss"
+              && v.Jobs[0].Owner == "");
         var idle = JobsView.From("{\"jobs\":[{\"job_id\":\"d4\",\"status\":\"completed\"}]}");
         Check("jobs: none active", !idle.Active && idle.Text == "ไม่มีงานรัน", idle.Text);
         Check("jobs: long names are cut", JobsView.Short(new string('x', 40), 28).Length == 28);
@@ -134,6 +145,69 @@ static class CoreTests
         Check("eta: text", Eta.Text(0.5) == "อีกไม่ถึง 2 นาที" && Eta.Text(42) == "อีกประมาณ 42 นาที"
               && Eta.Text(185) == "อีกประมาณ 3 ชม. 5 นาที" && Eta.Text(120) == "อีกประมาณ 2 ชม.");
 
+        // ── phase 2: LAN servers ──
+        Check("servers: bare IP gets http:// and :8000", Servers.Normalize("192.168.1.200") == "http://192.168.1.200:8000", Servers.Normalize("192.168.1.200"));
+        Check("servers: own port kept, path and slash dropped", Servers.Normalize(" http://192.168.1.140:8001/beta/ ") == "http://192.168.1.140:8001");
+        Check("servers: host name ok", Servers.Normalize("ngs1.local") == "http://ngs1.local:8000");
+        Check("servers: garbage / empty / bad port -> null", Servers.Normalize("") == null && Servers.Normalize("a b") == null
+              && Servers.Normalize("1.2.3.4:99999") == null && Servers.Normalize("ftp://x") == null);
+        var sl = new List<ServerEntry> { new ServerEntry { Name = "NGS1", Url = "http://192.168.1.200:8000" } };
+        Check("servers: nickname needed", Servers.Validate(sl, " ", "192.168.1.140", -1) != null);
+        Check("servers: duplicate nickname (any case) refused", Servers.Validate(sl, "ngs1", "192.168.1.140", -1) != null);
+        Check("servers: same nickname when editing that row is fine", Servers.Validate(sl, "NGS1", "192.168.1.201", 0) == null);
+        Check("servers: bad address refused", Servers.Validate(sl, "NGS2", "a b", -1) != null);
+        Check("servers: new one ok", Servers.Validate(sl, "NGS2", "192.168.1.140", -1) == null);
+        var sf = Path.Combine(Path.GetTempPath(), "ngamp_srv_" + Guid.NewGuid().ToString("N") + ".json");
+        sl.Add(new ServerEntry { Name = "NGS2 ทดสอบ", Url = "http://192.168.1.140:8000" });
+        Servers.Save(sl, sf);
+        var back = Servers.Load(sf);
+        Check("servers: saved list loads back in order (Thai names too)", back.Count == 2 && back[1].Name == "NGS2 ทดสอบ" && back[0].Url == "http://192.168.1.200:8000");
+        Check("servers: missing / broken file -> empty list", Servers.Load(sf + ".none").Count == 0);
+        File.WriteAllText(sf, "{not json"); Check("servers: broken json -> empty", Servers.Load(sf).Count == 0);
+        try { File.Delete(sf); } catch { }
+
+        var st = ServerStatus.Parse("{\"enabled\":true,\"nickname\":\"NGS1\",\"version\":\"2.58.0\",\"user\":{\"name\":\"boss\"}}");
+        Check("status: server mode on, nickname, version, user", st.Ok && st.Enabled && st.Nickname == "NGS1" && st.Version == "2.58.0" && st.User == "boss");
+        var st2 = ServerStatus.Parse("{\"enabled\":false,\"nickname\":\"\",\"version\":\"2.58.0\",\"user\":null}");
+        Check("status: server mode off", st2.Ok && !st2.Enabled && st2.User == "");
+        Check("status: not our app / nothing -> not ok", !ServerStatus.Parse("<html>").Ok && !ServerStatus.Parse(null).Ok
+              && !ServerStatus.Parse("{\"detail\":\"Not Found\"}").Ok);
+
+        Check("nav: same origin", Nav.SameOrigin("http://192.168.1.200:8000/x?y", "http://192.168.1.200:8000"));
+        Check("nav: .20 is not .200, other port is not ours", !Nav.SameOrigin("http://192.168.1.20:8000/", "http://192.168.1.200:8000")
+              && !Nav.SameOrigin("http://192.168.1.200:8001/", "http://192.168.1.200:8000") && !Nav.SameOrigin("garbage", "http://192.168.1.200:8000"));
+        Check("nav: local mode allows localhost and 127.0.0.1:8000", Nav.Allowed("http://localhost:8000/report") && Nav.Allowed("http://127.0.0.1:8000/x")
+              && Nav.Allowed("blob:http://localhost:8000/1") && !Nav.Allowed("https://www.ncbi.nlm.nih.gov/"));
+        App.UseServer("http://192.168.1.200:8000", "NGS1");
+        Check("remote: url, page, name", App.Remote && App.Url == "http://192.168.1.200:8000" && App.ApiUrl == App.Url
+              && App.PageUrl == "http://192.168.1.200:8000/?app=desktop" && App.ServerName == "NGS1");
+        Check("nav: remote mode allows the server only", Nav.Allowed("http://192.168.1.200:8000/server/download?path=x")
+              && !Nav.Allowed("http://127.0.0.1:8000/") && !Nav.Allowed("http://localhost:8000/") && !Nav.Allowed("http://192.168.1.20:8000/")
+              && Nav.Allowed("about:blank") && Nav.Allowed("data:text/plain,x"));
+        Check("backend: remote default is the server", new Backend().Base == "http://192.168.1.200:8000");
+        App.UseLocal();
+        Check("local again: localhost", !App.Remote && App.Url == "http://localhost:8000" && new Backend().Base == "http://127.0.0.1:8000");
+
+        var wsl2 = "  NAME      STATE   VERSION\n* Ubuntu    Running 2\n";
+        Check("launch: local found = wsl.exe and a distro", Launch.LocalFound(true, wsl2) && !Launch.LocalFound(false, wsl2)
+              && !Launch.LocalFound(true, "Windows Subsystem for Linux has no installed distributions.")
+              && !Launch.LocalFound(true, "  NAME STATE VERSION\n* docker-desktop Running 2\n"));
+        Check("launch: no servers + local install -> straight to local (as before)", !Launch.NeedPicker(false, 0, true));
+        Check("launch: servers saved, or no local, or --pick -> picker",
+              Launch.NeedPicker(false, 1, true) && Launch.NeedPicker(false, 0, false) && Launch.NeedPicker(true, 0, true));
+
+        var t0 = new DateTime(2026, 12, 12, 10, 0, 0);
+        Check("downloads: first one asks", Downloads.NeedAsk(null, t0));
+        Check("downloads: next one 0.7 s later goes to the same folder", !Downloads.NeedAsk(t0, t0.AddMilliseconds(700)));
+        Check("downloads: a new batch later asks again", Downloads.NeedAsk(t0, t0.AddSeconds(25)));
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"D:\out\a.fastq.gz", @"D:\out\a (2).fastq.gz", @"D:\out\b" };
+        Check("downloads: free name kept", Downloads.Target(@"D:\out", "c.txt", taken.Contains) == @"D:\out\c.txt");
+        Check("downloads: taken name -> (3), double extension kept", Downloads.Target(@"D:\out", "a.fastq.gz", taken.Contains) == @"D:\out\a (3).fastq.gz",
+              Downloads.Target(@"D:\out", "a.fastq.gz", taken.Contains));
+        Check("downloads: no extension", Downloads.Target(@"D:\out", "b", taken.Contains) == @"D:\out\b (2)");
+        Check("downloads: bad characters / empty name made safe", Downloads.Target(@"D:\out", "x:y?.txt", taken.Contains) == @"D:\out\x_y_.txt"
+              && Downloads.Target(@"D:\out", "", taken.Contains) == @"D:\out\download");
+
         if (args.Length > 0)                         // fake backend URL from build.sh
         {
             var b = new Backend(args[0]);
@@ -143,6 +217,25 @@ static class CoreTests
             Check("backend: POST /license/activate, then active", License.IsActive(b.Get("/license/status")), r);
             Check("backend: GET /jobs -> widget", JobsView.From(b.Get("/jobs")).Running.Count == 1);
             Check("backend: dead port -> not alive", !new Backend("http://127.0.0.1:9").Alive(500));
+            Check("backend: /server/status parsed", ServerStatus.Parse(b.Get("/server/status")).Nickname == "FAKE");
+            bool unauth = false;
+            try { b.Get("/srv/jobs"); } catch (Exception e) { unauth = Backend.IsUnauthorized(e); }
+            Check("backend: no session -> 401 recognised", unauth);
+            var bc = new Backend(args[0]) { Cookie = "ngamp_session=tok123" };
+            Check("backend: cookie sent -> jobs", JobsView.From(bc.Get("/srv/jobs")).Running.Count == 1);
+            Check("backend: other errors are not 401", !Backend.IsUnauthorized(new Exception("x")));
+            // every 401 response must be released: .NET Framework keeps 2 connections per host, and two held
+            // ones made every later request wait out its timeout
+            int u401 = 0;
+            var t401 = DateTime.Now;
+            for (int i = 0; i < 6; i++) { try { b.Get("/srv/jobs", 3000); } catch (Exception e) { if (Backend.IsUnauthorized(e)) u401++; } }
+            bool after = false;
+            try { after = JobsView.From(bc.Get("/srv/jobs", 3000)).Running.Count == 1; } catch { }
+            Check("backend: six 401s in a row, the next request still answers at once", u401 == 6 && after
+                  && (DateTime.Now - t401).TotalSeconds < 5, u401 + " " + after + " " + (DateTime.Now - t401).TotalSeconds);
+            bool nf = false;
+            try { b.Get("/nothing-here"); } catch (Exception e) { nf = !Backend.IsUnauthorized(e) && e is WebException; }
+            Check("backend: a 404 is still a WebException, not a 401", nf);
         }
         Console.WriteLine(fails == 0 ? "all launcher core checks passed" : fails + " check(s) failed");
         return fails == 0 ? 0 : 1;
