@@ -52,6 +52,13 @@ app.add_middleware(
     allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
 )
 
+# LAN server mode (v2.57): login + /server/* endpoints. Off unless backend/server/server.json turns it on;
+# then every request except the console page / login / launcher pre-checks needs a session.
+import server_routes as _srv                       # noqa: E402
+import server_auth as _srv_auth                    # noqa: E402
+app.middleware("http")(_srv.auth_middleware)
+app.include_router(_srv.bind(sys.modules[__name__]))
+
 BASE_DIR      = Path(__file__).parent
 UPLOAD_DIR    = BASE_DIR / "uploads"
 RESULTS_DIR   = BASE_DIR / "results"
@@ -553,6 +560,9 @@ def _register_job(job_id: str, saved: list, extra: Optional[dict] = None):
             "progress": 0, "log_lines": [], "step_label": "Waiting...",
             "marker": "—", "database": "—", **(extra or {}),
         }
+        _owner = _srv_auth.current_user_name()        # server mode: who started it
+        if _owner:
+            jobs[job_id]["owner"] = _owner
         save_jobs()
 
 
@@ -1248,6 +1258,7 @@ def _requeue_waiting() -> int:
 @app.on_event("startup")
 def _startup_requeue():
     _requeue_waiting()
+    _srv.start_purge_thread()          # server mode: trash items older than 15 days
 
 
 def _run_r_pipeline_body(job_id: str, params: RunParams):
@@ -2438,6 +2449,8 @@ def list_jobs():
             "step_label": j.get("step_label", ""),
             "error":      j.get("error", ""),
             "started_at": j.get("started_at"),
+            "finished_at": j.get("finished_at"),
+            "owner":      j.get("owner", ""),
         })
     return {"jobs": summary, "max_workers": MAX_WORKERS}
 
@@ -3838,6 +3851,9 @@ def delete_history(job_id: str):
             "message": "Cancel it first, then delete it.",
         })
     removed = _job_disk_usage(job_id)
+    if _srv.server_on():                           # server mode: 15-day trash, not rmtree
+        it = _srv.delete_job_to_trash(job_id, _srv_auth.current_user_name() or "")
+        return {"deleted": job_id, "removed": removed, "trash": it["id"], "purge_at": it["purge_at"]}
     _delete_job_files(job_id)
     with jobs_lock:
         del jobs[job_id]
@@ -3847,6 +3863,13 @@ def delete_history(job_id: str):
 # -- 9a. Clear all finished history ------------------------------------------
 @app.delete("/history")
 def clear_history():
+    if _srv.server_on():                           # server mode: each job into the 15-day trash
+        with jobs_lock:
+            to_del = [jid for jid, j in jobs.items()
+                      if j.get("status") in ("completed", "cancelled", "error", "uploaded")]
+        for jid in to_del:
+            _srv.delete_job_to_trash(jid, _srv_auth.current_user_name() or "")
+        return {"cleared": len(to_del), "trash": True}
     with jobs_lock:
         # Same rule as the single delete: anything the executor still owns is
         # left alone. Listing the safe statuses rather than excluding the live

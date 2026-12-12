@@ -1367,12 +1367,21 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var qb = document.getElementById("queueBtn");
     if(qb){ if(view.name === "queue") qb.setAttribute("aria-current","true"); else qb.removeAttribute("aria-current"); }
 
+    var fb = document.getElementById("filesBtn");
+    if(fb){ if(view.name === "files") fb.setAttribute("aria-current","true"); else fb.removeAttribute("aria-current"); }
+    var ab = document.getElementById("adminBtn");
+    if(ab){ if(view.name === "admin") ab.setAttribute("aria-current","true"); else ab.removeAttribute("aria-current"); }
+    if(view.name === "files")    return renderFiles(view.path || "");
+    if(view.name === "admin")    return renderAdmin(view.tab || "users");
+
     if(view.name === "home")     return renderHome();
     if(view.name === "settings") return renderSettings();
     if(view.name === "queue")    return renderQueue();
     if(view.name === "history")  return renderHistory();
+    if(SERVER.enabled && (view.name === "job" || view.name === "results"))
+      setTimeout(function(){ if(STATE.view === view) srvJobExportBar(view.id); }, 400);
     if(view.name === "job")      return renderJob(view.id);
-    if(view.name === "pipeline") return renderPipeline(view.key);
+    if(view.name === "pipeline"){ var rp = renderPipeline(view.key); srvApplyPrefill(); return rp; }
     if(view.name === "results"){
       var lj = STATE.jobs.filter(function(j){ return j.job_id === view.id; })[0];
       if(lj && lj.marker === "ONT-WGS") return renderWgsResults(view.id);
@@ -1831,7 +1840,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '<div style="min-width:0">'
           + '<div class="nm">' + esc(j.job_name || j.job_id) + chip(j.status)
             + '<span class="chip mk">' + esc(j.marker || "—") + '</span></div>'
-          + '<div class="meta">' + meta + '</div>'
+          + '<div class="meta">' + meta + (j.owner ? ' · ' + 'โดย ' + esc(j.owner) : '') + '</div>'
           + (kind === "run"
               ? '<div class="bar"><i style="width:' + (Number(j.progress) || 0) + '%"></i></div>'
               : "")
@@ -2467,7 +2476,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           if(U.upload_files) bits.push('<b>' + nfmt(U.upload_files) + ' uploaded read file'
             + (U.upload_files === 1 ? "" : "s") + '</b> (' + U.upload_mb + ' MB)');
           box.innerHTML = '<div class="del">'
-            + '<b>Delete “' + esc(U.job_name || jid) + '” permanently?</b>'
+            + (SERVER.enabled ? '<b>ลบงาน “' + esc(U.job_name || jid) + '”? — ย้ายไปถังขยะ 15 วัน กู้คืนได้จากหน้าไฟล์บน server ก่อนครบกำหนด</b>'
+                              : '<b>Delete “' + esc(U.job_name || jid) + '” permanently?</b>')
             + '<div class="what">'
             + (bits.length
                 ? 'This removes ' + bits.join(" and ") + ' from disk, and the job from the list.'
@@ -2476,8 +2486,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
                 ? ' <br>The uploaded reads go too — if this is the only copy on this machine, '
                   + 'the job cannot be re-run afterwards.'
                 : "")
-            + ' There is no undo.</div>'
-            + '<div class="row"><button class="btn danger" id="delYes">Delete permanently</button>'
+            + (SERVER.enabled ? '' : ' There is no undo.') + '</div>'
+            + '<div class="row"><button class="btn danger" id="delYes">' + (SERVER.enabled ? 'ย้ายไปถังขยะ' : 'Delete permanently') + '</button>'
             + '<button class="btn" id="delNo">Keep it</button></div></div>';
           document.getElementById("delNo").addEventListener("click", function(){ mountDelete(jid); });
           document.getElementById("delYes").addEventListener("click", function(){
@@ -7650,6 +7660,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
               + '<span class="s" id="fqState">Nothing chosen yet</span>'
             + '</div>'
             + '<div class="files" id="fqList"></div>'
+            + (SERVER.enabled ? '<div class="pathrow" style="margin-top:8px"><input type="text" class="mono" id="svPath" '
+              + 'placeholder="โฟลเดอร์บน server เช่น D:\\NGS_Data\\U2BI-200"></div>'
+              + '<div class="row"><button class="btn" id="svUse">ใช้โฟลเดอร์บน server</button>'
+              + '<span class="s" id="svState"></span></div>' : '')
           + '</div>'
           + '<div class="drop" id="dropMd">'
             + '<div class="t">Sample metadata</div>'
@@ -7740,6 +7754,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     document.getElementById("fqUp").addEventListener("click", function(){
       doUpload(dbOpts, dbCount);
     });
+    var svUse = document.getElementById("svUse");
+    if(svUse) svUse.addEventListener("click", function(){ svUseFolder(dbOpts, dbCount); });
     FORM.pf = function(){ preflight(dbOpts, dbCount); };
 
     /* Input layout (ONT 16S): files that are samples, or a MinKNOW delivery
@@ -8108,6 +8124,30 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       preflight(dbOpts, dbCount);
     };
     r.readAsText(file);
+  }
+
+  /* Server mode: FASTQ already in a folder on the server (sent there from the Server files page) —
+     linked into the job, not uploaded again. */
+  function svUseFolder(dbOpts, dbCount){
+    var path = (document.getElementById("svPath").value || "").trim(), st = document.getElementById("svState");
+    if(!path || FORM.busy) return;
+    FORM.busy = true; FORM.lastError = ""; st.textContent = "กำลังอ่านโฟลเดอร์…";
+    fetch("/upload/from_path", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({path: path})})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(j){
+        FORM.files = [];
+        FORM.jobId = j.job_id;
+        FORM.uploaded = Array.isArray(j.files) ? j.files : [];
+        FORM.detect = FORM.merge ? fromGroups(j.wgs_groups) : detectSamples(FORM.uploaded, isSingle(FORM.uploaded));
+        st.textContent = FORM.uploaded.length + " ไฟล์ · " + (j.total_mb || 0) + " MB · ลิงก์จากโฟลเดอร์บน server";
+        document.getElementById("fqState").textContent = "ใช้โฟลเดอร์บน server";
+        document.getElementById("fqList").innerHTML = "";
+        document.getElementById("fqUp").disabled = true;
+        var jn = document.getElementById("jn");
+        if(jn && !jn.value.trim() && j.source) jn.value = String(j.source).split(/[\\\/]/).filter(Boolean).pop() || "";
+      })
+      .catch(function(e){ FORM.lastError = "ใช้โฟลเดอร์นี้ไม่ได้ — " + (e.message || e); st.textContent = ""; })
+      .then(function(){ FORM.busy = false; paintSamples(); preflight(dbOpts, dbCount); if(FORM.jobId) runQC(); });
   }
 
   function doUpload(dbOpts, dbCount){
@@ -10369,6 +10409,784 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     load();
   }
 
+  /* ═══ LAN server mode (v2.57) ═══════════════════════════════════════════
+     Only when /server/status says server mode is on: a login screen, who is logged in in the header,
+     and (later sections) the Server files and Admin pages. With server mode off nothing here shows and
+     the console behaves exactly as before. */
+  var SERVER = {enabled:false, nickname:"", user:null, booted:false, bootFn:null, loginShown:false};
+
+  (function(){
+    var css = document.createElement("style");
+    css.textContent = ''
+      + '.srv-ov{position:fixed;inset:0;z-index:99990;background:rgba(15,15,25,.55);display:flex;align-items:center;justify-content:center;padding:20px}'
+      + '.srv-card{background:var(--panel,#fff);color:var(--ink,#111);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.35);'
+      +   'width:min(420px,100%);padding:26px 26px 20px;max-height:90vh;overflow:auto}'
+      + '.srv-card.wide{width:min(720px,100%)}'
+      + '.srv-card h3{margin:0 0 4px;font-size:18px}.srv-card p{margin:4px 0 14px;opacity:.75;font-size:13px}'
+      + '.srv-card label{display:block;font-size:12px;margin:10px 0 4px;opacity:.8}'
+      + '.srv-card input,.srv-card select{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid var(--line,#ccc);border-radius:8px;'
+      +   'background:var(--bg,#fff);color:inherit;font:inherit}'
+      + '.srv-card .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}'
+      + '.srv-err{color:#c0392b;font-size:13px;min-height:18px;margin-top:8px}'
+      + '.srv-me{display:flex;align-items:center;gap:8px;font-size:12px;margin-right:6px}'
+      + '.srv-me b{font-weight:600}'
+      + '.srv-tbl{border-collapse:collapse;font-size:13px}.srv-tbl th{text-align:left;font-weight:600;padding:8px 14px;opacity:.75}'
+      + '.srv-tbl td{padding:7px 14px;border-top:1px solid var(--line,#e5e5e5);vertical-align:middle}'
+      + '.srv-tbl a{color:inherit}.srv-tbl tr:hover td{background:rgba(127,127,127,.06)}';
+    document.head.appendChild(css);
+  })();
+
+  function srvSameOrigin(u){
+    try{ return new URL(typeof u === "string" ? u : u.url, location.href).origin === location.origin; }
+    catch(e){ return true; }
+  }
+
+  /* One place for every fetch in this page (there are dozens): a 401 while server mode is on means the
+     session ended — show the login screen over whatever is open; uploads in progress resume after it. */
+  (function(){
+    var orig = window.fetch.bind(window);
+    window.fetch = function(u, o){
+      return orig(u, o).then(function(r){
+        if(r.status === 401 && SERVER.enabled && srvSameOrigin(u)) onUnauthorized();
+        return r;
+      });
+    };
+  })();
+
+  function srvModal(html, wide){
+    var ov = document.createElement("div");
+    ov.className = "srv-ov";
+    ov.innerHTML = '<div class="srv-card' + (wide ? ' wide' : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
+    document.body.appendChild(ov);
+    return ov;
+  }
+
+  function onUnauthorized(){
+    if(SERVER.loginShown) return;
+    showLogin("หมดเวลาเข้าสู่ระบบ — กรุณาเข้าสู่ระบบอีกครั้ง");
+  }
+
+  function showLogin(msg){
+    SERVER.loginShown = true;
+    if(document.documentElement.classList.contains("ngboot") && typeof ngReveal === "function"){
+      try{ ngReveal(); }catch(e){}
+    }
+    var ov = srvModal(
+        '<h3>เข้าสู่ระบบ NextGen-Amplicon' + (SERVER.nickname ? ' — ' + esc(SERVER.nickname) : '') + '</h3>'
+      + '<p>' + esc(msg || ("server " + location.host)) + '</p>'
+      + '<form id="srvLoginF" autocomplete="on">'
+      + '<label for="srvU">ชื่อผู้ใช้</label><input id="srvU" name="username" autocomplete="username" required>'
+      + '<label for="srvP">รหัสผ่าน</label><input id="srvP" name="password" type="password" autocomplete="current-password" required>'
+      + '<div class="srv-err" id="srvErr"></div>'
+      + '<div class="row"><button class="btn primary" type="submit" id="srvGo">เข้าสู่ระบบ</button></div>'
+      + '</form>');
+    var f = ov.querySelector("#srvLoginF");
+    setTimeout(function(){ var u = ov.querySelector("#srvU"); if(u) u.focus(); }, 30);
+    f.addEventListener("submit", function(ev){
+      ev.preventDefault();
+      var btn = ov.querySelector("#srvGo"), err = ov.querySelector("#srvErr");
+      btn.disabled = true; err.textContent = "";
+      fetch("/server/login", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({username: ov.querySelector("#srvU").value.trim(), password: ov.querySelector("#srvP").value})})
+        .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {ok:r.ok, j:j}; }); })
+        .then(function(x){
+          btn.disabled = false;
+          if(!x.ok){ err.textContent = "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง"; return; }
+          SERVER.user = x.j.user;
+          SERVER.loginShown = false;
+          ov.remove();
+          srvHeader();
+          if(!SERVER.booted){ SERVER.booted = true; SERVER.bootFn(); srvWatch(); }
+          else if(STATE.view) go(STATE.view);
+        })
+        .catch(function(e){ btn.disabled = false; err.textContent = "ติดต่อ server ไม่ได้: " + (e.message || e); });
+    });
+  }
+
+  function srvHeader(){
+    var right = document.querySelector(".hdr-right");
+    if(!right) return;
+    var me = document.getElementById("srvMe");
+    if(!me){
+      me = document.createElement("div");
+      me.id = "srvMe"; me.className = "srv-me";
+      right.insertBefore(me, right.firstChild);
+    }
+    me.innerHTML = '<span>' + esc(SERVER.nickname || location.host) + ' · <b>' + esc(SERVER.user ? SERVER.user.name : "") + '</b>'
+      + (SERVER.user && SERVER.user.role === "admin" ? ' (admin)' : '') + '</span>'
+      + '<button class="btn" id="srvOut" type="button">ออกจากระบบ</button>';
+    me.querySelector("#srvOut").addEventListener("click", function(){
+      fetch("/server/logout", {method:"POST"}).then(function(){ location.reload(); }, function(){ location.reload(); });
+    });
+    if(typeof srvNav === "function") srvNav();
+  }
+
+  function serverInit(boot){
+    SERVER.bootFn = boot;
+    fetch("/server/status", {cache:"no-store"}).then(function(r){ return r.ok ? r.json() : {}; }).catch(function(){ return {}; })
+      .then(function(st){
+        SERVER.enabled = !!(st && st.enabled);
+        SERVER.nickname = (st && st.nickname) || "";
+        SERVER.user = (st && st.user) || null;
+        if(!SERVER.enabled){ SERVER.booted = true; boot(); return; }
+        if(!SERVER.user){ showLogin(); return; }
+        srvHeader();
+        SERVER.booted = true;
+        boot();
+        srvWatch();
+      });
+  }
+  /* ── dialogs ── */
+  function srvAsk(title, body, buttons, wide){
+    return new Promise(function(res){
+      var ov = srvModal('<h3>' + esc(title) + '</h3><div class="srv-body">' + (body || "") + '</div><div class="row">'
+        + buttons.map(function(b, i){ return '<button class="btn ' + (b.cls || "") + '" type="button" data-i="' + i + '">'
+          + esc(b.label) + '</button>'; }).join("") + '</div>', wide);
+      Array.prototype.forEach.call(ov.querySelectorAll("[data-i]"), function(el){
+        el.addEventListener("click", function(){
+          var b = buttons[Number(el.dataset.i)];
+          var extra = {};
+          Array.prototype.forEach.call(ov.querySelectorAll("input,select"), function(x){
+            extra[x.id] = x.type === "checkbox" ? x.checked : x.value; });
+          ov.remove();
+          res({value: b.value, extra: extra});
+        });
+      });
+    });
+  }
+  function srvPrompt(title, label, initial){
+    return srvAsk(title, '<label for="srvPin">' + esc(label) + '</label><input id="srvPin" value="' + esc(initial || "") + '">',
+      [{label:"ยกเลิก", value:null}, {label:"ตกลง", value:"ok", cls:"pri"}])
+      .then(function(r){ return r.value ? (r.extra.srvPin || "").trim() : null; });
+  }
+  function srvJSON(url, opt){
+    return fetch(url, opt).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        if(!r.ok){ var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; e.body = j; throw e; }
+        return j; }); });
+  }
+  function srvPost(url, body){
+    return srvJSON(url, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body || {})});
+  }
+  function fmtSize(n){
+    n = Number(n) || 0;
+    if(n < 1024) return n + " B";
+    var u = ["KB","MB","GB","TB"], i = -1;
+    do { n /= 1024; i++; } while(n >= 1024 && i < u.length - 1);
+    return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+  }
+  function winJoin(dir, name){ return /\\$/.test(dir) ? dir + name : dir + "\\" + name; }
+
+  /* ── nav ── */
+  var FOLDER_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>';
+  function srvNav(){
+    var q = document.getElementById("queueBtn");
+    if(!q) return;
+    if(!document.getElementById("filesBtn")){
+      var b = document.createElement("button");
+      b.className = "navbtn"; b.id = "filesBtn";
+      b.innerHTML = FOLDER_SVG + 'ไฟล์บน server <span class="count num" id="upCount" hidden>0</span>';
+      q.parentNode.insertBefore(b, q.nextSibling);
+      b.addEventListener("click", function(){ go({name:"files", path: FILES.path}); });
+    }
+    if(typeof srvAdminNav === "function") srvAdminNav();
+  }
+
+  /* ── the Server files page ── */
+  var FILES = {path:"", sel:{}, data:null, err:""};
+  function renderFiles(path){
+    FILES.path = path || "";
+    FILES.sel = {};
+    work.innerHTML = '<div class="crumb">Server · ' + esc(SERVER.nickname || location.host) + '</div>'
+      + '<h2 class="ttl">ไฟล์บน server</h2>'
+      + '<p class="sub">ส่งไฟล์จากเครื่องนี้ขึ้น server ดึงไฟล์หรือผลงานกลับมา และเลือกโฟลเดอร์ไปใช้เป็น input ของงาน '
+      + 'ทุกการส่งเข้า–ออกถูกบันทึกไว้ว่าใครทำ</p>'
+      + '<div class="panel"><div class="sechdr" style="flex-wrap:wrap;gap:8px"><div id="fsCrumb" class="mono" style="font-size:13px"></div>'
+      + '<div id="fsTools" style="display:flex;gap:6px;flex-wrap:wrap">'
+        + '<button class="btn" id="fsMk">+ โฟลเดอร์ใหม่</button>'
+        + '<button class="btn pri" id="fsUpF">⬆ ส่งไฟล์จาก NB</button>'
+        + '<button class="btn" id="fsUpD">⬆ ส่งทั้งโฟลเดอร์</button>'
+        + '<button class="btn" id="fsRen">เปลี่ยนชื่อ</button>'
+        + '<button class="btn" id="fsDown">⬇ ดึงมา NB</button>'
+        + '<button class="btn" id="fsUse">▶ ใช้เป็น input</button>'
+        + '<button class="btn danger" id="fsDel">🗑 ลบ</button>'
+        + '<input type="file" id="fsInF" multiple hidden><input type="file" id="fsInD" webkitdirectory directory multiple hidden>'
+      + '</div></div>'
+      + '<div id="fsList"><div class="skel">กำลังอ่านรายการ…</div></div>'
+      + '<div class="s" style="padding:8px 14px 12px">ลากไฟล์หรือโฟลเดอร์จากเครื่องนี้มาวางในรายการเพื่อส่งขึ้นโฟลเดอร์ที่เปิดอยู่</div></div>'
+      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>กำลังส่งไฟล์</h3><span class="hint" id="upSum"></span></div>'
+      + '<div id="srvQ"></div></div>'
+      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>รายการรอลบของฉัน</h3>'
+      + '<span class="hint">ลบถาวรอัตโนมัติเมื่อครบ 15 วัน — ยกเลิกได้ก่อนหน้านั้น</span></div><div id="fsTrash"></div></div>';
+    var bind = function(id, fn){ var el = document.getElementById(id); if(el) el.addEventListener("click", fn); };
+    bind("fsMk", fsMkdir); bind("fsRen", fsRename); bind("fsDown", fsDownload); bind("fsDel", fsDelete); bind("fsUse", fsUseAsInput);
+    var inF = document.getElementById("fsInF"), inD = document.getElementById("fsInD");
+    bind("fsUpF", function(){ inF.click(); });
+    bind("fsUpD", function(){ inD.click(); });
+    inF.addEventListener("change", function(){ upEnqueue(Array.prototype.map.call(inF.files, function(f){ return {file:f, rel:f.name}; })); inF.value = ""; });
+    inD.addEventListener("change", function(){ upEnqueue(Array.prototype.map.call(inD.files, function(f){ return {file:f, rel:f.webkitRelativePath || f.name}; })); inD.value = ""; });
+    var list = document.getElementById("fsList");
+    list.addEventListener("dragover", function(ev){ ev.preventDefault(); list.style.outline = "2px dashed var(--accent)"; });
+    list.addEventListener("dragleave", function(){ list.style.outline = ""; });
+    list.addEventListener("drop", function(ev){
+      ev.preventDefault(); list.style.outline = "";
+      if(!FILES.path){ srvAsk("เลือกโฟลเดอร์ก่อน", "<p>เปิดไดรฟ์หรือโฟลเดอร์ปลายทางก่อน แล้วค่อยลากไฟล์มาวาง</p>", [{label:"ตกลง", value:1}]); return; }
+      dropEntries(ev.dataTransfer).then(upEnqueue);
+    });
+    fsLoad();
+    paintQueue();
+    fsTrash();
+  }
+
+  function fsTools(){
+    var n = Object.keys(FILES.sel).length, inDir = !!FILES.path;
+    var set = function(id, on){ var el = document.getElementById(id); if(el) el.disabled = !on; };
+    set("fsMk", inDir); set("fsUpF", inDir); set("fsUpD", inDir);
+    set("fsRen", inDir && n === 1); set("fsDown", inDir && n > 0); set("fsDel", inDir && n > 0);
+    set("fsUse", inDir && n <= 1);
+  }
+
+  function fsCrumb(){
+    var c = document.getElementById("fsCrumb");
+    if(!c) return;
+    var html = '<a href="#" data-fsgo="">ไดรฟ์ทั้งหมด</a>';
+    if(FILES.path){
+      var parts = FILES.path.replace(/\\$/, "").split("\\"), acc = "";
+      parts.forEach(function(p, i){
+        acc = i === 0 ? p + "\\" : winJoin(acc, p);
+        html += ' <span style="opacity:.5">›</span> <a href="#" data-fsgo="' + esc(acc) + '">' + esc(i === 0 ? p : p) + '</a>';
+      });
+    }
+    c.innerHTML = html;
+    Array.prototype.forEach.call(c.querySelectorAll("[data-fsgo]"), function(a){
+      a.addEventListener("click", function(ev){ ev.preventDefault(); go({name:"files", path:a.getAttribute("data-fsgo")}); });
+    });
+  }
+
+  function fsLoad(){
+    fsCrumb(); fsTools();
+    var box = document.getElementById("fsList");
+    var url = FILES.path ? "/server/files?path=" + encodeURIComponent(FILES.path) : "/server/drives";
+    return srvJSON(url, {cache:"no-store"}).then(function(d){
+      if(!document.getElementById("fsList")) return;
+      if(!FILES.path){
+        box.innerHTML = '<div class="jobs">' + (d.drives || []).map(function(v){
+          return '<div class="job" data-open="' + esc(v.path) + '" tabindex="0" role="button"><span class="stat done"></span>'
+            + '<div><div class="nm">' + esc(v.letter) + ':</div><div class="meta">'
+            + (v.total ? "ว่าง " + fmtSize(v.free) + " จาก " + fmtSize(v.total) : "") + '</div></div><div class="act"></div></div>';
+        }).join("") + '</div>';
+      } else {
+        var rows = (d.entries || []).map(function(e){
+          var p = winJoin(d.path, e.name);
+          return '<tr><td style="width:28px"><input type="checkbox" data-sel="' + esc(p) + '" data-type="' + e.type + '"></td>'
+            + '<td>' + (e.type === "dir" ? '<a href="#" data-open="' + esc(p) + '">📁 ' + esc(e.name) + '</a>' : '📄 ' + esc(e.name)) + '</td>'
+            + '<td class="num" style="text-align:right">' + (e.type === "dir" ? "" : fmtSize(e.size)) + '</td>'
+            + '<td class="num" style="white-space:nowrap">' + esc(new Date(e.mtime * 1000).toLocaleString()) + '</td></tr>';
+        }).join("");
+        box.innerHTML = rows ? '<table class="srv-tbl" style="width:100%"><thead><tr><th><input type="checkbox" id="fsAll"></th>'
+          + '<th>ชื่อ</th><th style="text-align:right">ขนาด</th><th>แก้ไขล่าสุด</th></tr></thead><tbody>' + rows + '</tbody></table>'
+          : '<div class="skel">โฟลเดอร์ว่าง — ลากไฟล์มาวาง หรือกด ส่งไฟล์จาก NB</div>';
+        var all = document.getElementById("fsAll");
+        if(all) all.addEventListener("change", function(){
+          Array.prototype.forEach.call(box.querySelectorAll("[data-sel]"), function(c){ c.checked = all.checked;
+            if(all.checked) FILES.sel[c.dataset.sel] = c.dataset.type; else delete FILES.sel[c.dataset.sel]; });
+          fsTools();
+        });
+        Array.prototype.forEach.call(box.querySelectorAll("[data-sel]"), function(c){
+          c.addEventListener("change", function(){
+            if(c.checked) FILES.sel[c.dataset.sel] = c.dataset.type; else delete FILES.sel[c.dataset.sel];
+            fsTools(); });
+        });
+      }
+      Array.prototype.forEach.call(box.querySelectorAll("[data-open]"), function(a){
+        a.addEventListener("click", function(ev){ ev.preventDefault(); go({name:"files", path:a.getAttribute("data-open")}); });
+      });
+    }).catch(function(e){
+      if(box) box.innerHTML = '<div class="errbox">เปิดโฟลเดอร์นี้ไม่ได้ — ' + esc(e.message || e) + '</div>';
+    });
+  }
+
+  function fsMkdir(){
+    srvPrompt("โฟลเดอร์ใหม่", "ชื่อโฟลเดอร์ใน " + FILES.path, "").then(function(name){
+      if(!name) return;
+      srvPost("/server/files/mkdir", {path: winJoin(FILES.path, name)}).then(fsLoad)
+        .catch(function(e){ srvAsk("สร้างโฟลเดอร์ไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+    });
+  }
+  function fsRename(){
+    var p = Object.keys(FILES.sel)[0];
+    var old = p.split("\\").pop();
+    srvPrompt("เปลี่ยนชื่อ", "ชื่อใหม่ของ " + old, old).then(function(name){
+      if(!name || name === old) return;
+      srvPost("/server/files/rename", {path: p, new_name: name}).then(fsLoad)
+        .catch(function(e){ srvAsk("เปลี่ยนชื่อไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+    });
+  }
+
+  function fsDownload(){
+    var paths = Object.keys(FILES.sel);
+    var hasDir = paths.some(function(p){ return FILES.sel[p] === "dir"; });
+    srvAsk("ดึงมาเครื่องนี้ (" + paths.length + " รายการ)",
+      '<p>' + (hasDir ? "มีโฟลเดอร์อยู่ในที่เลือก — ดึงได้แบบรวมเป็น zip" : "เลือกได้ว่าจะดึงทีละไฟล์ หรือรวมเป็นไฟล์ zip เดียว")
+      + '</p><p class="s">ไฟล์จะลงโฟลเดอร์ Downloads ของ browser (ครั้งแรก browser อาจถามว่าอนุญาตให้ดาวน์โหลดหลายไฟล์ไหม)</p>',
+      [{label:"ยกเลิก", value:null}].concat(hasDir ? [] : [{label:"แยกไฟล์", value:"each"}]).concat([{label:"รวมเป็น zip", value:"zip", cls:"pri"}]))
+    .then(function(r){
+      if(r.value === "each"){
+        paths.forEach(function(p, i){
+          setTimeout(function(){ srvLink("/server/download?path=" + encodeURIComponent(p)); }, i * 700);
+        });
+      } else if(r.value === "zip"){
+        var nm = paths.length === 1 ? paths[0].split("\\").pop() : (FILES.path.split("\\").filter(Boolean).pop() || "download").replace(":", "");
+        srvPost("/server/download/zip", {paths: paths, name: nm}).then(function(t){ srvLink(t.url); })
+          .catch(function(e){ srvAsk("ดึงไฟล์ไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+      }
+    });
+  }
+  function srvLink(url){
+    var a = document.createElement("a");
+    a.href = url; a.download = ""; a.style.display = "none";
+    document.body.appendChild(a); a.click(); setTimeout(function(){ a.remove(); }, 1000);
+  }
+
+  function fsDelete(){
+    var paths = Object.keys(FILES.sel);
+    var admin = SERVER.user && SERVER.user.role === "admin";
+    var names = paths.map(function(p){ return "<li>" + esc(p.split("\\").pop()) + "</li>"; }).join("");
+    srvAsk("ลบ " + paths.length + " รายการ?", "<ul style='max-height:160px;overflow:auto'>" + names + "</ul>",
+      [{label:"ยกเลิก", value:null}, {label:"ลบ", value:1, cls:"danger"}]).then(function(r){
+      if(!r.value) return;
+      return srvAsk("ยืนยันอีกครั้ง", admin
+          ? "<p><b>ลบถาวรทันที กู้คืนไม่ได้</b> (" + paths.length + " รายการ)</p>"
+          : "<p>ยืนยันอีกครั้ง — ไฟล์จะย้ายไปถังขยะ รอ admin อนุมัติ และลบถาวรอัตโนมัติใน 15 วัน "
+            + "ระหว่างนี้กด ยกเลิกการลบ เพื่อเอากลับได้</p>",
+        [{label:"ยกเลิก", value:null}, {label: admin ? "ลบถาวร" : "ย้ายไปถังขยะ", value:2, cls:"danger"}]).then(function(r2){
+        if(r2.value !== 2) return;
+        return srvPost("/server/files/delete", {paths: paths, confirm: 2}).then(function(res){
+          if(res.errors && res.errors.length)
+            srvAsk("ลบบางรายการไม่ได้", "<ul>" + res.errors.map(function(x){ return "<li>" + esc(x.path.split("\\").pop()) + " — " + esc(x.error) + "</li>"; }).join("") + "</ul>", [{label:"ตกลง", value:1}]);
+          fsLoad(); fsTrash();
+        });
+      });
+    }).catch(function(e){ srvAsk("ลบไม่ได้", "<p>" + esc(e.message || e) + "</p>", [{label:"ตกลง", value:1}]); });
+  }
+
+  function fsTrash(){
+    var box = document.getElementById("fsTrash");
+    if(!box) return;
+    srvJSON("/server/trash", {cache:"no-store"}).then(function(d){
+      var me = SERVER.user ? SERVER.user.name : "";
+      var items = (d.items || []).filter(function(i){ return i.user === me; });
+      if(!items.length){ box.innerHTML = '<div class="s" style="padding:10px 14px">ไม่มีรายการรอลบ</div>'; return; }
+      box.innerHTML = '<table class="srv-tbl" style="width:100%"><tbody>' + items.map(function(i){
+        var days = Math.max(0, Math.ceil((i.purge_at * 1000 - Date.now()) / 86400000));
+        return '<tr><td class="mono">' + esc(i.original) + (i.kind === "job" ? " (งาน)" : "") + '</td><td class="num">' + fmtSize(i.size)
+          + '</td><td>เหลือ ' + days + ' วัน</td><td style="text-align:right"><button class="btn" data-undo="' + esc(i.id) + '">ยกเลิกการลบ</button></td></tr>';
+      }).join("") + '</tbody></table>';
+      Array.prototype.forEach.call(box.querySelectorAll("[data-undo]"), function(b){
+        b.addEventListener("click", function(){
+          b.disabled = true;
+          srvPost("/server/trash/" + encodeURIComponent(b.dataset.undo) + "/cancel", {}).then(function(){ fsTrash(); fsLoad(); refreshJobs(); })
+            .catch(function(e){ b.disabled = false; srvAsk("ยกเลิกไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+        });
+      });
+    }).catch(function(){ box.innerHTML = ""; });
+  }
+
+  function fsUseAsInput(){
+    var paths = Object.keys(FILES.sel);
+    var p = paths.length ? (FILES.sel[paths[0]] === "dir" ? paths[0] : FILES.path) : FILES.path;
+    var opts = [];
+    CATALOG.forEach(function(g){ g.items.forEach(function(it){ if(STATE.unlocked[it.key]) opts.push(it); }); });
+    if(!opts.length){ srvAsk("ไม่มี pipeline ที่เปิดใช้", "<p>license ของ server นี้ยังไม่เปิด pipeline ใดเลย</p>", [{label:"ตกลง", value:1}]); return; }
+    srvAsk("ใช้เป็น input ของงานใหม่", '<p class="mono">' + esc(p) + '</p><label for="fsPipe">pipeline</label><select id="fsPipe">'
+      + opts.map(function(it){ return '<option value="' + esc(it.key) + '">' + esc(it.label) + '</option>'; }).join("") + '</select>',
+      [{label:"ยกเลิก", value:null}, {label:"เปิดฟอร์ม", value:1, cls:"pri"}]).then(function(r){
+      if(!r.value) return;
+      SERVER.prefill = p;
+      go({name:"pipeline", key: r.extra.fsPipe});
+    });
+  }
+  /* The new-job forms read a server folder from their path box; fill the one this form has. */
+  function srvApplyPrefill(){
+    if(!SERVER.prefill) return;
+    var tries = 0, v = SERVER.prefill;
+    SERVER.prefill = "";
+    (function poll(){
+      var el = ["svPath", "wgPath", "sgPath", "pgPath"].map(function(id){ return document.getElementById(id); })
+        .filter(Boolean)[0];
+      if(el){ el.value = v; el.focus(); el.style.outline = "2px solid var(--accent)"; return; }
+      if(++tries < 30) setTimeout(poll, 100);
+    })();
+  }
+
+  /* ── drag and drop: files and whole folders (keeps the folder structure) ── */
+  function dropEntries(dt){
+    var items = dt.items ? Array.prototype.slice.call(dt.items) : [];
+    var entries = items.map(function(it){ return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; }).filter(Boolean);
+    if(!entries.length) return Promise.resolve(Array.prototype.map.call(dt.files || [], function(f){ return {file:f, rel:f.name}; }));
+    var out = [];
+    function walk(e, prefix){
+      if(e.isFile) return new Promise(function(res){ e.file(function(f){ out.push({file:f, rel: prefix + f.name}); res(); }, function(){ res(); }); });
+      if(e.isDirectory){
+        var rd = e.createReader(), all = [];
+        return new Promise(function(res){
+          (function more(){
+            rd.readEntries(function(batch){
+              if(!batch.length) return Promise.all(all.map(function(x){ return walk(x, prefix + e.name + "/"); })).then(res);
+              all = all.concat(Array.prototype.slice.call(batch)); more();
+            }, function(){ res(); });
+          })();
+        });
+      }
+      return Promise.resolve();
+    }
+    return Promise.all(entries.map(function(e){ return walk(e, ""); })).then(function(){ return out; });
+  }
+
+  /* ── upload queue: 8 MB chunks, resume from the server's offset after any error or a new login ── */
+  var CHUNK = 8 * 1024 * 1024;
+  var UPQ = {items:[], running:false, conflictAll:null};
+  function upEnqueue(list){
+    if(!list || !list.length) return;
+    var dir = FILES.path;
+    list.forEach(function(x){ UPQ.items.push({file:x.file, rel:x.rel, dir:dir, size:x.file.size, state:"wait", offset:0, id:null, msg:""}); });
+    paintQueue(); upRun();
+  }
+  function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+  function waitLogin(){ return SERVER.loginShown ? sleep(1000).then(waitLogin) : Promise.resolve(); }
+  function upRun(){
+    if(UPQ.running) return;
+    var it = UPQ.items.filter(function(x){ return x.state === "wait"; })[0];
+    if(!it){ UPQ.conflictAll = null; if(STATE.view && STATE.view.name === "files") fsLoad(); return; }
+    UPQ.running = true;
+    upOne(it).catch(function(e){ it.state = "error"; it.msg = e.message || String(e); })
+      .then(function(){ UPQ.running = false; paintQueue(); upRun(); });
+  }
+  function upStart(it, choice){
+    return fetch("/server/upload/start", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({dir: it.dir, rel_path: it.rel, size: it.size, on_conflict: choice || null})})
+      .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {r:r, j:j}; }); })
+      .then(function(x){
+        if(x.r.status === 401) return waitLogin().then(function(){ return upStart(it, choice); });
+        if(x.r.status === 409 && x.j.conflict){
+          if(UPQ.conflictAll) return upStart(it, UPQ.conflictAll);
+          return srvAsk("ไฟล์ชื่อนี้มีอยู่แล้ว (ขนาดต่างกัน)",
+              '<p class="mono">' + esc(it.rel) + '</p><p>บน server: ' + fmtSize(x.j.conflict.existing_size) + ' · ไฟล์ที่ส่ง: ' + fmtSize(it.size) + '</p>'
+            + '<label><input type="checkbox" id="cfAll" style="width:auto"> ใช้คำตอบนี้กับทุกไฟล์ที่ชื่อชนกันในรอบนี้</label>',
+            [{label:"ข้าม", value:"skip"}, {label:"เก็บทั้งคู่", value:"keep_both"},
+             {label:"แทนที่ (ไฟล์เดิมเข้าถังขยะ 15 วัน)", value:"replace", cls:"danger"}])
+            .then(function(a){ if(a.extra.cfAll) UPQ.conflictAll = a.value; return upStart(it, a.value); });
+        }
+        if(!x.r.ok) throw new Error(x.j.error || ("HTTP " + x.r.status));
+        return x.j;
+      });
+  }
+  function upOne(it){
+    it.state = "run"; it.msg = ""; paintQueue();
+    var first = it.id ? srvJSON("/server/upload/" + it.id).then(function(s){ it.offset = s.offset; return {status:"started"}; })
+                      : upStart(it);
+    return first.then(function(st){
+      if(st.status === "skipped"){ it.state = "done"; it.msg = "มีอยู่แล้ว — ข้าม"; return; }
+      if(!it.id){ it.id = st.upload_id; it.offset = st.offset || 0; }
+      var fails = 0;
+      function step(){
+        if(it.offset >= it.size) return fetch("/server/upload/" + it.id + "/finish", {method:"POST"}).then(function(r){
+          return r.json().catch(function(){ return {}; }).then(function(j){
+            if(r.status === 401) return waitLogin().then(step);
+            if(!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+            it.state = "done"; it.msg = j.path || ""; }); });
+        var blob = it.file.slice(it.offset, Math.min(it.size, it.offset + CHUNK));
+        return fetch("/server/upload/" + it.id + "?offset=" + it.offset, {method:"PUT", body: blob})
+          .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {r:r, j:j}; }); })
+          .then(function(x){
+            if(x.r.ok){ it.offset = x.j.offset; fails = 0; paintQueue(); return step(); }
+            if(x.r.status === 401) return waitLogin().then(step);
+            if(x.r.status === 409 && typeof x.j.offset === "number"){ it.offset = x.j.offset; return step(); }
+            if(x.r.status === 507) throw new Error(x.j.error || "ดิสก์ของ server เต็ม");
+            throw new Error(x.j.error || ("HTTP " + x.r.status));
+          }, function(netErr){ throw netErr; })
+          .catch(function(e){
+            if(/ดิสก์|507/.test(e.message || "") || ++fails > 30) throw e;
+            it.msg = "การเชื่อมต่อสะดุด — จะส่งต่อจากจุดเดิม (" + fails + ")"; paintQueue();
+            return sleep(3000).then(function(){ return srvJSON("/server/upload/" + it.id); })
+              .then(function(s){ it.offset = s.offset; return step(); }, function(){ return step(); });
+          });
+      }
+      return step();
+    });
+  }
+  function paintQueue(){
+    var n = UPQ.items.filter(function(x){ return x.state === "wait" || x.state === "run"; }).length;
+    var c = document.getElementById("upCount");
+    if(c){ c.hidden = !n; c.textContent = n; }
+    var box = document.getElementById("srvQ");
+    if(!box) return;
+    var sum = document.getElementById("upSum");
+    if(sum) sum.textContent = UPQ.items.length ? (n + " รอส่ง / กำลังส่ง · " + UPQ.items.filter(function(x){ return x.state === "done"; }).length + " เสร็จ") : "";
+    if(!UPQ.items.length){ box.innerHTML = '<div class="s" style="padding:10px 14px">ยังไม่มีไฟล์ที่ส่ง</div>'; return; }
+    box.innerHTML = '<table class="srv-tbl" style="width:100%"><tbody>' + UPQ.items.slice(-200).map(function(x, i){
+      var pct = x.size ? Math.floor(100 * x.offset / x.size) : 100;
+      var lab = x.state === "done" ? "✓ " + (x.msg || "เสร็จ") : x.state === "error" ? "✗ " + x.msg
+              : x.state === "run" ? pct + "% " + (x.msg || "") : "รอคิว";
+      return '<tr><td class="mono">' + esc(x.rel) + '</td><td class="num">' + fmtSize(x.size) + '</td><td>'
+        + (x.state === "run" ? '<div class="bar" style="min-width:120px"><i style="width:' + pct + '%"></i></div>' : "")
+        + esc(lab) + '</td><td style="text-align:right">'
+        + (x.state === "error" ? '<button class="btn" data-retry="' + i + '">ส่งต่อ</button>' : "") + '</td></tr>';
+    }).join("") + '</tbody></table>';
+    Array.prototype.forEach.call(box.querySelectorAll("[data-retry]"), function(b){
+      b.addEventListener("click", function(){
+        var it = UPQ.items.slice(-200)[Number(b.dataset.retry)];
+        it.state = "wait"; paintQueue(); upRun(); });
+    });
+  }
+  /* ── Admin page (admin role only) ── */
+  var ADMIN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>';
+  function srvAdminNav(){
+    if(!(SERVER.user && SERVER.user.role === "admin") || document.getElementById("adminBtn")) return;
+    var f = document.getElementById("filesBtn");
+    var b = document.createElement("button");
+    b.className = "navbtn"; b.id = "adminBtn";
+    b.innerHTML = ADMIN_SVG + 'Admin <span class="count num" id="admCount" hidden>0</span>';
+    f.parentNode.insertBefore(b, f.nextSibling);
+    b.addEventListener("click", function(){ go({name:"admin", tab:"users"}); });
+    srvJSON("/server/trash", {cache:"no-store"}).then(function(d){
+      var c = document.getElementById("admCount");
+      if(c && d.summary && d.summary.count){ c.hidden = false; c.textContent = d.summary.count; }
+    }).catch(function(){});
+  }
+  var ADM_TABS = [["users","ผู้ใช้"],["log","Log"],["trash","รอลบ"],["settings","ตั้งค่า server"]];
+  function renderAdmin(tab){
+    if(!(SERVER.user && SERVER.user.role === "admin")) return go({name:"history"});
+    work.innerHTML = '<div class="crumb">Server · ' + esc(SERVER.nickname || location.host) + '</div><h2 class="ttl">Admin</h2>'
+      + '<div class="segs" style="margin:6px 0 12px">' + ADM_TABS.map(function(t){
+          return '<button class="btn' + (t[0] === tab ? ' on' : '') + '" data-atab="' + t[0] + '">' + esc(t[1]) + '</button>'; }).join("")
+      + '</div><div class="panel" id="admBox"><div class="skel">กำลังโหลด…</div></div>';
+    Array.prototype.forEach.call(work.querySelectorAll("[data-atab]"), function(b){
+      b.addEventListener("click", function(){ go({name:"admin", tab:b.dataset.atab}); }); });
+    ({users:admUsers, log:admLog, trash:admTrash, settings:admSettings}[tab] || admUsers)(document.getElementById("admBox"));
+  }
+  function admFail(box){ return function(e){ box.innerHTML = '<div class="errbox">' + esc(e.message || e) + '</div>'; }; }
+
+  function admUsers(box){
+    srvJSON("/server/admin/users", {cache:"no-store"}).then(function(d){
+      box.innerHTML = '<div class="sechdr"><h3>ผู้ใช้</h3><button class="btn pri" id="auAdd">+ เพิ่มผู้ใช้</button></div>'
+        + '<table class="srv-tbl" style="width:100%"><tbody>' + d.users.map(function(u){
+          return '<tr><td><b>' + esc(u.name) + '</b></td><td>' + (u.role === "admin" ? "admin" : "ผู้ใช้") + '</td>'
+            + '<td style="text-align:right"><button class="btn" data-pw="' + esc(u.name) + '">รีเซ็ตรหัสผ่าน</button> '
+            + '<button class="btn danger" data-rm="' + esc(u.name) + '">ลบผู้ใช้</button></td></tr>'; }).join("") + '</tbody></table>';
+      document.getElementById("auAdd").addEventListener("click", function(){
+        srvAsk("เพิ่มผู้ใช้", '<label for="auN">ชื่อผู้ใช้ (a–z, 0–9, _ . -)</label><input id="auN">'
+          + '<label for="auP">รหัสผ่าน</label><input id="auP" type="password">'
+          + '<label for="auR">สิทธิ์</label><select id="auR"><option value="user">ผู้ใช้</option><option value="admin">admin</option></select>',
+          [{label:"ยกเลิก", value:null}, {label:"เพิ่ม", value:1, cls:"pri"}]).then(function(r){
+          if(!r.value) return;
+          srvPost("/server/admin/users", {username:r.extra.auN, password:r.extra.auP, role:r.extra.auR})
+            .then(function(){ admUsers(box); }, function(e){ srvAsk("เพิ่มผู้ใช้ไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-pw]"), function(b){
+        b.addEventListener("click", function(){
+          srvAsk("รีเซ็ตรหัสผ่านของ " + b.dataset.pw, '<label for="auP2">รหัสผ่านใหม่</label><input id="auP2" type="password">'
+            + '<p class="s">ผู้ใช้คนนี้จะถูกออกจากระบบทุกเครื่อง</p>',
+            [{label:"ยกเลิก", value:null}, {label:"บันทึก", value:1, cls:"pri"}]).then(function(r){
+            if(!r.value) return;
+            srvPost("/server/admin/users/" + encodeURIComponent(b.dataset.pw) + "/password", {password:r.extra.auP2})
+              .then(function(){ srvAsk("เรียบร้อย", "<p>เปลี่ยนรหัสผ่านแล้ว</p>", [{label:"ตกลง", value:1}]); },
+                    function(e){ srvAsk("เปลี่ยนรหัสผ่านไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+          });
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-rm]"), function(b){
+        b.addEventListener("click", function(){
+          srvAsk("ลบผู้ใช้ " + b.dataset.rm + "?", "<p>งานที่ผู้ใช้คนนี้เคยสั่งยังอยู่ครบ</p>",
+            [{label:"ยกเลิก", value:null}, {label:"ลบผู้ใช้", value:1, cls:"danger"}]).then(function(r){
+            if(!r.value) return;
+            srvJSON("/server/admin/users/" + encodeURIComponent(b.dataset.rm), {method:"DELETE"})
+              .then(function(){ admUsers(box); }, function(e){ srvAsk("ลบผู้ใช้ไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+          });
+        });
+      });
+    }).catch(admFail(box));
+  }
+
+  var ACT_TH = {login:"เข้าสู่ระบบ", login_failed:"เข้าสู่ระบบไม่สำเร็จ", logout:"ออกจากระบบ", upload:"ส่งไฟล์ขึ้น", download:"ดึงไฟล์ลง",
+    mkdir:"สร้างโฟลเดอร์", rename:"เปลี่ยนชื่อ", delete_request:"ขอลบ", delete_cancel:"ยกเลิกการลบ", delete_restore:"admin กู้คืน",
+    delete_now:"ลบถาวร", purge_auto:"ลบอัตโนมัติ (ครบ 15 วัน)", purge_failed:"ลบอัตโนมัติไม่สำเร็จ", job_delete:"ลบงาน",
+    export_result:"ออก Result", export_report:"ออก Report", settings:"ตั้งค่า"};
+  function admLog(box){
+    box.innerHTML = '<div class="sechdr" style="flex-wrap:wrap;gap:6px"><h3>Log การส่งไฟล์เข้า–ออก</h3>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+      + '<input id="alU" placeholder="ผู้ใช้" style="width:110px"><select id="alA" style="width:auto"><option value="">ทุกการกระทำ</option>'
+      + Object.keys(ACT_TH).map(function(k){ return '<option value="' + k + '">' + esc(ACT_TH[k]) + '</option>'; }).join("") + '</select>'
+      + '<input id="alS" type="date" style="width:auto"><input id="alE" type="date" style="width:auto"><input id="alQ" placeholder="ค้นชื่อไฟล์" style="width:140px">'
+      + '<button class="btn" id="alGo">ค้นหา</button><button class="btn pri" id="alX">Export Excel</button></div></div>'
+      + '<div id="alBox"><div class="skel">กำลังโหลด…</div></div>';
+    function qs(){
+      var q = [];
+      [["user","alU"],["action","alA"],["since","alS"],["until","alE"],["q","alQ"]].forEach(function(p){
+        var v = (document.getElementById(p[1]).value || "").trim(); if(v) q.push(p[0] + "=" + encodeURIComponent(v)); });
+      return q.join("&");
+    }
+    function load(){
+      var lb = document.getElementById("alBox");
+      srvJSON("/server/admin/log?" + qs() + "&limit=2000", {cache:"no-store"}).then(function(d){
+        lb.innerHTML = d.entries.length ? '<table class="srv-tbl" style="width:100%"><thead><tr><th>เวลา</th><th>ผู้ใช้</th><th>IP</th>'
+          + '<th>การกระทำ</th><th>ไฟล์ / โฟลเดอร์</th><th style="text-align:right">ขนาด</th></tr></thead><tbody>'
+          + d.entries.map(function(e){
+            return '<tr><td class="num" style="white-space:nowrap">' + esc(String(e.ts).replace("T", " ").slice(0, 19)) + '</td><td>' + esc(e.user)
+              + '</td><td class="mono">' + esc(e.ip) + '</td><td>' + esc(ACT_TH[e.action] || e.action) + (e.result !== "ok" ? " (" + esc(e.result) + ")" : "")
+              + '</td><td class="mono" style="word-break:break-all">' + esc((e.paths || []).join(" → ")) + (e.note ? '<div class="s">' + esc(e.note) + '</div>' : "")
+              + '</td><td class="num" style="text-align:right">' + (e.size ? fmtSize(e.size) : "") + '</td></tr>'; }).join("") + '</tbody></table>'
+          : '<div class="s" style="padding:10px 14px">ไม่พบรายการ</div>';
+      }).catch(admFail(lb));
+    }
+    document.getElementById("alGo").addEventListener("click", load);
+    document.getElementById("alX").addEventListener("click", function(){ srvLink("/server/admin/log.xlsx?" + qs()); });
+    load();
+  }
+
+  function admTrash(box){
+    srvJSON("/server/trash", {cache:"no-store"}).then(function(d){
+      var s = d.summary || {count:0, bytes:0};
+      box.innerHTML = '<div class="sechdr"><h3>รออนุมัติ ' + s.count + ' รายการ, ' + fmtSize(s.bytes) + '</h3>'
+        + '<span class="hint">ไม่มีใครกด ระบบลบถาวรเองเมื่อครบ 15 วัน</span></div>'
+        + (d.items.length ? '<table class="srv-tbl" style="width:100%"><tbody>' + d.items.map(function(i){
+          var days = Math.max(0, Math.ceil((i.purge_at * 1000 - Date.now()) / 86400000));
+          return '<tr><td class="mono" style="word-break:break-all">' + esc(i.original) + (i.kind === "job" ? " (งาน)" : "") + '</td><td>' + esc(i.user)
+            + '</td><td class="num">' + fmtSize(i.size) + '</td><td>เหลือ ' + days + ' วัน</td><td style="text-align:right;white-space:nowrap">'
+            + '<button class="btn" data-res="' + esc(i.id) + '">กู้คืน</button> <button class="btn danger" data-now="' + esc(i.id) + '">ลบทันที</button></td></tr>';
+        }).join("") + '</tbody></table>' : '<div class="s" style="padding:10px 14px">ไม่มีรายการรอลบ</div>');
+      Array.prototype.forEach.call(box.querySelectorAll("[data-res]"), function(b){
+        b.addEventListener("click", function(){
+          srvPost("/server/trash/" + encodeURIComponent(b.dataset.res) + "/cancel", {}).then(function(r){
+            srvAsk("กู้คืนแล้ว", '<p class="mono">' + esc(r.restored_to || "") + '</p>', [{label:"ตกลง", value:1}]); admTrash(box); refreshJobs(); },
+            function(e){ srvAsk("กู้คืนไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-now]"), function(b){
+        b.addEventListener("click", function(){
+          srvAsk("ลบทันที?", "<p>ลบถาวร กู้คืนไม่ได้</p>", [{label:"ยกเลิก", value:null}, {label:"ลบ", value:1, cls:"danger"}]).then(function(r){
+            if(!r.value) return;
+            return srvAsk("ยืนยันอีกครั้ง", "<p><b>ลบถาวรทันที กู้คืนไม่ได้</b></p>", [{label:"ยกเลิก", value:null}, {label:"ลบถาวร", value:2, cls:"danger"}]);
+          }).then(function(r){
+            if(!r || r.value !== 2) return;
+            srvPost("/server/trash/" + encodeURIComponent(b.dataset.now) + "/delete-now", {}).then(function(){ admTrash(box); },
+              function(e){ srvAsk("ลบไม่ได้", "<p>" + esc(e.message) + "</p>", [{label:"ตกลง", value:1}]); });
+          });
+        });
+      });
+    }).catch(admFail(box));
+  }
+
+  function admSettings(box){
+    srvJSON("/server/admin/settings", {cache:"no-store"}).then(function(c){
+      box.innerHTML = '<div class="sechdr"><h3>ตั้งค่า server</h3></div><div style="padding:6px 14px 14px;max-width:560px">'
+        + '<div class="f"><label for="asN">ชื่อเล่นของ server (แสดงในหน้า login และหัวหน้าจอ)</label><input id="asN" value="' + esc(c.nickname) + '"></div>'
+        + '<div class="f"><label for="asR">โฟลเดอร์รวมผลงาน (results root) — ออก Result / Report จะลง &lt;โฟลเดอร์นี้&gt;\\&lt;ชื่องาน&gt;</label>'
+        + '<input id="asR" class="mono" value="' + esc(c.results_root) + '" placeholder="D:\\NGS_Data\\Results"></div>'
+        + '<div class="f"><label for="asP">port</label><input id="asP" type="number" value="' + esc(c.port) + '" style="width:120px"></div>'
+        + '<div class="row" style="margin-top:12px"><button class="btn pri" id="asSave">บันทึก</button><span class="s" id="asMsg"></span></div></div>';
+      document.getElementById("asSave").addEventListener("click", function(){
+        var m = document.getElementById("asMsg");
+        srvPost("/server/admin/settings", {nickname:document.getElementById("asN").value, results_root:document.getElementById("asR").value,
+          port:Number(document.getElementById("asP").value) || 8000}).then(function(r){
+          SERVER.nickname = r.nickname; srvHeader();
+          m.textContent = r.restart_needed ? "บันทึกแล้ว — " + r.hint : "บันทึกแล้ว";
+        }, function(e){ m.textContent = e.message; });
+      });
+    }).catch(admFail(box));
+  }
+  /* ── job finished: ask to export the result / report into <results root>\<job name> on the server ── */
+  var SEEN = null;                       /* job id → status at the last look; null until the first look after login */
+  function srvWatch(){
+    function look(){
+      if(!SERVER.user || SERVER.loginShown) return;
+      fetch("/jobs", {cache:"no-store"}).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+        if(!d || !Array.isArray(d.jobs)) return;
+        var first = SEEN === null;
+        var now = {};
+        d.jobs.forEach(function(j){
+          now[j.job_id] = j.status;
+          if(!first && j.status === "completed" && SEEN[j.job_id] && SEEN[j.job_id] !== "completed"
+             && j.owner && j.owner === SERVER.user.name) srvFinish(j);
+        });
+        SEEN = now;
+      }).catch(function(){});
+    }
+    look();
+    setInterval(look, 10000);
+  }
+  function srvDur(j){
+    if(!j.started_at || !j.finished_at) return "";
+    var s = Math.max(0, Math.round(j.finished_at - j.started_at)), h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+    return h ? h + " ชม. " + m + " นาที" : m + " นาที";
+  }
+  function srvFinish(j, title){
+    var ov = srvModal('<h3>' + esc(title || ("✅ งาน " + (j.job_name || j.job_id) + " รันเสร็จ" + (srvDur(j) ? " (" + srvDur(j) + ")" : ""))) + '</h3>'
+      + '<p>บันทึกผลลงโฟลเดอร์ของงานนี้บน server ได้เลย</p>'
+      + '<div class="row" style="justify-content:flex-start"><button class="btn pri" id="sfRes">ออก Result</button>'
+      + '<button class="btn" id="sfRep">ออก Report</button></div>'
+      + '<div id="sfMsg" class="s" style="margin-top:10px;min-height:18px"></div>'
+      + '<div class="row"><button class="btn" id="sfClose">ปิด</button></div>');
+    var msg = ov.querySelector("#sfMsg");
+    ov.querySelector("#sfClose").addEventListener("click", function(){ ov.remove(); });
+    function run(kind, btn){
+      btn.disabled = true;
+      srvExport(j, kind, function(t){ msg.textContent = t; }).then(function(r){
+        btn.disabled = false;
+        msg.innerHTML = '✓ บันทึกที่ <span class="mono">' + esc(r.folder) + '</span> '
+          + '<button class="btn" id="sfOpen">📁 เปิดโฟลเดอร์</button>';
+        msg.querySelector("#sfOpen").addEventListener("click", function(){ ov.remove(); go({name:"files", path:r.folder}); });
+      }, function(e){ btn.disabled = false; msg.innerHTML = '<span style="color:var(--err,#c0392b)">' + esc(e.message || e) + '</span>'; });
+    }
+    ov.querySelector("#sfRes").addEventListener("click", function(){ run("result", this); });
+    ov.querySelector("#sfRep").addEventListener("click", function(){ run("report", this); });
+  }
+  /* Result = what Download results builds (amplicon / WGS packages, the Sanger delivery zip); built first when
+     there is none yet, then copied into the job's folder on the server. */
+  function srvExport(j, kind, say){
+    var enc = encodeURIComponent(j.job_id);
+    var exp = function(){ say("กำลังบันทึกลง server…"); return srvPost("/server/export/" + enc, {kind: kind}); };
+    if(kind === "report"){ say("กำลังสร้าง report…"); return exp(); }
+    if(String(j.marker || "").toUpperCase() === "SANGER"){
+      var sg = function(){ return srvJSON("/results/" + enc + "/sanger_package", {cache:"no-store"}); };
+      var waitSg = function(){ return sg().then(function(v){
+        if(v.state === "ready") return exp();
+        if(v.state === "error") throw new Error(v.error || "สร้างไฟล์ผลไม่สำเร็จ");
+        if(v.state === "none") return srvJSON("/results/" + enc + "/sanger_package", {method:"POST"}).then(function(){ return sleep(3000).then(waitSg); });
+        say("กำลังสร้างไฟล์ผล… " + (v.done || 0) + "/" + (v.n || "?")); return sleep(3000).then(waitSg); }); };
+      return waitSg();
+    }
+    var pk = function(){ return srvJSON("/packages/" + enc, {cache:"no-store"}); };
+    var started = false;
+    var waitPk = function(){ return pk().then(function(d){
+      var t = d.task, busy = t && (t.status === "queued" || t.status === "running");
+      if(busy){ say("กำลังสร้างไฟล์ผล… " + (t.progress ? t.progress + " %" : (t.step_label || ""))); return sleep(3000).then(waitPk); }
+      if(d.latest && d.latest.files && d.latest.files.length) return exp();
+      if(t && t.status === "error") throw new Error(t.error || "สร้างไฟล์ผลไม่สำเร็จ");
+      if(started) throw new Error("สร้างไฟล์ผลไม่สำเร็จ");
+      started = true; say("เริ่มสร้างไฟล์ผล (Download results)…");
+      return srvPost("/packages/" + enc, {}).then(function(){ return sleep(2000).then(waitPk); });
+    }); };
+    return waitPk();
+  }
+  /* finished job pages: the same two buttons for anyone logged in */
+  function srvJobExportBar(id){
+    if(!SERVER.enabled) return;
+    var j = STATE.jobs.filter(function(x){ return x.job_id === id; })[0];
+    if(!j || j.status !== "completed" || document.getElementById("srvExpBar")) return;
+    var bar = document.createElement("div");
+    bar.id = "srvExpBar"; bar.className = "note";
+    bar.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px";
+    bar.innerHTML = '<b>บันทึกผลงานนี้ลง server</b><button class="btn pri" id="sbRes">ออก Result</button>'
+      + '<button class="btn" id="sbRep">ออก Report</button>';
+    work.insertBefore(bar, work.firstChild);
+    var open = function(){ srvFinish(j, "บันทึกผลงาน " + (j.job_name || j.job_id) + " ลง server"); };
+    bar.querySelector("#sbRes").addEventListener("click", open);
+    bar.querySelector("#sbRep").addEventListener("click", open);
+  }
+  /* ═══ end LAN server mode ═════════════════════════════════════════════════ */
+
   /* ═══ boot ═════════════════════════════════════════════════════════════ */
   njBtn.addEventListener("click", function(){
     var open = njBtn.getAttribute("aria-expanded") === "true";
@@ -10916,6 +11734,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(STATE.view) go(STATE.view);
   });
 
+  function bootConsole(){
   /* Licence first: it decides which pipelines are even offered. A failure here
      leaves every pipeline locked, which is the safe direction to fail in. */
   api("/license/status").then(function(L){
@@ -10958,6 +11777,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   } else {
     NG.ready = true;
   }
+  }
+  serverInit(bootConsole);
 })();
 </script>
 </html>

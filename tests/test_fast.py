@@ -334,6 +334,10 @@ def main():
     test_report_panel_fast.main()
     FAILS.extend(test_report_panel_fast.FAILS)
     print()
+    import test_server_fast                  # LAN server mode: login, server files, log, 15-day trash, export, setup
+    test_server_fast.main()
+    FAILS.extend(test_server_fast.FAILS)
+    print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")
         return 1
