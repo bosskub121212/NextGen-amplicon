@@ -96,6 +96,12 @@ def t_auth(tmp: Path):
     check("auth: session survives a backend restart",
           SA.SessionStore(d / "sessions.json").get(tok, now=now + 120) is not None)
     check("auth: idle 13 h → expired", ss.get(tok, now=now + 120 + 13 * 3600) is None)
+    # "remember me": the login stays for 30 days of not being used (each use starts the 30 days again)
+    tr = ss.create({"name": "bi1", "role": "user"}, now=now, remember=True)
+    check("auth: remembered login survives 13 h idle", ss.get(tr, now=now + 13 * 3600) is not None)
+    check("auth: remembered login survives a restart, 29 days later",
+          SA.SessionStore(d / "sessions.json").get(tr, now=now + 13 * 3600 + 29 * 86400) is not None)
+    check("auth: remembered login unused for 31 days → expired", ss.get(tr, now=now + 13 * 3600 + 29 * 86400 + 31 * 86400) is None)
     t2 = ss.create({"name": "bi1", "role": "user"}, now=now)
     ss.drop_user("bi1")
     check("auth: drop_user ends their sessions", ss.get(t2, now=now + 1) is None)
@@ -511,6 +517,12 @@ def t_http(tmp: Path):
     r = c.post("/server/login", json={"username": "bi1", "password": "pw1"})
     check("http: login sets an HttpOnly cookie", r.status_code == 200 and "httponly" in r.headers.get("set-cookie", "").lower(),
           r.headers.get("set-cookie"))
+    check("http: without 'remember' the cookie ends with the window (no Max-Age)",
+          "max-age" not in r.headers.get("set-cookie", "").lower(), r.headers.get("set-cookie"))
+    rr = TestClient(app).post("/server/login", json={"username": "bi1", "password": "pw1", "remember": True})
+    ck = rr.headers.get("set-cookie", "").lower()
+    check("http: 'remember' keeps the cookie 30 days, still HttpOnly", rr.status_code == 200 and "max-age=2592000" in ck
+          and "httponly" in ck, ck)
     check("http: endpoints see who is asking", c.get("/jobs").json()["owner_seen"] == "bi1")
     check("http: user cannot open admin pages", c.get("/server/admin/users").status_code == 403)
     check("http: drives", [d["letter"] for d in c.get("/server/drives").json()["drives"]] == ["C", "D"])
@@ -680,6 +692,14 @@ def t_setup(tmp: Path):
     md = (ROOT / "desktop" / "SERVER-TH.md").read_text(encoding="utf-8")
     check("desktop/SERVER-TH.md: server how-to", "ใช้เป็น server ในวงแลน" in md and "server_admin.py enable" in md
           and "server_setup.ps1" in md)
+    ix = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+    check("console: server folder picker for the new-job forms (svPath button opens it, others get a button)",
+          "function srvPickFolder(" in ix and "srvPickFolder(box.value)" in ix and "📁 เลือกบน server" in ix
+          and '"svPath", "wgPath", "sgPath", "pgPath"' in ix)
+    mw = (ROOT / "desktop" / "launcher" / "MainWindow.cs").read_text(encoding="utf-8")
+    check("launcher: program window per-monitor DPI (not stretched / blurry on a scaled screen)",
+          "SetThreadDpiAwarenessContext" in (ROOT / "desktop" / "launcher" / "Ui.cs").read_text(encoding="utf-8")
+          and mw.count("Dpi.Sharp(") >= 2)
     check("desktop/SERVER-TH.md: notebook .exe how-to", "เลือก server" in md and "servers.json" in md)
     m140 = (ROOT / "desktop" / "SERVER-140-TH.md").read_text(encoding="utf-8")
     check("desktop/SERVER-140-TH.md: .140 values (Ubuntu-D, adminedge, NGS2, port check)",

@@ -97,6 +97,8 @@ namespace NgAmp
     public static class Native
     {
         [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+        // Windows 10 1607+: the DPI awareness of windows created next on this thread (returns the previous one)
+        [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);

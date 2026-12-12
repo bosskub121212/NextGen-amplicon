@@ -120,6 +120,9 @@ class UserStore:
 
 
 # ── sessions ─────────────────────────────────────────────────────────────────
+REMEMBER_DAYS = 30          # "จดจำการเข้าสู่ระบบ": the login lasts this long without being used
+
+
 class SessionStore:
     def __init__(self, path: Path, idle_hours: float = 12):
         self.path = Path(path)
@@ -150,12 +153,15 @@ class SessionStore:
         _write_json(self.path, self._s)
         self._mtime = self._file_mtime()
 
-    def create(self, user: dict, now: float | None = None) -> str:
+    def create(self, user: dict, now: float | None = None, remember: bool = False) -> str:
         now = time.time() if now is None else now
         tok = secrets.token_urlsafe(32)
+        rec = {"name": user["name"], "role": user["role"], "last_seen": now}
+        if remember:
+            rec["idle"] = REMEMBER_DAYS * 86400
         with self._lock:
             self._sync()
-            self._s[tok] = {"name": user["name"], "role": user["role"], "last_seen": now}
+            self._s[tok] = rec
             self._flush()
         return tok
 
@@ -168,7 +174,7 @@ class SessionStore:
             s = self._s.get(token)
             if not s:
                 return None
-            if now - s["last_seen"] > self.idle:
+            if now - s["last_seen"] > s.get("idle", self.idle):
                 del self._s[token]
                 self._flush()
                 return None

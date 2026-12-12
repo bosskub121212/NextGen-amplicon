@@ -64,6 +64,25 @@ namespace NgAmp
         }
     }
 
+    // ── a sharp program window on scaled screens ─────────────────────────────
+    // The exe carries no manifest (Mono's mcs does not embed one), so Windows treats it as DPI-unaware and draws
+    // its windows at 96 dpi, then stretches them on a 125-200 % screen: the page looked soft. Only the program
+    // window is made per-monitor aware (its page is drawn by WebView2 at the screen's real scale); the small
+    // fixed-layout windows (start-up, connect screen, widget) stay as they were. Windows 10 1607+; older: unchanged.
+    public static class Dpi
+    {
+        static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
+
+        // run a step that creates a window (its handle) with per-monitor DPI awareness
+        public static void Sharp(Action make)
+        {
+            IntPtr old = IntPtr.Zero;
+            try { old = Native.SetThreadDpiAwarenessContext(PerMonitorV2); } catch { }
+            try { make(); }
+            finally { if (old != IntPtr.Zero) try { Native.SetThreadDpiAwarenessContext(old); } catch { } }
+        }
+    }
+
     // ── which window the app is shown in ─────────────────────────────────────
     public static class AppView
     {
@@ -117,8 +136,11 @@ namespace NgAmp
         static bool OpenOwn()
         {
             if (!MainWindow.RuntimeReady(out Why)) return false;
-            if (main == null || main.IsDisposed) main = new MainWindow(App.PageUrl, true);
-            if (!main.Visible) main.Show();
+            Dpi.Sharp(() =>
+            {
+                if (main == null || main.IsDisposed) main = new MainWindow(App.PageUrl, true);
+                if (!main.Visible) main.Show();
+            });
             if (main.WindowState == FormWindowState.Minimized) main.WindowState = FormWindowState.Normal;
             main.Activate();
             return true;
@@ -336,7 +358,7 @@ namespace NgAmp
                 c.NewWindowRequested += (s, e) =>
                 {
                     e.Handled = true;
-                    if (Local(e.Uri)) new MainWindow(e.Uri, false).Show();
+                    if (Local(e.Uri)) { var u = e.Uri; Dpi.Sharp(() => new MainWindow(u, false).Show()); }
                     else External(e.Uri);
                 };
                 c.NavigationStarting += (s, e) =>

@@ -216,6 +216,7 @@ def status(request: Request):
 class LoginBody(BaseModel):
     username: str
     password: str
+    remember: bool = False
 
 
 @router.post("/server/login")
@@ -224,10 +225,12 @@ def login(body: LoginBody, request: Request):
     if not u:
         SL.append(S.log, body.username.strip()[:40], _ip(request), "login_failed", [])
         return _err(401, "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง")
-    tok = S.sessions.create(u)
+    tok = S.sessions.create(u, remember=body.remember)
     SL.append(S.log, u["name"], _ip(request), "login", [])
     r = JSONResponse({"user": u})
-    r.set_cookie(COOKIE, tok, httponly=True, samesite="lax", path="/")
+    # remembered: the cookie outlives the window / browser (30 days); otherwise it ends when they close
+    r.set_cookie(COOKIE, tok, httponly=True, samesite="lax", path="/",
+                 max_age=SA.REMEMBER_DAYS * 86400 if body.remember else None)
     return r
 
 

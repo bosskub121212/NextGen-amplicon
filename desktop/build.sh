@@ -41,6 +41,7 @@ mono "$OUT/coretests.exe" "http://127.0.0.1:$PORT"
 [[ "${1:-}" == "test" ]] && exit 0
 
 UI_SRC=$(ls "$L"/*.cs)
+# note: mcs accepts -win32manifest but does not embed it (the exe has no manifest); DPI is handled in code (Dpi.Sharp)
 mcs -nologo -langversion:7 -target:winexe -platform:anycpu -optimize+ -codepage:utf8 \
     -win32icon:"$L/icon.ico" -win32manifest:"$L/app.manifest" \
     -resource:"$L/logo96.png",logo96.png \

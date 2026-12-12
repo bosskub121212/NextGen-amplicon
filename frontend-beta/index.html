@@ -7757,7 +7757,16 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       doUpload(dbOpts, dbCount);
     });
     var svUse = document.getElementById("svUse");
-    if(svUse) svUse.addEventListener("click", function(){ svUseFolder(dbOpts, dbCount); });
+    if(svUse){
+      /* opens the folder picker on the server; OK fills the box and links the folder. Typing a path and
+         pressing Enter still works. */
+      svUse.addEventListener("click", function(){
+        var box = document.getElementById("svPath");
+        srvPickFolder(box.value).then(function(p){ if(p){ box.value = p; svUseFolder(dbOpts, dbCount); } });
+      });
+      document.getElementById("svPath").addEventListener("keydown", function(ev){
+        if(ev.key === "Enter") svUseFolder(dbOpts, dbCount); });
+    }
     FORM.pf = function(){ preflight(dbOpts, dbCount); };
 
     /* Input layout (ONT 16S): files that are samples, or a MinKNOW delivery
@@ -10434,6 +10443,15 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       +   'background:var(--bg,#fff);color:inherit;font:inherit}'
       + '.srv-card .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}'
       + '.srv-err{color:#c0392b;font-size:13px;min-height:18px;margin-top:8px}'
+      + '.srv-pk-crumb{font-size:13px;margin:4px 0 8px;word-break:break-all}.srv-pk-crumb a{color:var(--accent,#0f6b74)}'
+      + '.srv-pk-list{border:1px solid var(--line,#ddd);border-radius:10px;height:min(380px,50vh);overflow:auto;padding:4px}'
+      + '.srv-pk-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:7px;cursor:pointer;font-size:14px}'
+      + '.srv-pk-row:hover,.srv-pk-row:focus{background:var(--accent-soft,rgba(15,107,116,.1));outline:none}'
+      + '.srv-pk-row.file{cursor:default;opacity:.55;font-size:13px}.srv-pk-row.file:hover{background:none}'
+      + '.srv-pk-meta{margin-left:auto;font-size:12px;opacity:.7}'
+      + '.srv-pk-sel{margin-top:10px;font-size:13px;word-break:break-all}'
+      + '.srv-card label.srv-rem{display:flex;align-items:center;gap:8px;font-size:13px;margin:12px 0 0;opacity:.9;cursor:pointer}'
+      + '.srv-card label.srv-rem input{width:auto;margin:0;padding:0}'
       + '.srv-me{display:flex;align-items:center;gap:8px;font-size:12px;margin-right:6px}'
       + '.srv-me b{font-weight:600}'
       + '.srv-tbl{border-collapse:collapse;font-size:13px}.srv-tbl th{text-align:left;font-weight:600;padding:8px 14px;opacity:.75}'
@@ -10483,6 +10501,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '<form id="srvLoginF" autocomplete="on">'
       + '<label for="srvU">ชื่อผู้ใช้</label><input id="srvU" name="username" autocomplete="username" required>'
       + '<label for="srvP">รหัสผ่าน</label><input id="srvP" name="password" type="password" autocomplete="current-password" required>'
+      + '<label class="srv-rem"><input type="checkbox" id="srvRem" checked> จดจำการเข้าสู่ระบบในเครื่องนี้ (30 วัน)</label>'
       + '<div class="srv-err" id="srvErr"></div>'
       + '<div class="row"><button class="btn primary" type="submit" id="srvGo">เข้าสู่ระบบ</button></div>'
       + '</form>');
@@ -10493,7 +10512,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       var btn = ov.querySelector("#srvGo"), err = ov.querySelector("#srvErr");
       btn.disabled = true; err.textContent = "";
       fetch("/server/login", {method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({username: ov.querySelector("#srvU").value.trim(), password: ov.querySelector("#srvP").value})})
+        body: JSON.stringify({username: ov.querySelector("#srvU").value.trim(), password: ov.querySelector("#srvP").value,
+                              remember: !!(ov.querySelector("#srvRem") || {}).checked})})
         .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {ok:r.ok, j:j}; }); })
         .then(function(x){
           btn.disabled = false;
@@ -10610,10 +10630,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '<div class="panel"><div class="sechdr" style="flex-wrap:wrap;gap:8px"><div id="fsCrumb" class="mono" style="font-size:13px"></div>'
       + '<div id="fsTools" style="display:flex;gap:6px;flex-wrap:wrap">'
         + '<button class="btn" id="fsMk">+ โฟลเดอร์ใหม่</button>'
-        + '<button class="btn pri" id="fsUpF">⬆ ส่งไฟล์จาก NB</button>'
+        + '<button class="btn pri" id="fsUpF">⬆ ส่งไฟล์จากเครื่องนี้</button>'
         + '<button class="btn" id="fsUpD">⬆ ส่งทั้งโฟลเดอร์</button>'
         + '<button class="btn" id="fsRen">เปลี่ยนชื่อ</button>'
-        + '<button class="btn" id="fsDown">⬇ ดึงมา NB</button>'
+        + '<button class="btn" id="fsDown">⬇ ดึงมาเครื่องนี้</button>'
         + '<button class="btn" id="fsUse">▶ ใช้เป็น input</button>'
         + '<button class="btn danger" id="fsDel">🗑 ลบ</button>'
         + '<input type="file" id="fsInF" multiple hidden><input type="file" id="fsInD" webkitdirectory directory multiple hidden>'
@@ -10691,7 +10711,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         }).join("");
         box.innerHTML = rows ? '<table class="srv-tbl" style="width:100%"><thead><tr><th><input type="checkbox" id="fsAll"></th>'
           + '<th>ชื่อ</th><th style="text-align:right">ขนาด</th><th>แก้ไขล่าสุด</th></tr></thead><tbody>' + rows + '</tbody></table>'
-          : '<div class="skel">โฟลเดอร์ว่าง — ลากไฟล์มาวาง หรือกด ส่งไฟล์จาก NB</div>';
+          : '<div class="skel">โฟลเดอร์ว่าง — ลากไฟล์มาวาง หรือกด ส่งไฟล์จากเครื่องนี้</div>';
         var all = document.getElementById("fsAll");
         if(all) all.addEventListener("change", function(){
           Array.prototype.forEach.call(box.querySelectorAll("[data-sel]"), function(c){ c.checked = all.checked;
@@ -10814,6 +10834,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   }
   /* The new-job forms read a server folder from their path box; fill the one this form has. */
   function srvApplyPrefill(){
+    srvDecoratePick();
     if(!SERVER.prefill) return;
     var tries = 0, v = SERVER.prefill;
     SERVER.prefill = "";
@@ -10822,6 +10843,108 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         .filter(Boolean)[0];
       if(el){ el.value = v; el.focus(); el.style.outline = "2px solid var(--accent)"; return; }
       if(++tries < 30) setTimeout(poll, 100);
+    })();
+  }
+
+  /* ── pick a folder on the server (new-job forms): browse drives / folders, OK fills the path box ── */
+  var PICK_IDS = ["svPath", "wgPath", "sgPath", "pgPath"];
+  var PICK_LAST = "";                                    /* the folder picked last time, to start there again */
+  function srvPickFolder(start){
+    return new Promise(function(done){
+      var cur = "";
+      var ov = srvModal(
+          '<h3>เลือกโฟลเดอร์บน server' + (SERVER.nickname ? ' — ' + esc(SERVER.nickname) : '') + '</h3>'
+        + '<p>คลิกโฟลเดอร์เพื่อเปิดเข้าไป เมื่ออยู่ในโฟลเดอร์ที่ต้องการแล้ว กด <b>ตกลง</b></p>'
+        + '<div class="srv-pk-crumb" id="pkCrumb"></div>'
+        + '<div class="srv-pk-list" id="pkList"><div class="skel">กำลังโหลด…</div></div>'
+        + '<div class="srv-pk-sel">ใช้โฟลเดอร์: <b class="mono" id="pkSel">—</b></div>'
+        + '<div class="row"><button class="btn" id="pkNo">ยกเลิก</button>'
+        + '<button class="btn pri" id="pkOk" disabled>ตกลง</button></div>', true);
+      function close(v){ document.removeEventListener("keydown", onKey); ov.remove(); done(v); }
+      function onKey(ev){ if(ev.key === "Escape") close(null); }
+      document.addEventListener("keydown", onKey);
+      ov.querySelector("#pkNo").addEventListener("click", function(){ close(null); });
+      ov.querySelector("#pkOk").addEventListener("click", function(){ if(cur){ PICK_LAST = cur; close(cur); } });
+      ov.addEventListener("click", function(ev){
+        var a = ev.target.closest("[data-pk]");
+        if(a){ ev.preventDefault(); load(a.getAttribute("data-pk")); }
+      });
+      ov.addEventListener("keydown", function(ev){
+        var a = ev.target.closest && ev.target.closest("[data-pk]");
+        if(a && (ev.key === "Enter" || ev.key === " ")){ ev.preventDefault(); load(a.getAttribute("data-pk")); }
+      });
+      function crumb(path){
+        var parts = path ? path.replace(/\\+$/, "").split("\\").filter(Boolean) : [], acc = "";
+        var h = '<a href="#" data-pk="">ไดรฟ์ทั้งหมด</a>';
+        parts.forEach(function(x, i){
+          acc = i === 0 ? x + "\\" : winJoin(acc, x);
+          h += ' › <a href="#" data-pk="' + esc(acc) + '">' + esc(x) + '</a>';
+        });
+        ov.querySelector("#pkCrumb").innerHTML = h;
+      }
+      function load(path, fallback){
+        var box = ov.querySelector("#pkList");
+        box.innerHTML = '<div class="skel">กำลังโหลด…</div>';
+        srvJSON(path ? "/server/files?path=" + encodeURIComponent(path) : "/server/drives", {cache:"no-store"}).then(function(d){
+          cur = path ? (d.path || path) : "";
+          crumb(cur);
+          ov.querySelector("#pkSel").textContent = cur || "— (เลือกไดรฟ์ก่อน)";
+          ov.querySelector("#pkOk").disabled = !cur;
+          if(!path){
+            box.innerHTML = (d.drives || []).map(function(v){
+              return '<div class="srv-pk-row" data-pk="' + esc(v.path) + '" tabindex="0" role="button">💽 <b>' + esc(v.letter) + ':</b>'
+                + '<span class="srv-pk-meta">' + (v.total ? "ว่าง " + fmtSize(v.free) + " จาก " + fmtSize(v.total) : "") + '</span></div>';
+            }).join("") || '<div class="skel">ไม่พบไดรฟ์</div>';
+            return;
+          }
+          var es = d.entries || [];
+          var dirs = es.filter(function(e){ return e.type === "dir"; }), files = es.filter(function(e){ return e.type !== "dir"; });
+          var h = dirs.map(function(e){
+            return '<div class="srv-pk-row" data-pk="' + esc(winJoin(cur, e.name)) + '" tabindex="0" role="button">📁 ' + esc(e.name) + '</div>';
+          }).join("");
+          if(files.length){
+            h += files.slice(0, 8).map(function(e){
+              return '<div class="srv-pk-row file">📄 ' + esc(e.name) + '<span class="srv-pk-meta">' + fmtSize(e.size) + '</span></div>';
+            }).join("");
+            if(files.length > 8) h += '<div class="srv-pk-row file">… อีก ' + (files.length - 8) + ' ไฟล์</div>';
+          }
+          box.innerHTML = h || '<div class="skel">โฟลเดอร์ว่าง</div>';
+        }).catch(function(e){
+          if(fallback !== undefined) return load(fallback);
+          box.innerHTML = '<div class="skel">เปิดโฟลเดอร์นี้ไม่ได้ — ' + esc(e.message || e) + '</div>';
+        });
+      }
+      /* start at the path already in the box, else the last pick, else the drive list */
+      var first = (start || "").trim() || PICK_LAST;
+      load(first, first ? "" : undefined);
+    });
+  }
+  /* server mode: a "choose on the server" button beside every server-folder box of the new-job forms */
+  function srvDecoratePick(){
+    if(!SERVER.enabled) return;
+    var tries = 0;
+    (function poll(){
+      var found = false;
+      PICK_IDS.forEach(function(id){
+        var el = document.getElementById(id);
+        if(!el) return;
+        found = true;
+        if(id === "svPath" || el.getAttribute("data-pickready")) return;   /* svPath: its own button opens the picker */
+        el.setAttribute("data-pickready", "1");
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "btn"; b.textContent = "📁 เลือกบน server";
+        b.style.marginLeft = "8px"; b.style.flex = "0 0 auto";
+        el.parentNode.style.display = "flex";
+        el.parentNode.insertBefore(b, el.nextSibling);
+        b.addEventListener("click", function(){
+          srvPickFolder(el.value).then(function(p){
+            if(!p) return;
+            el.value = p;
+            el.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true}));    /* = its Use this folder */
+          });
+        });
+      });
+      if(!found && ++tries < 30) setTimeout(poll, 100);
     })();
   }
 
