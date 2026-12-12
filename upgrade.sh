@@ -74,6 +74,15 @@ if [[ -z "$CONDA_BASE" ]] && command -v conda >/dev/null 2>&1; then CONDA_BASE="
 env_has() { [[ -n "$CONDA_BASE" && -e "$CONDA_BASE/envs/$1/bin/$2" ]]; }
 env_any() { [[ -n "$CONDA_BASE" ]] && ls -d "$CONDA_BASE"/envs/$1 >/dev/null 2>&1; }
 
+dbpfx() {   # dbpfx <key> <suffix> -> the registered index PREFIX when <prefix><suffix> (or the path) exists
+  [[ -f "$DBP" ]] || return 0
+  python3 - "$DBP" "$1" "$2" <<'PY' 2>/dev/null
+import json, os, sys
+v = json.load(open(sys.argv[1])).get(sys.argv[2])
+if isinstance(v, str) and v and (os.path.exists(v + sys.argv[3]) or os.path.exists(v)):
+    print(v)
+PY
+}
 dbkey() {   # dbkey <key> -> the registered path if it exists on disk, else nothing
   [[ -f "$DBP" ]] || return 0
   python3 - "$DBP" "$1" <<'PY' 2>/dev/null
@@ -242,7 +251,7 @@ if [[ $SKIP_DBS == 0 ]]; then
     if [[ ${#WM[@]} -eq 0 ]]; then ok "ONT WGS databases (GTDB, Bakta, CheckM2, NCBI 16S type)"
     else miss "ONT WGS databases — missing: ${WM[*]}"; add wgsdbs; fi
     if [[ $READTAX == 1 ]]; then
-      if [[ -n "$(dbkey readtax_centrifuge)" || -n "$(dbkey readtax_gottcha2)" ]]; then ok "read-based taxonomy databases"
+      if [[ -n "$(dbpfx readtax_centrifuge .1.cfr)" || -n "$(dbpfx readtax_centrifuge .1.cf)" || -n "$(dbpfx readtax_gottcha2 .tax.tsv)" ]]; then ok "read-based taxonomy databases"
       else miss "read-based taxonomy (Centrifuge / GOTTCHA2, 40–80 GB)"; add readtax; fi
     fi
   fi
@@ -316,7 +325,7 @@ fi
 export PATH="$CONDA_BASE/bin:$PATH"
 SOLVER="$CONDA_BASE/bin/conda"; [[ -x "$CONDA_BASE/bin/mamba" ]] && SOLVER="$CONDA_BASE/bin/mamba"
 has_todo amptools && run "ngamp-amp (BLAST, FastQC, fastp, Krona)" bash "$APP/setup_amplicon_report.sh"
-has_todo rpkgs && run "R packages" bash -c "bash '$APP/install_extensions.sh' && bash '$APP/install_lulu.sh' && Rscript '$APP/backend/r_scripts/install_packages.R'"
+has_todo rpkgs && run "R packages" bash -c "bash '$APP/install_extensions.sh'; bash '$APP/install_lulu.sh'; Rscript '$APP/backend/r_scripts/install_packages.R'; bash '$APP/setup_amplicon_report.sh'; Rscript -e 'p <- c(\"dada2\",\"phyloseq\",\"vegan\",\"lulu\",\"eulerr\",\"microbiomeutilities\"); m <- p[!vapply(p, requireNamespace, logical(1), quietly = TRUE)]; if (length(m)) { cat(\"still missing:\", m, \"\\n\"); quit(status = 1) }'"
 has_todo emu && run "emu" "$SOLVER" create -y -n emu -c conda-forge -c bioconda python=3.11 emu=3.4.5 "pandas<2.2" "numpy<2" minimap2
 has_todo picrust2 && run "picrust2" "$SOLVER" create -y -n picrust2 -c bioconda -c conda-forge picrust2
 has_todo qiime2 && run "QIIME2" bash "$APP/setup_qiime2.sh"

@@ -34,7 +34,25 @@ from pydantic import BaseModel
 router = APIRouter(prefix="/qiime2", tags=["qiime2"])
 
 # ─── Config ──────────────────────────────────────────────────────────────────
-QIIME2_ENV    = os.getenv("QIIME2_ENV", "qiime2-amplicon-2024.5")
+def pick_env(names: list) -> str:
+    """The newest qiime2-amplicon-<release> environment present; none → the release setup_qiime2.sh installs."""
+    import re as _re
+    found = sorted((n for n in names if _re.fullmatch(r"qiime2-amplicon(-\d{4}\.\d+)?", n)),
+                   key=lambda n: tuple(int(x) for x in n.rsplit("-", 1)[1].split(".")) if n[-1].isdigit() else (0,))
+    return found[-1] if found else "qiime2-amplicon-2024.10"
+
+
+def _conda_env_names() -> list:
+    names = []
+    for base in (os.environ.get("CONDA_PREFIX_1"), os.environ.get("MAMBA_ROOT_PREFIX"),
+                 str(Path.home() / "miniconda3"), str(Path.home() / "miniforge3"), str(Path.home() / "mambaforge"),
+                 str(Path.home() / "anaconda3")):
+        if base and (Path(base) / "envs").is_dir():
+            names += [p.name for p in (Path(base) / "envs").iterdir() if p.is_dir()]
+    return names
+
+
+QIIME2_ENV    = os.getenv("QIIME2_ENV") or pick_env(_conda_env_names())
 BASE_DIR      = Path(__file__).parent
 RESULTS_DIR   = BASE_DIR / "results"
 UPLOAD_DIR    = BASE_DIR / "uploads"

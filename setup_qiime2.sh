@@ -22,17 +22,17 @@ info() { echo -e "${CYAN}  ℹ${NC}  $1"; }
 warn() { echo -e "${YELLOW}  ⚠${NC}  $1"; }
 step() { echo -e "\n${BOLD}${CYAN}══ $1 ══${NC}"; }
 
-# QIIME2 version to install — update this if a newer version is available
-# Check available: mamba search -c conda-forge "qiime2-amplicon" | tail -10
-QIIME2_VERSION="${QIIME2_VERSION:-}"   # leave empty for latest
-QIIME2_ENV="qiime2-amplicon${QIIME2_VERSION:+-${QIIME2_VERSION}}"
-QIIME2_ENV="${QIIME2_ENV:-qiime2-amplicon}"
+# QIIME2 release — installed from the official environment file of the amplicon distribution (there is no
+# "qiime2-amplicon" package on conda-forge; that is what failed with "does not exist").
+QIIME2_RELEASE="${QIIME2_RELEASE:-2024.10}"
+QIIME2_ENV="${QIIME2_ENV:-qiime2-amplicon-${QIIME2_RELEASE}}"
+QIIME2_YML_URL="https://data.qiime2.org/distro/amplicon/qiime2-amplicon-${QIIME2_RELEASE}-py310-linux-conda.yml"
 
 echo ""
 echo -e "${BOLD}${CYAN}"
 echo "  ╔══════════════════════════════════════════════════════════╗"
 echo "  ║    NextGen-Amplicon — QIIME2 Environment Setup          ║"
-echo "  ║    QIIME2 2024.5 + R visualization packages             ║"
+echo "  ║    QIIME2 amplicon ${QIIME2_RELEASE} + R visualization packages     ║"
 echo "  ╚══════════════════════════════════════════════════════════╝"
 echo -e "${NC}"
 
@@ -61,16 +61,19 @@ else
 fi
 
 # ── Check if QIIME2 env already exists ───────────────────────────────
-step "QIIME2 2024.5 environment"
-if conda env list | grep -q "^${QIIME2_ENV}"; then
+step "QIIME2 ${QIIME2_RELEASE} environment (${QIIME2_ENV})"
+if conda env list | grep -qE "^${QIIME2_ENV}[[:space:]]"; then
   ok "Environment '${QIIME2_ENV}' already exists — skipping"
 else
-  info "Creating QIIME2 conda environment via conda-forge (30–60 min)..."
-  PKG="qiime2-amplicon${QIIME2_VERSION:+=}${QIIME2_VERSION}"
-  mamba create -n "$QIIME2_ENV" -y \
-    -c conda-forge \
-    -c bioconda \
-    "$PKG"
+  info "Downloading the QIIME2 ${QIIME2_RELEASE} environment file"
+  YML="$(mktemp --suffix=.yml)"
+  if ! { curl -fsSL "$QIIME2_YML_URL" -o "$YML" || wget -q "$QIIME2_YML_URL" -O "$YML"; }; then
+    echo "ERROR: could not download $QIIME2_YML_URL (internet / proxy?)"
+    exit 1
+  fi
+  info "Creating ${QIIME2_ENV} from it (30–60 min, ~4 GB)..."
+  mamba env create -n "$QIIME2_ENV" --file "$YML" -y || conda env create -n "$QIIME2_ENV" --file "$YML"
+  rm -f "$YML"
   ok "QIIME2 environment created"
 fi
 
