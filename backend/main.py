@@ -233,6 +233,7 @@ class RunParams(BaseModel):
     wgs_short_min_q:      int   = 20       # Illumina: fastp sliding-window mean quality
     wgs_min_contig:       int   = 500      # Illumina-only: shortest SPAdes contig kept
     wgs_short_polish:     bool  = True     # hybrid: Polypolish + Pypolca with the Illumina reads
+    wgs_assembler:        str   = "default"  # default | unicycler | both (bacteria, Illumina-only / hybrid) — v2.58
     wgs_kingdom:          str   = "bacteria"  # bacteria | fungi (ITS + type material, BUSCO, AUGUSTUS)
     wgs_busco_lineage:    str   = "fungi"  # fungi: compleasm / BUSCO lineage
     wgs_augustus_species: str   = "auto"   # fungi: AUGUSTUS model; auto = from the genus
@@ -1562,6 +1563,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                 "--min_contig", str(max(200, int(params.wgs_min_contig or 500)))]
         if not params.wgs_short_polish:
             cmd += ["--skip_short_polish"]
+        cmd += ["--assembler", params.wgs_assembler if params.wgs_assembler in ("unicycler", "both") else "default"]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
                            ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
                            ("--skip_cgview", params.wgs_run_cgview)):

@@ -6,7 +6,8 @@ out_dir/<sample>/ gets eight numbered folders (the lab's layout) holding that sa
 result files, plus tables the app derives from them:
 
     1.QcReads            read_statistics.tsv (before / after filtering); Illumina: fastp report + table
-    2.Assembly           assembly FASTA + graph + Flye info, assembly_statistics.tsv (QUAST-style)
+    2.Assembly           assembly FASTA + graph + Flye info, assembly_statistics.tsv (QUAST-style),
+                         QUAST/ (report + Icarus), Other_assembler/ (Unicycler comparison)
     3.Completeness       CheckM2 quality report (fungi: BUSCO genes, compleasm)
     4.Taxonomy           identification.tsv, Contig-based Taxonomy/, 16S/, MLST/, Phylogeny/,
                          Read-based Taxonomy/ (readtax.py), TYGS/ (tygs.py) when present
@@ -172,6 +173,15 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
              [[k, v] for k, v in assembly_stats(asm)])
     take(f"{S}_assembly_graph.gfa", "2.Assembly")
     take("flye_assembly_info.txt", "2.Assembly")
+    qd = sd / "quast"                              # v2.58: QUAST (report + Icarus viewer)
+    if (qd / "report.tsv").is_file():
+        for f in ("report.html", "report.tsv", "report.txt", "report.pdf", "transposed_report.tsv", "icarus.html"):
+            if (qd / f).is_file():
+                _put(qd / f, F["2.Assembly"] / "QUAST" / f)
+        if (qd / "icarus_viewers").is_dir():
+            _copy_tree(qd / "icarus_viewers", F["2.Assembly"] / "QUAST" / "icarus_viewers")
+    if (sd / "other_assembler").is_dir():          # v2.58: the assembler that was not picked
+        _copy_tree(sd / "other_assembler", F["2.Assembly"] / "Other_assembler")
     if res.get("contigs"):
         keys = ["contig", "length", "gc", "depth", "circular", "type"]
         _tsv(F["2.Assembly"] / "contigs.tsv", keys, [[c.get(k, "") for k in keys] for c in res["contigs"]])

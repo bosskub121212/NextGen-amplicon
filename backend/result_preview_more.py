@@ -208,8 +208,18 @@ def build_wgs(run_dir: Path) -> dict:
             for c in (r.get("contigs") or [])[:30]:
                 rows.append([r["sample"], c.get("contig", ""), c.get("type", ""), _fmt(c.get("length")),
                              f"{c.get('gc', '')}", "yes" if c.get("circular") else "no"])
-        return [_table("Contigs (2.Assembly/contigs.tsv)", ["Sample", "Contig", "Type", "Length", "GC %", "Circular"],
-                       rows)], ""
+        items = []
+        for r in R:                                           # v2.58: QUAST, both assemblies in a comparison
+            q = r.get("quast") or {}
+            if q.get("labels"):
+                sel = (r.get("assembler_choice") or {}).get("selection") or {}
+                items.append(_table(f"QUAST — {r['sample']}" + (f" · {sel['reason']}" if sel.get("reason") else ""),
+                                    ["Metric"] + list(q["labels"]),
+                                    [[row[0]] + [f"{v:,}" if isinstance(v, int) else f"{v:,.2f}" if isinstance(v, float) else str(v)
+                                                    for v in row[1:]]
+                                     for row in q.get("rows", [])]))
+        return items + [_table("Contigs (2.Assembly/contigs.tsv)", ["Sample", "Contig", "Type", "Length", "GC %",
+                                                                    "Circular"], rows)], ""
     S.add("assembly", "2.Assembly", assembly)
 
     def taxonomy():

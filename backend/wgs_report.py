@@ -895,11 +895,69 @@ def _seq_data(r, rq, fq, ri, a) -> str:
     return "".join(out)
 
 
+def _qv(v) -> str:
+    if isinstance(v, int):
+        return f"{v:,}"
+    if isinstance(v, float):
+        return f"{v:,.2f}"
+    return esc(str(v)) if v not in (None, "") else "—"
+
+
+def section_quast(r: dict) -> str:
+    """v2.58: the QUAST table (metrics × assemblies) and, in a comparison, which assembly was used and why —
+    the decision is printed even when QUAST is missing."""
+    q = r.get("quast") or {}
+    out = []
+    if q.get("labels"):
+        ref = q.get("reference")
+        cap = (f"QUAST{(' ' + esc(q['version'])) if q.get('version') else ''} — "
+               + (f"reference: <i>{esc(ref.get('organism', ''))}</i> {esc(ref.get('accession', ''))}" if ref else
+                  "no reference genome was found, so only the statistics without reference are shown")
+               + ". Full report: 2.Assembly/QUAST/report.html.")
+        out += ["<h3>Assembly quality (QUAST)</h3>",
+                tbl(["Metric"] + [esc(x) for x in q["labels"]], [[esc(row[0])] + [_qv(v) for v in row[1:]]
+                                                               for row in q.get("rows", [])], caption=cap, left=(0,))]
+    ch = r.get("assembler_choice") or {}
+    if ch.get("selection"):
+        sel = ch["selection"]
+        out.append(f"<p><b>Assembly used:</b> {esc(sel.get('reason_en') or sel.get('reason', ''))} "
+                   f"(the other assembly: 2.Assembly/Other_assembler/).</p>")
+    elif ch.get("note"):
+        out.append(f"<p>{esc(ch['note'])}</p>")
+    return "".join(out)
+
+
+def _methods_unicycler_quast(ok: list, tv) -> str:
+    """Methods: QUAST when it ran; Unicycler and the selection rule only for samples that used them."""
+    uni = [r for r in ok if (r.get("assembler_choice") or {}).get("applied") in ("unicycler", "both")]
+    has_q = any((r.get("quast") or {}).get("labels") for r in ok)
+    parts = []
+    if uni:
+        polished = any(r.get("seq_mode") == "hybrid" and (r.get("assembler_choice") or {}).get("uni_polish")
+                       for r in uni)
+        parts.append(f"Illumina-only and hybrid bacterial samples were also assembled with Unicycler{tv('unicycler')} "
+                     "(Wick et al. 2017)" + (" — hybrid samples from the Illumina reads with the filtered long reads"
+                                             if any(r.get("seq_mode") == "hybrid" for r in uni) else "")
+                     + (", then polished with Polypolish and Pypolca like the Flye assembly" if polished else "") + ".")
+        if any((r.get("assembler_choice") or {}).get("applied") == "both" for r in uni):
+            parts.append("When both assemblers were run, the assembly used for every later step was chosen by, in "
+                         "order: a circular chromosome in one assembly only; CheckM2 completeness higher by at least "
+                         "1 percentage point; fewer contigs; otherwise the Flye / SPAdes assembly.")
+    if has_q:
+        parts.append(f"Assemblies were evaluated with QUAST{tv('quast.py')} (Gurevich et al. 2013) against the "
+                     "closest reference genome when one was found, with the run's minimum contig length.")
+    return ("<p><b>" + ("Unicycler and QUAST" if uni else "QUAST") + "</b>: " + " ".join(parts) + "</p>") if parts else ""
+
+
 def _asm_text(r, a, asm_in) -> str:
     out = []
     # assembly
     out.append("<h3>Assembly</h3>")
-    if asm_in:
+    if r.get("assembler") == "Unicycler":
+        how = ("<p>Unicycler from the Illumina reads"
+               + (" with the long reads bridging the repeats" if r.get("seq_mode") == "hybrid" else "")
+               + f", followed by {esc(a.get('polish') or r.get('polish', '') or 'no further polishing')}. ")
+    elif asm_in:
         how = "<p>Supplied assembly, analysed as given. "
     elif r.get("seq_mode") == "short":
         how = ("<p>SPAdes (<span class='mono'>--isolate</span>) from the trimmed Illumina reads; contigs "
@@ -931,6 +989,7 @@ def _asm_text(r, a, asm_in) -> str:
                    'missing, so a 16S gene, the aligned share in ANI, CheckM2 completeness and AMR / '
                    'virulence genes can be under-reported, and genes the isolate has but the reference '
                    'lacks are absent altogether.</div>')
+    out.append(section_quast(r))
     return "".join(out)
 
 
@@ -1551,6 +1610,9 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                   "with e ≤ 0.01, COG mapped to its functional category.")
     if ex:
         body.append("<p><b>Typing trees, CARD, COG and genome maps</b>: " + " ".join(ex) + "</p>")
+    _mq = _methods_unicycler_quast(ok, tv)
+    if _mq:
+        body.append(_mq)
     dbrows = [[esc(k), f"<span class='mono'>{esc(Path(p).name if p else ('bundled default' if k == 'amrfinder_db' else 'not configured'))}</span>"]
               for k, p in dbs.items()]
     if any((r.get("cog") or {}).get("status") == "ok" for r in ok):

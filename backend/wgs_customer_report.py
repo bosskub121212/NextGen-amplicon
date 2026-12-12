@@ -27,6 +27,8 @@ REFS = {
     "flye": "Kolmogorov M, Yuan J, Lin Y, Pevzner PA. (2019). Assembly of long, error-prone reads using repeat graphs. Nature Biotechnology 37:540–546.",
     "medaka": "Oxford Nanopore Technologies. medaka: sequence correction provided by ONT Research (software).",
     "fastp": "Chen S, Zhou Y, Chen Y, Gu J. (2018). fastp: an ultra-fast all-in-one FASTQ preprocessor. Bioinformatics 34:i884–i890.",
+    "unicycler": "Wick RR, Judd LM, Gorrie CL, Holt KE. (2017). Unicycler: resolving bacterial genome assemblies from short and long sequencing reads. PLoS Computational Biology 13:e1005595.",
+    "quast": "Gurevich A, Saveliev V, Vyahhi N, Tesler G. (2013). QUAST: quality assessment tool for genome assemblies. Bioinformatics 29:1072-1075.",
     "spades": "Prjibelski A, Antipov D, Meleshko D, Lapidus A, Korobeynikov A. (2020). Using SPAdes de novo assembler. Current Protocols in Bioinformatics 70:e102.",
     "bwa": "Li H. (2013). Aligning sequence reads, clone sequences and assembly contigs with BWA-MEM. arXiv:1303.3997.",
     "polypolish": "Wick RR, Holt KE. (2022). Polypolish: short-read polishing of long-read bacterial genome assemblies. PLoS Computational Biology 18:e1009802.",
@@ -338,6 +340,12 @@ def s_assembly(S, res, root, used) -> str:
                "structure and the Illumina reads correct its remaining small errors")
     else:
         how = f"was assembled using Flye{pol_t}"
+    if res.get("assembler") == "Unicycler":
+        used.difference_update({"flye", "medaka", "spades"})
+        used.add("unicycler")
+        how = ("was assembled using Unicycler from the Illumina reads"
+               + (" with the long reads bridging the repeats" if res.get("seq_mode") == "hybrid" else "")
+               + (f", polished with {esc(res['short_polish'])}" if res.get("short_polish") else ""))
     if res.get("input_type") == "assembly":
         used.discard("flye")
         used.discard("medaka")
@@ -354,10 +362,26 @@ def s_assembly(S, res, root, used) -> str:
         o.append(f"<p><b>Note:</b> {npct:.1f}% of this sequence is N (unresolved bases), as in a reference-"
                  "mapping consensus; genes inside those stretches are missing, so 16S, completeness and "
                  "AMR / virulence results may be incomplete.</p>")
-    o.append(_tbl(["Statistics without reference", f"{esc(S)}_assembly"],
-                  [[esc(k), f"{v:,}" if isinstance(v, int) else f"{v:.2f}"] for k, v in WP.assembly_stats(fa)],
-                  "t narrow"))
-    o.append('<p class="cap">Table 1. Assembly statistics (computed by the app in the way QUAST reports them).</p>')
+    q = res.get("quast") or {}
+    ch = res.get("assembler_choice") or {}
+    if ch.get("selection"):
+        used.add("unicycler")
+        o.append(f"<p>Two assemblers were compared (Flye / SPAdes and Unicycler): {esc(ch['selection'].get('reason_en') or ch['selection']['reason'])}. "
+                 "The other assembly is delivered in 2.Assembly/Other_assembler.</p>")
+    if q.get("labels"):
+        used.add("quast")
+        fmt_ = lambda v: f"{v:,}" if isinstance(v, int) else f"{v:,.2f}" if isinstance(v, float) else esc(str(v))  # noqa
+        o.append(_tbl(["Metric"] + [esc(x) for x in q["labels"]],
+                      [[esc(row[0])] + [fmt_(v) for v in row[1:]] for row in q.get("rows", [])], "t narrow"))
+        ref = q.get("reference")
+        o.append(f'<p class="cap">Table 1. Assembly statistics (QUAST{(" " + esc(q["version"])) if q.get("version") else ""}; '
+                 + (f'reference: {esc(ref.get("organism", ""))} {esc(ref.get("accession", ""))}' if ref else
+                    "no reference genome — statistics without reference") + ').</p>')
+    else:
+        o.append(_tbl(["Statistics without reference", f"{esc(S)}_assembly"],
+                      [[esc(k), f"{v:,}" if isinstance(v, int) else f"{v:.2f}"] for k, v in WP.assembly_stats(fa)],
+                      "t narrow"))
+        o.append('<p class="cap">Table 1. Assembly statistics (computed by the app in the way QUAST reports them).</p>')
     return "".join(o) + results("2.Assembly")
 
 

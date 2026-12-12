@@ -185,6 +185,8 @@ if [[ $SKIP_WGS == 0 ]]; then
   env_has ngamp-typing cgview && env_has ngamp-typing prodigal && env_has ngamp-typing COGclassifier || W+=(ngamp-typing)
   env_has ngamp-short spades.py && env_has ngamp-short polypolish && env_has ngamp-short pypolca || W+=(ngamp-short)
   env_has ngamp-fungi compleasm && env_has ngamp-fungi augustus || W+=(ngamp-fungi)
+  env_has ngamp-unicycler unicycler || W+=(ngamp-unicycler)
+  env_has ngamp-quast quast.py || W+=(ngamp-quast)
   if [[ ${#W[@]} -eq 0 ]]; then ok "WGS — Flye, Medaka, SPAdes, Polypolish / Pypolca, Bakta, MOB-suite, CheckM2, phylogeny, core-gene tree / COG / CGView"
   else miss "ONT WGS — missing: ${W[*]}"; add wgstools; fi
 fi

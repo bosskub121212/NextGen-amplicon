@@ -2596,6 +2596,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       row("Genome size / Flye coverage", (p.wgs_genome_size || "auto") + " / " + (p.wgs_asm_coverage === 0 ? "all reads" : (p.wgs_asm_coverage + "x")));
       if(p.wgs_kingdom === "fungi")
         row("Organism", "fungi · BUSCO " + (p.wgs_busco_lineage || "fungi") + " · AUGUSTUS " + (p.wgs_augustus_species || "auto"));
+      if(p.wgs_assembler && p.wgs_assembler !== "default")
+        row("Assembler", p.wgs_assembler === "both" ? "Flye/SPAdes + Unicycler (compared, QUAST)" : "Unicycler");
       row("Read type",           p.wgs_read_type);
       if(p.wgs_short_min_len !== undefined)
         row("Illumina (fastp · SPAdes · hybrid polish)", "≥ " + p.wgs_short_min_len + " bp, 3′ trim Q" + p.wgs_short_min_q
@@ -8794,7 +8796,11 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
            ["nano-raw", "--nano-raw (R9.4.1 / fast basecalling)"],
            ["pacbio-hifi", "--pacbio-hifi (PacBio HiFi / CCS)"],
            ["pacbio-raw", "--pacbio-raw (PacBio CLR subreads)"]]],
-         ["wgs_min_contig", "Illumina-only samples: minimum contig (SPAdes)", "int", "500", "bp — short-read samples are assembled with SPAdes --isolate"]
+         ["wgs_min_contig", "Illumina-only samples: minimum contig (SPAdes)", "int", "500", "bp — short-read samples are assembled with SPAdes --isolate"],
+         ["wgs_assembler", "วิธีประกอบจีโนม (Assembler) — แบคทีเรีย, Illumina / hybrid", "select", "default", [
+           ["default", "วิธีเดิม (Flye / SPAdes)"],
+           ["unicycler", "Unicycler"],
+           ["both", "เทียบทั้งสองวิธี (Flye/SPAdes + Unicycler, QUAST — ใช้ตัวที่ดีกว่า; ใช้เวลาประกอบจีโนมราว 2 เท่า)"]]]
        ]},
       {n:3, title:"Polishing", why:"Nanopore assemblies are polished with Medaka (the bacterial model also corrects errors at methylated sites). Hybrid samples are then polished with their Illumina reads — Polypolish, then Pypolca. PacBio HiFi needs no polishing.",
        fields:[

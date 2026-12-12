@@ -334,6 +334,10 @@ def main():
     test_report_panel_fast.main()
     FAILS.extend(test_report_panel_fast.FAILS)
     print()
+    import test_wgs_asm_fast                 # WGS: Unicycler (alone / compared) + QUAST
+    test_wgs_asm_fast.main()
+    FAILS.extend(test_wgs_asm_fast.FAILS)
+    print()
     import test_server_fast                  # LAN server mode: login, server files, log, 15-day trash, export, setup
     test_server_fast.main()
     FAILS.extend(test_server_fast.FAILS)

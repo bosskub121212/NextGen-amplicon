@@ -77,6 +77,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wgs_taxonomy as WT  # noqa: E402
 import wgs_extras as WX  # noqa: E402
 import wgs_fungi as WF  # noqa: E402
+import wgs_assemblers as WA  # noqa: E402
 WF.bind(sys.modules[__name__])          # wgs_fungi uses this module's find_tool / run / warn
 
 __version__ = "1.3.0"
@@ -537,6 +538,9 @@ TOOL_ENVS = {
                                                            "COGclassifier")},
     # short reads + hybrid polishing (setup_wgs.sh: ngamp-short)
     **{t: ["ngamp-short"] for t in ("fastp", "spades.py", "bwa", "polypolish", "pypolca")},
+    # second assembler + assembly QC (setup_wgs.sh: ngamp-unicycler, ngamp-quast) — v2.58
+    "unicycler": ["ngamp-unicycler"],
+    **{t: ["ngamp-quast"] for t in ("quast.py", "quast")},
     # fungal isolates (setup_wgs.sh: ngamp-fungi)
     **{t: ["ngamp-fungi"] for t in ("compleasm", "augustus", "miniprot")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
@@ -1893,6 +1897,147 @@ def fungal_identification(S, asm, seqs_by_contig, res, args, dbp, sdir, wdir, lo
     return ident, ts_res, None
 
 
+class UnicyclerFailed(Exception):
+    pass
+
+
+def _wanted_assembler(mode: str, fungi: bool, requested: str) -> str:
+    """Unicycler only for bacterial Illumina-only and hybrid samples; everything else uses the current method."""
+    if requested in ("unicycler", "both") and mode in ("short", "hybrid") and not fungi:
+        return requested
+    return "default"
+
+
+def _unicycler_step(S: str, sr: dict, long_reads, lsig: str, wdir: Path, args, logs: Path, P,
+                    mode: str) -> tuple[Path, dict, str]:
+    """Unicycler (Illumina-only, or hybrid with the filtered long reads); hybrid assemblies get the same
+    Polypolish + Pypolca as the current method when the run polishes. Raises UnicyclerFailed."""
+    uc = find_tool("unicycler")
+    if not uc:
+        raise UnicyclerFailed("Unicycler is not installed (bash ~/r16s-app/setup_wgs.sh --tools-only)")
+    od = wdir / "unicycler"
+    sig = _sig([sr["sig"], lsig if long_reads else "", args.min_contig, "unicycler"])
+    if not is_done(wdir, "unicycler", sig) or not (od / "assembly.fasta").exists():
+        clear_done(wdir, "unicycler_polish", "post")
+        P(0.20, "Assembling with Unicycler" + (" (hybrid)" if long_reads else ""))
+        if od.exists():
+            shutil.rmtree(od, ignore_errors=True)
+        rc = run(uc, WA.unicycler_args(sr, long_reads, od, args.threads, args.min_contig), logs / "unicycler.log",
+                 timeout=12 * 3600)
+        if rc != 0 or not (od / "assembly.fasta").exists():
+            raise UnicyclerFailed(f"exit {rc} — see logs/unicycler.log in the work folder")
+        mark_done(wdir, "unicycler", sig)
+    recs, info = WA.parse_unicycler_fasta(od / "assembly.fasta", args.min_contig)
+    if not recs:
+        raise UnicyclerFailed(f"no contig ≥ {args.min_contig} bp")
+    draft = od / "contigs.filtered.fasta"
+    write_fasta(draft, recs)
+    lab = ""
+    if mode == "hybrid" and not args.skip_short_polish:
+        pw = wdir / "unicycler_polish"
+        pw.mkdir(exist_ok=True)
+        psig = _sig([sig, sr["sig"], "polypolish+pypolca"])
+        hp = pw / "final.fasta"
+        if is_done(wdir, "unicycler_polish", psig) and hp.exists():
+            lab = (pw / ".label").read_text() if (pw / ".label").exists() else ""
+            draft = hp
+        else:
+            pol, lab = short_polish(draft, sr, pw, args, logs, P)
+            if pol:
+                shutil.copy(pol, hp)
+                (pw / ".label").write_text(lab)
+                mark_done(wdir, "unicycler_polish", psig)
+                draft = hp
+    return draft, info, lab
+
+
+def _contig_rows(draft: Path, info: dict, fungi: bool) -> list[dict]:
+    """The step-5 contig dicts of a draft (length, depth, circular → chromosome / plasmid labels)."""
+    rows = []
+    for name, seq in sorted(read_fasta(draft), key=lambda r: -len(r[1])):
+        fi = info.get(name.split()[0], {})
+        rows.append({"contig": name.split()[0], "length": len(seq), "gc": round(gc_pct(seq), 2),
+                     "depth": fi.get("cov", ""), "circular": bool(fi.get("circular")),
+                     "repeat": bool(fi.get("repeat"))})
+    (WF.classify_contigs_fungi if fungi else classify_contigs)(rows)
+    return rows
+
+
+def _circular_chromosome(rows: list[dict]) -> bool:
+    return any(c.get("type") == "chromosome" and c.get("circular") for c in rows)
+
+
+def _compare_assemblies(S: str, cur_label: str, cur: tuple, uni: tuple, fungi: bool, wdir: Path, sdir: Path,
+                        args, dbp: dict, logs: Path, P) -> dict:
+    """"both": CheckM2 on the two drafts, the written rule picks one, the other is kept for the customer.
+    cur / uni: (draft FASTA, contig info). Returns {sel, pick_uni, other}."""
+    rows = {}
+    ck = {}
+    for lab, (draft, info) in ((cur_label, cur), ("Unicycler", uni)):
+        rows[lab] = [c for c in _contig_rows(draft, info, fungi) if c["length"] >= args.min_contig]
+        ck[lab] = {}
+        if not args.skip_checkm2:
+            cdir = wdir / "compare" / lab
+            cdir.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(cdir / "checkm2_in", ignore_errors=True)     # never score a previous draft
+            P(0.40, f"Comparing assemblies (CheckM2 · {lab})")
+            ck[lab] = run_checkm2(draft, cdir, dbp.get("checkm2_db", ""), args.threads,
+                                  logs / "checkm2_compare.log", cache=wdir / ".cache_compare" / lab) or {}
+    sel = WA.choose_assembly(
+        {"label": cur_label, "circular_chromosome": _circular_chromosome(rows[cur_label]),
+         "completeness": ck[cur_label].get("completeness"), "contigs": len(rows[cur_label])},
+        {"label": "Unicycler", "circular_chromosome": _circular_chromosome(rows["Unicycler"]),
+         "completeness": ck["Unicycler"].get("completeness"), "contigs": len(rows["Unicycler"])})
+    log(f"  [{S}] {sel['reason']}")
+    pick_uni = sel["picked"] == "unicycler"
+    o_path, o_label = (cur[0], cur_label) if pick_uni else (uni[0], "Unicycler")
+    odir = sdir / "other_assembler"
+    odir.mkdir(parents=True, exist_ok=True)
+    o_fa = odir / f"{S}_{o_label.lower()}_assembly.fasta"
+    shutil.copy(o_path, o_fa)
+    if o_label == "Unicycler" and (wdir / "unicycler" / "assembly.gfa").exists():
+        shutil.copy(wdir / "unicycler" / "assembly.gfa", odir / f"{S}_unicycler_assembly.gfa")
+    return {"sel": sel, "pick_uni": pick_uni, "other": {"label": o_label, "fasta": f"other_assembler/{o_fa.name}"}}
+
+
+def _apply_unicycler(res: dict, mode: str, u_lab: str) -> None:
+    """The sample's assembly is Unicycler's: assembler / polish fields describe it, not Flye's / SPAdes'."""
+    res["assembler"] = "Unicycler"
+    res["polish"] = (f"{u_lab} (short reads)" if u_lab else
+                     "none (Unicycler: SPAdes graph" + (" bridged with the long reads)" if mode == "hybrid" else ")"))
+    if u_lab:
+        res["short_polish"] = u_lab
+    else:
+        res.pop("short_polish", None)
+
+
+def _quast_step(S: str, asms: list, ref, ref_info, wdir: Path, sdir: Path, args, logs: Path):
+    """QUAST on the sample's assembly (and the other assembler's in a comparison), against the closest
+    reference when there is one. Missing / failing QUAST → None (reports keep the app's own statistics)."""
+    q = find_tool("quast.py") or find_tool("quast")
+    if not q:
+        warn(f"[{S}] QUAST not installed — assembly statistics computed by the app (setup_wgs.sh --tools-only)")
+        return None
+    od = sdir / "quast"
+    sig = _sig([[file_md5(p) for p, _l in asms], [l_ for _p, l_ in asms],
+                (ref_info or {}).get("accession", ""), args.min_contig])
+    if not is_done(wdir, "quast", sig) or not (od / "report.tsv").exists():
+        if od.exists():
+            shutil.rmtree(od, ignore_errors=True)
+        rc = run(q, WA.quast_args(asms, od, args.threads, args.min_contig, ref), logs / "quast.log", timeout=2 * 3600)
+        if rc != 0 or not (od / "report.tsv").exists():
+            warn(f"[{S}] QUAST failed (exit {rc}) — see logs/quast.log; the app's own statistics are used")
+            return None
+        mark_done(wdir, "quast", sig)
+    rep = WA.parse_quast_report(od / "report.tsv")
+    if not rep:
+        return None
+    rep.update({"reference": ({"accession": (ref_info or {}).get("accession", ""),
+                               "organism": (ref_info or {}).get("organism", "")} if ref else None),
+                "dir": "quast", "version": tool_version("quast.py") or tool_version("quast")})
+    return rep
+
+
 def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                    pct0: float, pct1: float, input_dir: Path) -> dict:
     S = g["sample"]
@@ -1921,6 +2066,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     if mode in ("long", "hybrid"):
         res["long_kind"] = long_kind
     res["seq_label"] = group_summary(g)
+    want = _wanted_assembler(mode, fungi, getattr(args, "assembler", "default"))
     sr = None
     filt = None
     if mode in ("short", "hybrid"):
@@ -1932,6 +2078,10 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         draft_final, flye_info, sig = supplied_assembly(g, input_dir, wdir, res, P)
         qsig = msig = sig
         flye_dir, med_dir = wdir / "flye", wdir / "medaka"
+    elif mode == "short" and want == "unicycler":       # Unicycler alone: SPAdes runs only if it fails
+        draft_final, flye_info = None, {}
+        qsig = msig = sr["sig"]
+        flye_dir, med_dir = wdir / "spades", wdir / "medaka"
     elif mode == "short":
         draft_final, flye_info, sig = run_spades(sr, wdir, args, logs, P)
         qsig = msig = sig
@@ -1987,118 +2137,171 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
             warn(f"[{S}] read GC has more than one peak ({pk}) — the culture may be mixed "
                  "or contaminated; check species ID and CheckM2 contamination")
 
-        # ── 3. Flye ──────────────────────────────────────────────────────────────
-        gsize_txt = args.genome_size if args.genome_size != "auto" else "5m"
-        gsize = parse_size(gsize_txt) or 5_000_000
-        cov_est = filt_prof["bases"] / gsize
-        if cov_est < (10 if long_kind == "pacbio-hifi" else 20):
-            warn(f"[{S}] only ~{cov_est:.0f}x coverage of a {human_bp(gsize)} genome after "
-                 "filtering — expect a fragmented assembly")
-        ri = res["run_info"]
-        read_type = args.read_type
-        if long_kind.startswith("pacbio"):
-            want = "pacbio-hifi" if long_kind == "pacbio-hifi" else "pacbio-raw"
-            if not read_type.startswith("pacbio"):
-                read_type = want
-        elif read_type.startswith("pacbio"):
-            read_type = "auto"                      # a PacBio setting does not fit ONT reads
-        if read_type == "auto":
-            hq = ri.get("chemistry", "").startswith("R10") or ri.get("accuracy") == "sup" \
-                or raw_prof["mean_q"] >= 15
-            read_type = "nano-hq" if hq else "nano-raw"
-        flye_dir = wdir / "flye"
-        fsig = _sig([qsig, read_type, gsize_txt, args.asm_coverage, args.flye_meta])
-        res["flye_mode"] = read_type
-        if not is_done(wdir, "flye", fsig) or not (flye_dir / "assembly.fasta").exists():
-            clear_done(wdir, "medaka", "post")
-            P(0.08, f"Assembling with Flye (--{read_type}, ~{cov_est:.0f}x)")
-            if flye_dir.exists():
-                shutil.rmtree(flye_dir, ignore_errors=True)
-            fargs = [f"--{read_type}", filt, "--out-dir", flye_dir, "--threads", args.threads]
-            if args.asm_coverage > 0 and cov_est > args.asm_coverage * 1.5:
-                fargs += ["--genome-size", gsize_txt, "--asm-coverage", args.asm_coverage]
-            if args.flye_meta:
-                fargs += ["--meta"]
-            rc = run(flye, fargs, logs / "flye.log", timeout=12 * 3600)
-            if rc != 0 or not (flye_dir / "assembly.fasta").exists():
-                raise StepFailed("Flye assembly failed — see logs/flye.log in the work folder")
-            mark_done(wdir, "flye", fsig)
-        flye_info = parse_flye_info(flye_dir / "assembly_info.txt")
+        def _current_long():
+            """Flye → Medaka (→ Polypolish + Pypolca for hybrids): the current long-read method."""
+            # ── 3. Flye ──────────────────────────────────────────────────────────────
+            gsize_txt = args.genome_size if args.genome_size != "auto" else "5m"
+            gsize = parse_size(gsize_txt) or 5_000_000
+            cov_est = filt_prof["bases"] / gsize
+            if cov_est < (10 if long_kind == "pacbio-hifi" else 20):
+                warn(f"[{S}] only ~{cov_est:.0f}x coverage of a {human_bp(gsize)} genome after "
+                     "filtering — expect a fragmented assembly")
+            ri = res["run_info"]
+            read_type = args.read_type
+            if long_kind.startswith("pacbio"):
+                want = "pacbio-hifi" if long_kind == "pacbio-hifi" else "pacbio-raw"
+                if not read_type.startswith("pacbio"):
+                    read_type = want
+            elif read_type.startswith("pacbio"):
+                read_type = "auto"                      # a PacBio setting does not fit ONT reads
+            if read_type == "auto":
+                hq = ri.get("chemistry", "").startswith("R10") or ri.get("accuracy") == "sup" \
+                    or raw_prof["mean_q"] >= 15
+                read_type = "nano-hq" if hq else "nano-raw"
+            flye_dir = wdir / "flye"
+            fsig = _sig([qsig, read_type, gsize_txt, args.asm_coverage, args.flye_meta])
+            res["flye_mode"] = read_type
+            if not is_done(wdir, "flye", fsig) or not (flye_dir / "assembly.fasta").exists():
+                clear_done(wdir, "medaka", "post")
+                P(0.08, f"Assembling with Flye (--{read_type}, ~{cov_est:.0f}x)")
+                if flye_dir.exists():
+                    shutil.rmtree(flye_dir, ignore_errors=True)
+                fargs = [f"--{read_type}", filt, "--out-dir", flye_dir, "--threads", args.threads]
+                if args.asm_coverage > 0 and cov_est > args.asm_coverage * 1.5:
+                    fargs += ["--genome-size", gsize_txt, "--asm-coverage", args.asm_coverage]
+                if args.flye_meta:
+                    fargs += ["--meta"]
+                rc = run(flye, fargs, logs / "flye.log", timeout=12 * 3600)
+                if rc != 0 or not (flye_dir / "assembly.fasta").exists():
+                    raise StepFailed("Flye assembly failed — see logs/flye.log in the work folder")
+                mark_done(wdir, "flye", fsig)
+            flye_info = parse_flye_info(flye_dir / "assembly_info.txt")
 
-        # ── 4. Medaka ────────────────────────────────────────────────────────────
-        med_dir = wdir / "medaka"
-        msig = _sig([fsig, args.medaka_model, args.medaka_bacteria, args.skip_medaka,
-                     args.medaka_max_cov])
-        polished = med_dir / "consensus.fasta"
-        if long_kind != "ont":
-            res["polish"] = ("none — Flye consensus (HiFi reads are accurate enough)"
-                             if long_kind == "pacbio-hifi" else
-                             "none — Flye consensus (no polisher for PacBio CLR here; add Illumina "
-                             "reads for hybrid polishing)")
-            draft_final = flye_dir / "assembly.fasta"
-        elif args.skip_medaka:
-            res["polish"] = "skipped (by setting)"
-            draft_final = flye_dir / "assembly.fasta"
-        elif is_done(wdir, "medaka", msig) and polished.exists():
-            res["polish"] = (wdir / ".medaka_label").read_text() if \
-                (wdir / ".medaka_label").exists() else "medaka"
-            draft_final = polished
-        else:
-            clear_done(wdir, "post")
-            draft_len = sum(len(s) for _, s in read_fasta(flye_dir / "assembly.fasta"))
-            med_reads = filt
-            cov = filt_prof["bases"] / max(1, draft_len)
-            fl = find_tool("filtlong")
-            if fl and args.medaka_max_cov > 0 and cov > args.medaka_max_cov * 1.2:
-                P(0.45, f"Sub-sampling reads to {args.medaka_max_cov}x for polishing")
-                med_reads = wdir / "reads.medaka.fastq.gz"
-                tmpfq = wdir / "reads.medaka.fastq"
-                rc = run(fl, ["--target_bases", int(draft_len * args.medaka_max_cov),
-                              "--min_length", args.min_read_len, filt], logs / "filtlong.log",
-                         stdout_to=tmpfq)
-                if rc == 0 and tmpfq.exists() and tmpfq.stat().st_size > 0:
-                    with open(tmpfq, "rb") as src, gzip.open(med_reads, "wb", 1) as dst:
-                        shutil.copyfileobj(src, dst, 8 << 20)
-                    tmpfq.unlink()
-                else:
-                    med_reads = filt
-            P(0.48, "Polishing with Medaka")
-            cons, label = run_medaka(med_reads, flye_dir / "assembly.fasta", med_dir,
-                                     args.threads, args.medaka_model, args.medaka_bacteria and not fungi,
-                                     logs / "medaka.log")
-            if med_reads != filt and med_reads.exists():
-                med_reads.unlink()
-            if cons:
-                res["polish"] = f"medaka ({label})"
-                draft_final = cons
-                (wdir / ".medaka_label").write_text(res["polish"])
-                mark_done(wdir, "medaka", msig)
-            else:
-                res["polish"] = f"none — medaka {label}"
+            # ── 4. Medaka ────────────────────────────────────────────────────────────
+            med_dir = wdir / "medaka"
+            msig = _sig([fsig, args.medaka_model, args.medaka_bacteria, args.skip_medaka,
+                         args.medaka_max_cov])
+            polished = med_dir / "consensus.fasta"
+            if long_kind != "ont":
+                res["polish"] = ("none — Flye consensus (HiFi reads are accurate enough)"
+                                 if long_kind == "pacbio-hifi" else
+                                 "none — Flye consensus (no polisher for PacBio CLR here; add Illumina "
+                                 "reads for hybrid polishing)")
                 draft_final = flye_dir / "assembly.fasta"
-
-        # ── 4b. hybrid: short-read polishing (Polypolish + Pypolca) ─────────
-        if mode == "hybrid" and not args.skip_short_polish:
-            hsig = _sig([msig, sr["sig"], "polypolish+pypolca"])
-            hp = wdir / "srpolish" / "final.fasta"
-            if is_done(wdir, "srpolish", hsig) and hp.exists():
-                lab = (wdir / ".srpolish_label").read_text() if (wdir / ".srpolish_label").exists() else ""
-                draft_final = hp
+            elif args.skip_medaka:
+                res["polish"] = "skipped (by setting)"
+                draft_final = flye_dir / "assembly.fasta"
+            elif is_done(wdir, "medaka", msig) and polished.exists():
+                res["polish"] = (wdir / ".medaka_label").read_text() if \
+                    (wdir / ".medaka_label").exists() else "medaka"
+                draft_final = polished
             else:
                 clear_done(wdir, "post")
-                pol, lab = short_polish(draft_final, sr, wdir, args, logs, P)
-                if pol:
-                    shutil.copy(pol, hp)
+                draft_len = sum(len(s) for _, s in read_fasta(flye_dir / "assembly.fasta"))
+                med_reads = filt
+                cov = filt_prof["bases"] / max(1, draft_len)
+                fl = find_tool("filtlong")
+                if fl and args.medaka_max_cov > 0 and cov > args.medaka_max_cov * 1.2:
+                    P(0.45, f"Sub-sampling reads to {args.medaka_max_cov}x for polishing")
+                    med_reads = wdir / "reads.medaka.fastq.gz"
+                    tmpfq = wdir / "reads.medaka.fastq"
+                    rc = run(fl, ["--target_bases", int(draft_len * args.medaka_max_cov),
+                                  "--min_length", args.min_read_len, filt], logs / "filtlong.log",
+                             stdout_to=tmpfq)
+                    if rc == 0 and tmpfq.exists() and tmpfq.stat().st_size > 0:
+                        with open(tmpfq, "rb") as src, gzip.open(med_reads, "wb", 1) as dst:
+                            shutil.copyfileobj(src, dst, 8 << 20)
+                        tmpfq.unlink()
+                    else:
+                        med_reads = filt
+                P(0.48, "Polishing with Medaka")
+                cons, label = run_medaka(med_reads, flye_dir / "assembly.fasta", med_dir,
+                                         args.threads, args.medaka_model, args.medaka_bacteria and not fungi,
+                                         logs / "medaka.log")
+                if med_reads != filt and med_reads.exists():
+                    med_reads.unlink()
+                if cons:
+                    res["polish"] = f"medaka ({label})"
+                    draft_final = cons
+                    (wdir / ".medaka_label").write_text(res["polish"])
+                    mark_done(wdir, "medaka", msig)
+                else:
+                    res["polish"] = f"none — medaka {label}"
+                    draft_final = flye_dir / "assembly.fasta"
+
+            # ── 4b. hybrid: short-read polishing (Polypolish + Pypolca) ─────────
+            if mode == "hybrid" and not args.skip_short_polish:
+                hsig = _sig([msig, sr["sig"], "polypolish+pypolca"])
+                hp = wdir / "srpolish" / "final.fasta"
+                if is_done(wdir, "srpolish", hsig) and hp.exists():
+                    lab = (wdir / ".srpolish_label").read_text() if (wdir / ".srpolish_label").exists() else ""
                     draft_final = hp
-                    (wdir / ".srpolish_label").write_text(lab)
-                    mark_done(wdir, "srpolish", hsig)
-            if lab:
-                old = res.get("polish", "")
-                res["polish"] = (f"{lab} (short reads)" + (f"; long-read polishing: {old}" if old else "")
-                                 if not old or old.startswith(("none", "skipped")) else
-                                 f"{old} + {lab} (short reads)")
-                res["short_polish"] = lab
-            msig = _sig([msig, hsig, bool(lab)])
+                else:
+                    clear_done(wdir, "post")
+                    pol, lab = short_polish(draft_final, sr, wdir, args, logs, P)
+                    if pol:
+                        shutil.copy(pol, hp)
+                        draft_final = hp
+                        (wdir / ".srpolish_label").write_text(lab)
+                        mark_done(wdir, "srpolish", hsig)
+                if lab:
+                    old = res.get("polish", "")
+                    res["polish"] = (f"{lab} (short reads)" + (f"; long-read polishing: {old}" if old else "")
+                                     if not old or old.startswith(("none", "skipped")) else
+                                     f"{old} + {lab} (short reads)")
+                    res["short_polish"] = lab
+                msig = _sig([msig, hsig, bool(lab)])
+            return draft_final, flye_info, flye_dir, med_dir, msig
+
+        if want == "unicycler":                   # Unicycler alone: Flye runs only if it fails
+            draft_final, flye_info, flye_dir, med_dir, msig = None, {}, wdir / "flye", wdir / "medaka", qsig
+        else:
+            draft_final, flye_info, flye_dir, med_dir, msig = _current_long()
+
+    # ── 4c. Unicycler (alone, or compared with the current method) — v2.58 ─────
+    asm_graph = None
+    choice = {"requested": getattr(args, "assembler", "default"), "applied": want, "used": "", "compared": False,
+              "note": "", "selection": None, "other": None}
+    if choice["requested"] != "default" and want == "default":
+        choice["note"] = WA.UNICYCLER_NA
+        log(f"  [{S}] {WA.UNICYCLER_NA}")
+    if want in ("unicycler", "both"):
+        try:
+            u_draft, u_info, u_lab = _unicycler_step(S, sr, filt if mode == "hybrid" else None, qsig, wdir,
+                                                     args, logs, P, mode)
+        except UnicyclerFailed as e:
+            u_draft = None
+            if want == "unicycler":
+                choice["note"] = f"Unicycler ล้มเหลว — ใช้ Flye/SPAdes แทน: {e}"
+                warn(f"[{S}] {choice['note']}")
+                if mode == "short":
+                    draft_final, flye_info, sig = run_spades(sr, wdir, args, logs, P)
+                    qsig = msig = sig
+                    res["assembler"] = "SPAdes"
+                    res["polish"] = "none (SPAdes consensus of the short reads)"
+                else:
+                    draft_final, flye_info, flye_dir, med_dir, msig = _current_long()
+            else:
+                choice["note"] = f"ไม่มีการเปรียบเทียบ (Unicycler ล้มเหลว: {e})"
+                warn(f"[{S}] {choice['note']}")
+        if u_draft is not None:
+            choice["uni_polish"] = u_lab
+            pick_uni = want == "unicycler"
+            if want == "both":
+                cur_label = res.get("assembler") or ("SPAdes" if mode == "short" else "Flye")
+                cmp_ = _compare_assemblies(S, cur_label, (draft_final, flye_info), (u_draft, u_info), fungi, wdir,
+                                           sdir, args, dbp, logs, P)
+                pick_uni = cmp_["pick_uni"]
+                choice.update({"compared": True, "selection": cmp_["sel"], "other": cmp_["other"]})
+            if pick_uni:
+                draft_final, flye_info = u_draft, u_info
+                _apply_unicycler(res, mode, u_lab)
+                asm_graph = wdir / "unicycler" / "assembly.gfa"
+    if args.assembler != "default" and draft_final is not None:
+        # Run again re-uses later steps only when the same assembly was picked
+        msig = _sig([msig, "assembler", args.assembler, file_md5(draft_final)])
+    choice["used"] = res.get("assembler") or ("supplied" if asm_input else "SPAdes" if mode == "short" else "Flye")
+    res["assembler_choice"] = choice
 
     # ── 5. final assembly + contig table ─────────────────────────────────────
     P(0.70, "Assembly QC")
@@ -2122,8 +2325,14 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         shutil.copy(flye_dir / "assembly_info.txt", sdir / "flye_assembly_info.txt")
     if (flye_dir / "assembly_graph.gfa").exists() and not asm_input:
         shutil.copy(flye_dir / "assembly_graph.gfa", sdir / f"{S}_assembly_graph.gfa")
-    if mode == "short" and (flye_dir / "assembly_graph_with_scaffolds.gfa").exists():
+    if mode == "short" and (flye_dir / "assembly_graph_with_scaffolds.gfa").exists() and asm_graph is None:
         shutil.copy(flye_dir / "assembly_graph_with_scaffolds.gfa", sdir / f"{S}_assembly_graph.gfa")
+    if asm_graph is not None:                     # Unicycler picked: its graph, not Flye's / SPAdes'
+        for stale in (sdir / "flye_assembly_info.txt", sdir / f"{S}_assembly_graph.gfa"):
+            if stale.exists():
+                stale.unlink()
+        if asm_graph.exists():
+            shutil.copy(asm_graph, sdir / f"{S}_assembly_graph.gfa")
     lens = [c["length"] for c in contigs]
     chrom = next((c for c in contigs if c["type"] == "chromosome"), None)
     tot = sum(lens) or 1
@@ -2432,6 +2641,15 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     res["assembly"]["putative_plasmids"] = sum(1 for c in contigs
                                                if c["type"] == "plasmid (putative)")
 
+    # ── 7d. QUAST (every sample; both assemblies in a comparison) — v2.58 ─────
+    P(0.87, "Assembly QC (QUAST)")
+    q_ref = Path(map_ref["path"]) if map_ref and map_ref.get("path") and Path(map_ref["path"]).exists() else None
+    q_asms = [(asm, f"{S}_{res['assembler_choice'].get('used') or 'assembly'}")]
+    oth = res["assembler_choice"].get("other")
+    if oth and (sdir / oth["fasta"]).exists():
+        q_asms.append((sdir / oth["fasta"], f"{S}_{oth['label']}"))
+    res["quast"] = _quast_step(S, q_asms, q_ref, map_ref if q_ref else None, wdir, sdir, args, logs)
+
     # ── 5b. CheckM2 (bacteria) / BUSCO with compleasm (fungi) ─────────────────
     if fungi and not args.skip_checkm2:
         P(0.88, f"Completeness (BUSCO {args.busco_lineage}, compleasm)")
@@ -2657,6 +2875,9 @@ def parse_args(argv=None):
     p.add_argument("--short_min_q", type=int, default=20,
                    help="fastp: sliding-window (--cut_right) mean quality; bases < Q15 count as low")
     p.add_argument("--min_contig", type=int, default=500, help="SPAdes: shortest contig kept")
+    p.add_argument("--assembler", choices=["default", "unicycler", "both"], default="default",
+                   help="bacteria, Illumina-only / hybrid samples: the current method (SPAdes / Flye), Unicycler, "
+                        "or both compared (QUAST, CheckM2) with the better one used")
     p.add_argument("--kingdom", default="bacteria", choices=["bacteria", "fungi"],
                    help="fungi: ITS + type-material genomes for the species, BUSCO (compleasm) for "
                         "completeness, AUGUSTUS genes; the bacterial typing / AMR / plasmid steps are left out")
@@ -2820,7 +3041,8 @@ def main(argv=None) -> int:
               "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "filtlong",
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
               "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier",
-              "fastp", "spades.py", "bwa", "polypolish", "pypolca", "compleasm", "augustus"):
+              "fastp", "spades.py", "bwa", "polypolish", "pypolca", "compleasm", "augustus",
+              "unicycler", "quast.py"):
         v = tool_version(t)
         if v:
             versions[t] = v
@@ -2830,6 +3052,10 @@ def main(argv=None) -> int:
         return 3
     if any(g.get("mode") in ("short", "hybrid") for g in groups) and "fastp" not in versions:
         log("ERROR: fastp not found — run setup_wgs.sh to add the short-read tools (ngamp-short)")
+        return 3
+    if getattr(args, "assembler", "default") != "default" and getattr(args, "kingdom", "bacteria") != "fungi" \
+            and any(g.get("mode") in ("short", "hybrid") for g in groups) and "unicycler" not in versions:
+        log("ERROR: Unicycler not found — ติดตั้ง Unicycler ก่อน: bash ~/r16s-app/setup_wgs.sh --tools-only")
         return 3
     if any(g.get("mode") == "short" for g in groups) and "spades.py" not in versions:
         log("ERROR: SPAdes not found — run setup_wgs.sh to add the short-read tools (ngamp-short)")

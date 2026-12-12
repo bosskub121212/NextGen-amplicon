@@ -38,6 +38,8 @@
 #    ngamp-short fastp spades bwa polypolish pypolca
 #              (Illumina reads: QC / trimming, SPAdes assembly of short-read-only samples,
 #               short-read polishing of hybrid long + short assemblies)
+#    ngamp-unicycler unicycler      (second assembler: Illumina-only / hybrid bacteria, v2.58)
+#    ngamp-quast quast              (assembly QC report on every sample, v2.58)
 #    ngamp-fungi compleasm augustus
 #              (fungal isolates: BUSCO completeness, gene prediction)
 #    ngamp-typing prodigal hmmer cgview cogclassifier
@@ -188,6 +190,24 @@ if [[ $DO_TOOLS == 1 ]]; then
     "${SOLVER[@]}" create -y -n ngamp-short "${CH[@]}" python=3.11 fastp spades bwa polypolish pypolca \
       || warn "ngamp-short create failed — Illumina-only and hybrid samples cannot run (Nanopore / PacBio / assemblies still can)"
   fi
+  # Unicycler and QUAST (v2.58) — own envs; a failure only removes the Unicycler option / the QUAST table
+  for pair in "ngamp-unicycler:unicycler:unicycler" "ngamp-quast:quast:quast.py"; do
+    e=${pair%%:*}; rest=${pair#*:}; pkg=${rest%%:*}; probe=${rest#*:}
+    if has "$e" "$probe"; then
+      ok "$e: $probe present"
+    else
+      [[ -d "$CONDA_BASE/envs/$e" ]] && { info "rebuilding incomplete $e"; \
+        "${SOLVER[@]}" env remove -y -n "$e" >/dev/null 2>&1 || true; }
+      info "creating $e ($pkg — a few minutes)"
+      if [[ "$e" == ngamp-unicycler ]]; then
+        "${SOLVER[@]}" create -y -n ngamp-unicycler "${CH[@]}" unicycler \
+          || warn "ngamp-unicycler create failed — the Unicycler assembler option will be refused"
+      else
+        "${SOLVER[@]}" create -y -n ngamp-quast "${CH[@]}" "quast>=5.2" python=3.11 \
+          || warn "ngamp-quast create failed — reports keep the app's own assembly statistics"
+      fi
+    fi
+  done
   # fungal isolates — own env; a failure here only skips BUSCO / gene prediction for fungi
   FG_PROBES=(compleasm augustus)
   FMISS=0
@@ -545,7 +565,7 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          ngamp-phylo:minimap2 ngamp-phylo:samtools ngamp-typing:prodigal \
          ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier \
          ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca \
-         ngamp-fungi:compleasm ngamp-fungi:augustus; do
+         ngamp-fungi:compleasm ngamp-fungi:augustus ngamp-unicycler:unicycler ngamp-quast:quast.py; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then warn "$b missing ($e) — that step will be skipped"
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then
