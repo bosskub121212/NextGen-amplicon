@@ -25,7 +25,7 @@ bash update.sh
 pkill -f "uvicorn.*main:app"; bash start.sh
 ```
 
-เปิด `http://localhost:8000` บน nextapp ต้องเห็น **v2.57.0** ที่มุมขวาบน (กด Ctrl+C ในหน้าต่างนี้ได้หลังเห็นเวอร์ชันแล้ว)
+เปิด `http://localhost:8000` บน nextapp ต้องเห็น **v2.57.0** ที่มุมขวาบน ปล่อยหน้าต่าง terminal นี้ไว้ (backend รันอยู่ในนั้น) แล้วเปิด WSL อีกหน้าต่างสำหรับขั้นถัดไป
 
 ## ขั้นที่ 2 — สร้างโฟลเดอร์เก็บผลงาน (WSL)
 
@@ -95,5 +95,24 @@ cd ~/r16s-app
 venv/bin/python backend/server_admin.py disable
 pkill -f "uvicorn.*main:app"; bash start.sh
 ```
+
+---
+
+## หลังตั้งค่าเสร็จ — ใช้งานประจำ
+
+- **ไม่ต้องรัน `start.sh` เองอีก** task "NextGen-Amplicon Server" เปิด backend ให้ตอน Windows บูต แม้ยังไม่มีใคร login
+  (ถ้ารัน `start.sh` เอง มันจะปิดตัวที่ task เปิดไว้ แล้วไปรันในหน้าต่างนั้นแทน — ปิดหน้าต่างเมื่อไรโปรแกรมก็หยุด)
+- **รีสตาร์ตเครื่อง:** ไม่ต้องทำอะไร รอ 2–3 นาทีหลังเปิดเครื่อง แล้วเปิด `http://192.168.1.200:8000` ได้เลย
+- **อัปเดตโปรแกรม** (ตอนไม่มีงาน Running):
+  ```bash
+  bash ~/r16s-app/update.sh
+  pkill -f "uvicorn.*main:app"          # task หยุดเอง
+  ```
+  ```powershell
+  Start-ScheduledTask -TaskName "NextGen-Amplicon Server"     # PowerShell (Admin)
+  ```
+- **เช็กว่ารันอยู่ไหม:** `Get-ScheduledTask -TaskName "NextGen-Amplicon Server" | Select-Object TaskName, State` → `Running`
+- **คำเตือน "ไม่ปลอดภัย" ใน browser** เป็นเพราะใช้ http ธรรมดาในวงแลน (ไม่มี https) — ปกติของการใช้ภายใน
+- **กล่องเล็กมุมขวาล่างของ NextGen-Amplicon.exe บนเครื่องนี้** ทำให้ log ขึ้น `/jobs 401` ถี่ ๆ — ไม่ใช่ error (.exe ยัง login ไม่เป็น)
 
 คู่มือการใช้งานประจำวันและงาน admin อยู่ใน `desktop/SERVER-TH.md`

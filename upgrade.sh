@@ -203,8 +203,10 @@ fi
 # ── 5. R packages ────────────────────────────────────────────────────────────
 step "5. R packages"
 if command -v Rscript >/dev/null 2>&1; then
-  RMISS=$(Rscript -e 'p <- c("dada2","phyloseq","vegan","lulu","eulerr","microbiomeutilities");
-                      m <- p[!vapply(p, requireNamespace, logical(1), quietly = TRUE)]; cat(m)' 2>/dev/null)
+  RMISS=$(Rscript -e 'p <- c("dada2","phyloseq","vegan","lulu","microbiomeutilities");
+                      m <- p[!vapply(p, requireNamespace, logical(1), quietly = TRUE)];
+                      if (!any(vapply(c("venneuler","eulerr"), requireNamespace, logical(1), quietly = TRUE)))
+                        m <- c(m, "venneuler/eulerr"); cat(m)' 2>/dev/null)
   if [[ -z "$RMISS" ]]; then ok "DADA2, phyloseq, vegan, LULU, report packages"
   else miss "missing: $RMISS"; add rpkgs; fi
   info "the code step also runs install_packages.R, which adds any other package a newer version needs"
@@ -325,7 +327,7 @@ fi
 export PATH="$CONDA_BASE/bin:$PATH"
 SOLVER="$CONDA_BASE/bin/conda"; [[ -x "$CONDA_BASE/bin/mamba" ]] && SOLVER="$CONDA_BASE/bin/mamba"
 has_todo amptools && run "ngamp-amp (BLAST, FastQC, fastp, Krona)" bash "$APP/setup_amplicon_report.sh"
-has_todo rpkgs && run "R packages" bash -c "bash '$APP/install_extensions.sh'; bash '$APP/install_lulu.sh'; Rscript '$APP/backend/r_scripts/install_packages.R'; bash '$APP/setup_amplicon_report.sh'; Rscript -e 'p <- c(\"dada2\",\"phyloseq\",\"vegan\",\"lulu\",\"eulerr\",\"microbiomeutilities\"); m <- p[!vapply(p, requireNamespace, logical(1), quietly = TRUE)]; if (length(m)) { cat(\"still missing:\", m, \"\\n\"); quit(status = 1) }'"
+has_todo rpkgs && run "R packages" bash -c "bash '$APP/install_extensions.sh'; bash '$APP/install_lulu.sh'; Rscript '$APP/backend/r_scripts/install_packages.R'; bash '$APP/setup_amplicon_report.sh'; Rscript -e 'p <- c(\"dada2\",\"phyloseq\",\"vegan\",\"lulu\",\"microbiomeutilities\"); m <- p[!vapply(p, requireNamespace, logical(1), quietly = TRUE)]; if (!any(vapply(c(\"venneuler\",\"eulerr\"), requireNamespace, logical(1), quietly = TRUE))) m <- c(m, \"venneuler/eulerr\"); if (length(m)) { cat(\"still missing:\", m, \"\\n\"); quit(status = 1) }'"
 has_todo emu && run "emu" "$SOLVER" create -y -n emu -c conda-forge -c bioconda python=3.11 emu=3.4.5 "pandas<2.2" "numpy<2" minimap2
 has_todo picrust2 && run "picrust2" "$SOLVER" create -y -n picrust2 -c bioconda -c conda-forge picrust2
 has_todo qiime2 && run "QIIME2" bash "$APP/setup_qiime2.sh"

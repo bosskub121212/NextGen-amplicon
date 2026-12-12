@@ -60,6 +60,10 @@ def main():
         rp = next((ln for ln in src.splitlines() if ln.startswith("has_todo rpkgs")), "")
         check("upgrade.sh: R step also runs setup_amplicon_report.sh", "setup_amplicon_report.sh" in rp, rp)
         check("upgrade.sh: R step fails while a checked package is still missing", "quit(status = 1)" in rp, rp)
+        # Venn diagrams: venneuler OR its fallback eulerr (setup_amplicon_report.sh installs eulerr only when
+        # venneuler is missing) — demanding eulerr made a machine with venneuler "missing" for ever
+        check("upgrade.sh: R check takes venneuler or eulerr", src.count('venneuler') >= 4
+              and '"eulerr","microbiomeutilities"' not in src, "")
         # QIIME2: there is no "qiime2-amplicon" package on conda-forge; the official environment file is used
         q2 = (ROOT / "setup_qiime2.sh").read_text()
         check("setup_qiime2.sh: official QIIME2 environment file", "data.qiime2.org/distro/amplicon/qiime2-amplicon-" in q2
