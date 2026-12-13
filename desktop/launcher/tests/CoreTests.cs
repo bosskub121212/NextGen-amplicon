@@ -208,6 +208,48 @@ static class CoreTests
         Check("downloads: bad characters / empty name made safe", Downloads.Target(@"D:\out", "x:y?.txt", taken.Contains) == @"D:\out\x_y_.txt"
               && Downloads.Target(@"D:\out", "", taken.Contains) == @"D:\out\download");
 
+        // ── self-update of the exe ──
+        Check("versions: numeric compare", Versions.Compare("2.60.0", "2.59.0") > 0 && Versions.Compare("2.59.0", "2.59.0") == 0
+              && Versions.Compare("2.10.0", "2.9.9") > 0 && Versions.Compare("2.59", "2.59.0") == 0 && Versions.Compare("", "2.59.0") < 0);
+        var SHA = new string('A', 64);
+        var rel = LauncherRelease.Parse("{\"version\":\"2.60.0\",\"sha256\":\"" + SHA + "\",\"size\":1245184}");
+        Check("release info parsed (sha lower-cased)", rel.Ok && rel.Version == "2.60.0" && rel.Sha256 == new string('a', 64) && rel.Size == 1245184);
+        Check("release info: garbage / no version -> not ok", !LauncherRelease.Parse("<html>").Ok && !LauncherRelease.Parse("{\"size\":3}").Ok);
+        Check("release info: no full checksum or no size -> not ok (never install a proxy page)",
+              !LauncherRelease.Parse("{\"version\":\"2.60.0\",\"sha256\":\"abcd\",\"size\":5}").Ok
+              && !LauncherRelease.Parse("{\"version\":\"2.60.0\",\"sha256\":\"" + SHA + "\"}").Ok);
+        var gh = LauncherRelease.Parse("{\"version\":\"2.60.0\",\"sha256\":\"" + SHA + "\",\"size\":1245184}");
+        var gh2 = LauncherRelease.Parse("{\"version\":\"2.60.0\",\"sha256\":\"" + new string('b', 64) + "\",\"size\":1245184}");
+        Check("GitHub must list the same version and checksum", SelfUpdate.Confirmed(rel, gh) && !SelfUpdate.Confirmed(rel, gh2)
+              && !SelfUpdate.Confirmed(rel, null) && !SelfUpdate.Confirmed(rel, LauncherRelease.Parse("{}")));
+        Check("newer only when the server has a higher version", SelfUpdate.Newer(rel, "2.59.0") && !SelfUpdate.Newer(rel, "2.60.0")
+              && !SelfUpdate.Newer(rel, "2.61.0") && !SelfUpdate.Newer(LauncherRelease.Parse("x"), "1.0"));
+        var dir = Path.Combine(Path.GetTempPath(), "ngamp_su_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var exe = Path.Combine(dir, "NextGen-Amplicon.exe");
+        File.WriteAllText(exe, "OLD"); File.WriteAllText(exe + ".new", "NEW");
+        var err = SelfUpdate.Swap(exe, exe + ".new");
+        Check("swap: new exe in place, old kept as .old", err == null && File.ReadAllText(exe) == "NEW" && File.ReadAllText(exe + ".old") == "OLD"
+              && !File.Exists(exe + ".new"), err);
+        var rb = SelfUpdate.Rollback(exe);
+        Check("rollback: the previous version gets its name back, the new one kept as .bad", rb == null
+              && File.ReadAllText(exe) == "OLD" && File.ReadAllText(exe + ".bad") == "NEW" && !File.Exists(exe + ".old"), rb);
+        File.WriteAllText(exe + ".new", "NEW2");
+        SelfUpdate.Swap(exe, exe + ".new");
+        Check("remove .old once the new one runs", SelfUpdate.RemoveOld(exe) && !File.Exists(exe + ".old") && File.ReadAllText(exe) == "NEW2");
+        File.WriteAllText(exe + ".new", "half");
+        SelfUpdate.CleanupNew(exe);
+        Check("an unfinished download is removed at start", !File.Exists(exe + ".new"));
+        var err2 = SelfUpdate.Swap(exe, exe + ".missing");
+        Check("swap with no new file: refused, exe untouched", err2 != null && File.ReadAllText(exe) == "NEW2");
+        Check("can write beside the exe (temp folder yes)", SelfUpdate.CanWrite(dir));
+        try { Directory.Delete(dir, true); } catch { }
+        Check("args: --connect NGS1 / --local", Launch.ConnectArg(new[] { "--connect", "NGS 2" }) == "NGS 2"
+              && Launch.ConnectArg(new[] { "--pick" }) == null && Launch.ConnectArg(new[] { "--connect" }) == null);
+        Check("relaunch args: back to the same server (by address), or this PC",
+              Launch.RelaunchArgs(true, "http://192.168.1.200:8000") == "--connect \"http://192.168.1.200:8000\""
+              && Launch.RelaunchArgs(false, "") == "--local");
+
         if (args.Length > 0)                         // fake backend URL from build.sh
         {
             var b = new Backend(args[0]);
@@ -224,6 +266,16 @@ static class CoreTests
             var bc = new Backend(args[0]) { Cookie = "ngamp_session=tok123" };
             Check("backend: cookie sent -> jobs", JobsView.From(bc.Get("/srv/jobs")).Running.Count == 1);
             Check("backend: other errors are not 401", !Backend.IsUnauthorized(new Exception("x")));
+            var info = LauncherRelease.Parse(b.Get(SelfUpdate.InfoPath));
+            var d2 = Path.Combine(Path.GetTempPath(), "ngamp_dl_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(d2);
+            var dl = SelfUpdate.Download(b, info, Path.Combine(d2, "x.new"));
+            Check("download: from the server, checked against its SHA-256", info.Ok && dl == null
+                  && File.ReadAllText(Path.Combine(d2, "x.new")) == "EXE-BYTES", dl);
+            info.Sha256 = "00";
+            var bad = SelfUpdate.Download(b, info, Path.Combine(d2, "y.new"));
+            Check("download: wrong checksum -> refused, nothing left behind", bad != null && !File.Exists(Path.Combine(d2, "y.new")));
+            try { Directory.Delete(d2, true); } catch { }
             // every 401 response must be released: .NET Framework keeps 2 connections per host, and two held
             // ones made every later request wait out its timeout
             int u401 = 0;

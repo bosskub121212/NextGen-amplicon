@@ -25,6 +25,15 @@ class H(BaseHTTPRequestHandler):
             return self._send({"status": "active" if STATE["licensed"] else "no_license", "message": "No licence"})
         if self.path == "/license/machine-id":
             return self._send({"machine_id": "3f9a12c4ab"})
+        if self.path == "/desktop/launcher.json":
+            import hashlib
+            return self._send({"version": "9.9.9", "sha256": hashlib.sha256(b"EXE-BYTES").hexdigest(), "size": 9})
+        if self.path == "/desktop/NextGen-Amplicon.exe":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            return self.wfile.write(b"EXE-BYTES")
         if self.path == "/server/status":
             return self._send({"enabled": True, "nickname": "FAKE", "version": "2.59.0", "user": None})
         if self.path == "/srv/jobs" and "ngamp_session=tok123" not in (self.headers.get("Cookie") or ""):

@@ -209,7 +209,8 @@ def current_user_name():
 
 # ── access gate ──────────────────────────────────────────────────────────────
 _PUBLIC_EXACT = {"/", "/beta", "/favicon.ico", "/server/status", "/server/login", "/server/logout",
-                 "/version", "/license/status", "/license/machine-id"}
+                 "/version", "/license/status", "/license/machine-id",
+                 "/desktop/launcher.json", "/desktop/NextGen-Amplicon.exe"}   # the exe updates itself before login
 _PUBLIC_PREFIX = ("/beta/", "/assets/")
 
 

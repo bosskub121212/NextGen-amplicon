@@ -188,6 +188,176 @@ namespace NgAmp
         {
             return force || servers > 0 || !localFound;
         }
+
+        // "--connect <nickname>": straight to that server (after a self-update), or null
+        public static string ConnectArg(string[] args)
+        {
+            var i = Array.IndexOf(args ?? new string[0], "--connect");
+            return i >= 0 && i + 1 < args.Length && args[i + 1].Trim() != "" ? args[i + 1] : null;
+        }
+
+        // the arguments that bring the user back where they were after the program restarts itself (the server's
+        // address, not its nickname: two saved servers may share a name)
+        public static string RelaunchArgs(bool remote, string serverUrl)
+        {
+            return remote ? "--connect \"" + (serverUrl ?? "").Replace("\"", "") + "\"" : "--local";
+        }
+    }
+
+    // ── version numbers: "2.60.0" against "2.59.0" ──────────────────────────
+    public static class Versions
+    {
+        public static int Compare(string a, string b)
+        {
+            var x = Parts(a); var y = Parts(b);
+            if (x.Length == 0 || y.Length == 0) return x.Length.CompareTo(y.Length);
+            for (int i = 0; i < Math.Max(x.Length, y.Length); i++)
+            {
+                int p = i < x.Length ? x[i] : 0, q = i < y.Length ? y[i] : 0;
+                if (p != q) return p.CompareTo(q);
+            }
+            return 0;
+        }
+
+        static int[] Parts(string v)
+        {
+            var outp = new List<int>();
+            foreach (var s in (v ?? "").Trim().Split('.'))
+            {
+                int n;
+                if (!int.TryParse(Regex.Match(s, @"^\d+").Value, out n)) break;
+                outp.Add(n);
+            }
+            return outp.ToArray();
+        }
+    }
+
+    // ── /desktop/launcher.json on the server: the newest NextGen-Amplicon.exe it hands out ──
+    public class LauncherRelease
+    {
+        public bool Ok;
+        public string Version = "", Sha256 = "";
+        public long Size;
+
+        public static LauncherRelease Parse(string json)
+        {
+            var o = Json.Parse(json);
+            var r = new LauncherRelease { Version = Json.Str(o, "version").Trim(), Sha256 = Json.Str(o, "sha256").Trim().ToLowerInvariant(),
+                                          Size = (long)Json.Num(o, "size") };
+            /* a release without a full checksum and size is not one: a proxy page or a cut-off answer must never be installed */
+            r.Ok = r.Version != "" && Versions.Compare(r.Version, "0") > 0 && Regex.IsMatch(r.Sha256, "^[0-9a-f]{64}$") && r.Size > 0;
+            return r;
+        }
+    }
+
+    // ── the program updates itself from the server it talks to ───────────────
+    // A running exe can be renamed but not overwritten: the new one is downloaded beside it (.new), checked against
+    // the server's SHA-256, then the running file becomes .old and the new one takes its name; the next start removes .old.
+    public static class SelfUpdate
+    {
+        public const string InfoPath = "/desktop/launcher.json";
+        public const string ExePath = "/desktop/NextGen-Amplicon.exe";
+
+        // the same release is also published on GitHub (HTTPS): an exe from the LAN is installed only when GitHub lists
+        // the same version and checksum — a fake or tampered server on the LAN cannot push a program to the notebooks
+        public const string GitHubInfo = "desktop/release/launcher.json";
+
+        public static bool Newer(LauncherRelease r, string mine)
+        {
+            return r != null && r.Ok && Versions.Compare(r.Version, mine) > 0;
+        }
+
+        public static bool Confirmed(LauncherRelease server, LauncherRelease github)
+        {
+            return server != null && github != null && server.Ok && github.Ok && server.Version == github.Version
+                && server.Sha256 == github.Sha256 && server.Size == github.Size;
+        }
+
+        // can the program write beside itself (not Program Files, not a read-only share)
+        public static bool CanWrite(string dir)
+        {
+            try
+            {
+                var t = Path.Combine(dir, ".ngamp_write_" + Guid.NewGuid().ToString("N"));
+                File.WriteAllText(t, "x"); File.Delete(t);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // null = downloaded and verified into dest; else why not (dest removed)
+        public static string Download(Backend be, LauncherRelease r, string dest, int timeoutMs = 120000)
+        {
+            try
+            {
+                if (File.Exists(dest)) File.Delete(dest);
+                var rq = (HttpWebRequest)WebRequest.Create(be.Base + ExePath);
+                rq.Timeout = timeoutMs; rq.ReadWriteTimeout = timeoutMs; rq.Proxy = null;
+                using (var rs = (HttpWebResponse)rq.GetResponse())
+                using (var src = rs.GetResponseStream())
+                using (var fs = File.Create(dest))
+                    src.CopyTo(fs);
+                var len = new FileInfo(dest).Length;
+                var sha = Storage.Sha256(dest);
+                if ((r.Size > 0 && len != r.Size) || (r.Sha256 != "" && sha != r.Sha256))
+                {
+                    File.Delete(dest);
+                    return "ไฟล์ที่ได้ไม่ตรงกับบน server (ขนาด / checksum) — ลองใหม่อีกครั้ง";
+                }
+                return null;
+            }
+            catch (Exception e)
+            {
+                try { if (File.Exists(dest)) File.Delete(dest); } catch { }
+                return e.Message;
+            }
+        }
+
+        // null = the new file now has the exe's name (the running one is exe.old); else why not (exe untouched)
+        public static string Swap(string exe, string newFile)
+        {
+            if (!File.Exists(newFile)) return "ไม่พบไฟล์ใหม่ " + newFile;
+            var old = exe + ".old";
+            try
+            {
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(exe, old);
+            }
+            catch (Exception e) { return "เปลี่ยนชื่อไฟล์เดิมไม่ได้: " + e.Message; }
+            try { File.Move(newFile, exe); return null; }
+            catch (Exception e)
+            {
+                try { File.Move(old, exe); } catch { }
+                return "วางไฟล์ใหม่ไม่ได้: " + e.Message;
+            }
+        }
+
+        // a download that did not finish
+        public static void CleanupNew(string exe)
+        {
+            try { if (File.Exists(exe + ".new")) File.Delete(exe + ".new"); } catch { }
+        }
+
+        // the previous version, once the new one has started properly (its process may still be ending: retried)
+        public static bool RemoveOld(string exe)
+        {
+            try { if (File.Exists(exe + ".old")) File.Delete(exe + ".old"); return true; } catch { return false; }
+        }
+
+        // the new version did not start: the previous one gets its name back (the new one is kept as .bad)
+        public static string Rollback(string exe)
+        {
+            var old = exe + ".old";
+            if (!File.Exists(old)) return "ไม่มีเวอร์ชันเดิมเก็บไว้";
+            try
+            {
+                if (File.Exists(exe + ".bad")) File.Delete(exe + ".bad");
+                if (File.Exists(exe)) File.Move(exe, exe + ".bad");
+                File.Move(old, exe);
+                return null;
+            }
+            catch (Exception e) { return e.Message; }
+        }
     }
 
     // ── downloads from a server into a folder picked on this PC ──────────────

@@ -99,11 +99,13 @@ if command -v rsync >/dev/null 2>&1; then
     mkdir -p "$APP_DIR/tests"
     rsync -rlt --itemize-changes "${EXCL[@]}" "$WIN_SRC/tests/" "$APP_DIR/tests/" >>"$SYNC_LOG"
   fi
-  # desktop/ (Windows installer + launcher sources and the WSL scripts they call; built .exe files
-  # are not kept here)
+  # desktop/ (Windows installer + launcher sources and the WSL scripts they call). Built .exe files are
+  # not kept here — except desktop/release/NextGen-Amplicon.exe, the copy every server hands out to the
+  # notebooks (self-update, v2.60)
   if [[ -d "$WIN_SRC/desktop" ]]; then
     mkdir -p "$APP_DIR/desktop"
-    rsync -rlt --itemize-changes "${EXCL[@]}" --exclude '*.exe' "$WIN_SRC/desktop/" "$APP_DIR/desktop/" >>"$SYNC_LOG"
+    rsync -rlt --itemize-changes "${EXCL[@]}" --include 'release/NextGen-Amplicon.exe' --exclude '*.exe' \
+      "$WIN_SRC/desktop/" "$APP_DIR/desktop/" >>"$SYNC_LOG"
   fi
   rsync -rlt --itemize-changes "$WIN_SRC/version.json" "$APP_DIR/" >>"$SYNC_LOG"
   for f in "$WIN_SRC"/*.sh; do

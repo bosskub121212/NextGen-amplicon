@@ -24,6 +24,8 @@ namespace NgAmp
         static int Main(string[] args)
         {
             WebViewDlls.Hook();               // the WebView2 libraries are inside this exe
+            SelfUpdate.CleanupNew(Application.ExecutablePath);   // a download that did not finish
+            Updated = args.Contains("--updated");            // started by a self-update: tell the old copy it worked
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var name = Path.GetFileName(Application.ExecutablePath).ToLowerInvariant();
@@ -38,19 +40,67 @@ namespace NgAmp
             {
                 if (!first)
                 {
+                    // the user opened the new version again during the restart: it runs — not a failed update
+                    if (Updated) try { EventWaitHandle.OpenExisting(UpdatedEvent).Set(); } catch { }
                     try { EventWaitHandle.OpenExisting(ShowEvent).Set(); } catch { }
                     return 0;
                 }
-                if (!ChooseTarget(args.Contains("--pick"))) return 0;
+                if (!ChooseTarget(args.Contains("--pick"), Launch.ConnectArg(args), args.Contains("--local"))) return 0;
                 Application.Run(new Controller());
             }
             // "change server": the next copy starts only after this one has let go of the single-instance lock
-            if (relaunchArgs != null)
+            if (relaunchArgs != null && watchUpdate) RestartAfterUpdate();
+            else if (relaunchArgs != null)
                 try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, relaunchArgs) { UseShellExecute = false }); } catch { }
             return 0;
         }
 
         static string relaunchArgs;
+        static bool watchUpdate;
+        public static bool Updated;
+        const string UpdatedEvent = @"Local\NextGen-Amplicon-Updated";
+
+        // after a self-update: start the new exe and wait (invisibly) until it says its start-up ran. If it ends
+        // without saying so, or cannot be started (a bad build, antivirus), the previous version gets its name back and
+        // starts instead — the user is never left without a working program.
+        static void RestartAfterUpdate()
+        {
+            var exe = Application.ExecutablePath;
+            using (var ok = new EventWaitHandle(false, EventResetMode.ManualReset, UpdatedEvent))
+            {
+                Process p = null;
+                try { p = Process.Start(new ProcessStartInfo(exe, relaunchArgs + " --updated") { UseShellExecute = false }); } catch { }
+                var t0 = DateTime.Now;
+                while (p != null && (DateTime.Now - t0).TotalSeconds < 240)
+                {
+                    if (ok.WaitOne(500)) return;              // the new version is up
+                    try { if (p.HasExited) break; } catch { break; }
+                }
+                if (p != null && !p.HasExited) return;        // still starting (slow WSL check): leave it running
+            }
+            Config.Set("failed_launcher", updatingTo);        // not offered again automatically: no update ↔ rollback loop
+            // antivirus may still hold the new file for a moment: a few tries, then a copy, then the old file itself
+            string why = null, start = exe;
+            for (int i = 0; i < 6; i++) { why = SelfUpdate.Rollback(exe); if (why == null) break; Thread.Sleep(1000); }
+            if (why != null && File.Exists(exe + ".old"))
+            {
+                try { File.Copy(exe + ".old", exe, true); why = null; } catch { start = exe + ".old"; }
+            }
+            MessageBox.Show("เวอร์ชันใหม่ของโปรแกรมเปิดไม่ขึ้น — กลับไปใช้เวอร์ชันเดิมแล้ว"
+                + (why != null ? "\n(" + why + ")" : ""), App.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            try { Process.Start(new ProcessStartInfo(start, relaunchArgs) { UseShellExecute = false }); } catch { }
+        }
+
+        // the new copy, once its start-up screen is done: tell the old one, then remove the old file (still in use by
+        // the old process for a moment)
+        public static void ConfirmUpdated()
+        {
+            if (!Updated) return;
+            Updated = false;
+            try { EventWaitHandle.OpenExisting(UpdatedEvent).Set(); } catch { }
+            var exe = Application.ExecutablePath;
+            new Thread(() => { for (int i = 0; i < 30 && !SelfUpdate.RemoveOld(exe); i++) Thread.Sleep(1000); }) { IsBackground = true }.Start();
+        }
 
         // this PC may have the app: a WSL distro, or a distro the launcher already used here (WSL slow to answer)
         public static bool LocalInstall()
@@ -61,11 +111,22 @@ namespace NgAmp
 
         // start again with these arguments once this copy has closed (Controller exits right after)
         public static void Relaunch(string args) { relaunchArgs = args; }
+        static string updatingTo = "";
+        public static void RelaunchUpdated(string args, string version) { relaunchArgs = args; watchUpdate = true; updatingTo = version; }
 
         // a LAN server (remote) or this PC's WSL install (local); false = the user closed the connect screen
-        static bool ChooseTarget(bool force)
+        static bool ChooseTarget(bool force, string connect, bool local)
         {
             var servers = Servers.Load();
+            // restarted after a self-update: back to where the user was, no screen in between
+            if (local && !force) { App.UseLocal(); return true; }
+            var url = connect == null ? null : Servers.Normalize(connect);
+            if (url != null && !force)
+            {
+                var sv = servers.FirstOrDefault(x => x.Url == url);
+                App.UseServer(url, sv != null ? sv.Name : url.Replace("http://", ""));
+                return true;
+            }
             bool probe = true;
             if (!force && servers.Count == 0)
             {
@@ -156,6 +217,7 @@ namespace NgAmp
             };
             menu.Items.Add(view);
             menu.Items.Add(App.Remote ? "เปลี่ยน server..." : "เชื่อมต่อ server...", null, (s, e) => SwitchServer());
+            menu.Items.Add("ตรวจหาเวอร์ชันใหม่ของโปรแกรม...", null, (s, e) => CheckUpdate(false));
             menu.Items.Add("ปิด NextGen-Amplicon", null, (s, e) => Quit());
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += (s, e) => ShowApp();
@@ -177,6 +239,7 @@ namespace NgAmp
 
         void AfterSplash()
         {
+            Program.ConfirmUpdated();          // the start-up code of this version ran (the old copy may stop waiting)
             backendOurs = splash.BackendIsOurs;
             if (!splash.Succeeded)
             {
@@ -187,6 +250,104 @@ namespace NgAmp
             tray.Visible = true;
             openedAt = DateTime.Now;
             timer.Start();
+            CheckUpdate(true);
+        }
+
+        // ── a newer NextGen-Amplicon.exe on the server (desktop/release/, comes with update.sh) ──
+        bool updating;
+
+        void CheckUpdate(bool auto)
+        {
+            if (updating) return;
+            if (Path.GetFileName(Application.ExecutablePath).ToLowerInvariant().Contains("setup")) return;
+            var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                LauncherRelease r = null, gh = null;
+                try { r = LauncherRelease.Parse(new Backend().Get(SelfUpdate.InfoPath, 8000)); } catch { }
+                if (SelfUpdate.Newer(r, Build.Version))
+                    try
+                    {
+                        System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                        gh = LauncherRelease.Parse(new Backend(App.RepoRaw.TrimEnd('/')).Get("/" + SelfUpdate.GitHubInfo, 10000));
+                    }
+                    catch { }
+                ui.Post(__ => OfferUpdate(r, gh, auto), null);
+            });
+        }
+
+        void Say(bool auto, string text)
+        {
+            if (!auto) MessageBox.Show(text, App.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        void OfferUpdate(LauncherRelease r, LauncherRelease gh, bool auto)
+        {
+            var where = App.Remote ? App.ServerName : "เครื่องนี้";
+            if (r == null || !r.Ok) { Say(auto, "ถามเวอร์ชันจาก " + where + " ไม่ได้ตอนนี้"); return; }
+            if (!SelfUpdate.Newer(r, Build.Version)) { Say(auto, "ใช้เวอร์ชันล่าสุดอยู่แล้ว (v" + Build.Version + ")"); return; }
+            if (auto && (Config.Get("skip_launcher") == r.Version || Config.Get("failed_launcher") == r.Version)) return;
+            if (!SelfUpdate.Confirmed(r, gh))
+            {
+                Say(auto, "พบเวอร์ชัน v" + r.Version + " บน " + where + " แต่ตรวจกับ GitHub ไม่ผ่าน"
+                    + (gh == null || !gh.Ok ? " (ต่อ GitHub ไม่ได้)" : " (ไฟล์ไม่ตรงกัน)") + " — ยังไม่อัปเดตเพื่อความปลอดภัย");
+                return;
+            }
+            var dir = Path.GetDirectoryName(Application.ExecutablePath);
+            if (!SelfUpdate.CanWrite(dir))
+            {
+                Say(auto, "มีเวอร์ชันใหม่ v" + r.Version + " แต่โปรแกรมเขียนไฟล์ในโฟลเดอร์ของมันไม่ได้\n(" + dir + ")\n\n"
+                    + "ย้าย NextGen-Amplicon.exe ไปไว้ในโฟลเดอร์ของคุณ เช่น Documents แล้วเปิดใหม่");
+                return;
+            }
+            // this PC's backend started by this program, with a job running: restarting would stop it
+            if (!App.Remote && backendOurs && last.Active)
+            {
+                Say(auto, "มีงานรันอยู่ในเครื่องนี้ — อัปเดตโปรแกรมได้หลังงานจบ");
+                return;
+            }
+            var ans = MessageBox.Show("มี NextGen-Amplicon.exe เวอร์ชันใหม่ v" + r.Version + " (ตอนนี้ v" + Build.Version + ")\n\n"
+                + "อัปเดตเลยไหม? โปรแกรมจะปิดแล้วเปิดใหม่เองในไม่กี่วินาที\n(ไม่ = ไม่ถามอีกสำหรับเวอร์ชันนี้ — ตรวจเองได้จากเมนูที่ไอคอน tray)",
+                App.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (ans != DialogResult.Yes) { Config.Set("skip_launcher", r.Version); return; }
+            // asked again now: the dialog may have stayed open while someone started a job here
+            if (!App.Remote && backendOurs)
+            {
+                JobsView now = null;
+                try { now = JobsView.From(new Backend().Get("/jobs", 8000)); } catch { }
+                if (now == null || now.Active)
+                {
+                    MessageBox.Show("มีงานรันอยู่ในเครื่องนี้ (หรือถามสถานะงานไม่ได้) — อัปเดตโปรแกรมได้หลังงานจบ", App.Name,
+                                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+            }
+            updating = true;
+            var exe = Application.ExecutablePath;
+            var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            tray.ShowBalloonTip(4000, App.Name, "กำลังดาวน์โหลด v" + r.Version + "...", ToolTipIcon.Info);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var err = SelfUpdate.Download(new Backend(), r, exe + ".new");
+                ui.Post(__ =>
+                {
+                    if (err == null) err = SelfUpdate.Swap(exe, exe + ".new");
+                    if (err != null)
+                    {
+                        updating = false;
+                        Config.Set("failed_launcher", r.Version);      // not asked again automatically for this version
+                        MessageBox.Show("อัปเดตโปรแกรมไม่สำเร็จ: " + err + "\n\nใช้เวอร์ชันเดิมต่อได้ตามปกติ", App.Name,
+                                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    AppView.CloseAll();
+                    // this PC's backend that this program started goes too (its output pipes belong to this copy);
+                    // the new copy starts a fresh one. A server's backend, or one started by start.sh, stays.
+                    if (!App.Remote && backendOurs) Program.StopBackend();
+                    Program.RelaunchUpdated(Launch.RelaunchArgs(App.Remote, App.Url), r.Version);
+                    Exit();
+                }, null);
+            });
         }
 
         void ShowApp()

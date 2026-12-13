@@ -680,6 +680,15 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 :root:not([data-skin]) .home{--hub:#41aab4;--hub2:#8fc3c8;--hubbg:radial-gradient(900px 600px at 45% 55%,#11343a,transparent 70%),#0d1315;color:#e7eef0}
 .homestage{position:relative;min-width:0;min-height:0;overflow:hidden}
 .homestage svg{position:absolute;inset:0;width:100%;height:100%}
+/* 3D Home (home3d.js): the WebGL canvas under the label layer */
+.homestage .h3d-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.homestage.h3d svg{z-index:1}
+.h3d-hit{fill:transparent;cursor:pointer}
+.h3d-t{font-family:var(--mono);fill:#eef2ff;paint-order:stroke;stroke:rgba(2,6,23,.85);stroke-width:4px;stroke-linejoin:round;
+  pointer-events:none;transition:opacity .35s}
+.h3d-sh{font-weight:700}
+.h3d-pct{fill:var(--hub2)}
+:root[data-skin="nebula"] .h3d-t{fill:#2e1065;stroke:rgba(236,228,252,.9)}
 .homehead{position:absolute;left:28px;top:22px;z-index:2;pointer-events:none}
 .homehead .k{font:12px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.7}
 .homehead h2{margin:8px 0 4px;font-size:40px;font-weight:500;letter-spacing:-.01em;line-height:1.12}
@@ -846,14 +855,14 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
    panels, violet → magenta for what is active. Its motion: a lit pill glides to the chosen menu item,
    a page unfolds from its top edge, panels come into focus (blur → sharp), the sky drifts slowly. */
 :root[data-skin="nebula"]{
-  --bg:#f1edff; --surface:#fcfbff; --surface-2:#efe9ff; --surface-3:#f7f4ff;
-  --line:#e4dcff; --line-strong:#cbb9ff;
+  --bg:#e2dbf3; --surface:#f3f0fa; --surface-2:#e4ddf5; --surface-3:#ece7f7;
+  --line:#d6cbf0; --line-strong:#bba8ef;
   --fg:#231a3d; --fg-2:#5a4f7a; --fg-3:#9389b3;
-  --accent:#7c3aed; --accent-ink:#ffffff; --accent-soft:#efe6ff; --accent-line:#c4b5fd;
+  --accent:#7c3aed; --accent-ink:#ffffff; --accent-soft:#e3d7fb; --accent-line:#c4b5fd;
   --ok:#0f9f6e; --ok-soft:#e7f8f0; --warn:#c77700; --warn-soft:#fff6e5; --err:#d9304f; --err-soft:#ffecef;
   --lock:#a59cc4; --acc2:#db2777;
   --nb-grad:linear-gradient(135deg,#8b5cf6 0%,#a855f7 45%,#d946ef 100%);
-  --nb-glass:rgba(255,255,255,.62); --nb-edge:rgba(255,255,255,.78);
+  --nb-glass:rgba(243,239,251,.56); --nb-edge:rgba(255,255,255,.45);
   --nb-shadow:0 14px 34px -20px rgba(76,29,149,.42),0 2px 6px -3px rgba(76,29,149,.12);
   --sans:"Segoe UI",Inter,"IBM Plex Sans",system-ui,sans-serif;
   --r:12px; color-scheme:light;
@@ -861,8 +870,8 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 :root[data-skin="nebula"] body{background:
   radial-gradient(900px 560px at 88% -8%,rgba(236,72,153,.20),transparent 62%),
   radial-gradient(1100px 760px at -8% 108%,rgba(56,189,248,.18),transparent 60%),
-  radial-gradient(1300px 820px at 52% 42%,rgba(167,139,250,.26),transparent 66%),
-  linear-gradient(160deg,#f6f2ff 0%,#ece5ff 46%,#e1d8ff 100%);
+  radial-gradient(1300px 820px at 52% 42%,rgba(139,92,246,.18),transparent 66%),
+  linear-gradient(160deg,#e3dcf3 0%,#d6ccee 46%,#c9bde8 100%);
   background-attachment:fixed}
 /* the stars: two fine layers, drifting very slowly; some twinkle */
 :root[data-skin="nebula"] body::before,:root[data-skin="nebula"] body::after{content:"";position:fixed;inset:-10%;
@@ -888,9 +897,9 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 @keyframes nbTwinkle{50%{opacity:.35}}
 :root[data-skin="nebula"] .shell{position:relative;z-index:1}
 /* frosted glass */
-:root[data-skin="nebula"] .hdr{background:rgba(255,255,255,.55);border-bottom:1px solid var(--nb-edge);
+:root[data-skin="nebula"] .hdr{background:rgba(238,233,250,.62);border-bottom:1px solid var(--nb-edge);
   -webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}
-:root[data-skin="nebula"] .nav{background:rgba(255,255,255,.42);border-right:1px solid var(--nb-edge);position:relative;
+:root[data-skin="nebula"] .nav{background:rgba(233,227,248,.46);border-right:1px solid var(--nb-edge);position:relative;
   -webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3)}
 :root[data-skin="nebula"] .panel,:root[data-skin="nebula"] .stepgrp{background:var(--nb-glass);
   border:1px solid var(--nb-edge);border-radius:16px;box-shadow:var(--nb-shadow);
@@ -906,8 +915,8 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 :root[data-skin="nebula"] .btn.pri{background:var(--nb-grad);border-color:transparent;color:#fff;
   box-shadow:0 6px 16px -9px rgba(168,85,247,.9)}
 :root[data-skin="nebula"] .btn,:root[data-skin="nebula"] .iconbtn{border-radius:10px}
-:root[data-skin="nebula"] .navbtn{background:rgba(255,255,255,.55);border-color:var(--nb-edge);border-radius:12px}
-:root[data-skin="nebula"] .lic{background:rgba(255,255,255,.45);border-color:var(--nb-edge);border-radius:12px}
+:root[data-skin="nebula"] .navbtn{background:rgba(243,239,251,.55);border-color:var(--nb-edge);border-radius:12px}
+:root[data-skin="nebula"] .lic{background:rgba(243,239,251,.45);border-color:var(--nb-edge);border-radius:12px}
 :root[data-skin="nebula"] .pipes{border-left-color:rgba(124,58,237,.18)}
 :root[data-skin="nebula"] .grp{color:#9d8fcf}
 :root[data-skin="nebula"] .pipe{border-radius:10px;position:relative;z-index:1;transition:color .3s}
@@ -931,10 +940,10 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 /* tinted KPI cards, bars in the gradient */
 :root[data-skin="nebula"] .kpis{background:transparent;border:0;gap:10px;overflow:visible}
 :root[data-skin="nebula"] .kpi{border-radius:14px;border:1px solid var(--nb-edge);box-shadow:var(--nb-shadow);
-  background:linear-gradient(135deg,rgba(139,92,246,.17),rgba(255,255,255,.66) 70%)}
-:root[data-skin="nebula"] .kpi:nth-child(4n+2){background:linear-gradient(135deg,rgba(236,72,153,.16),rgba(255,255,255,.66) 70%)}
-:root[data-skin="nebula"] .kpi:nth-child(4n+3){background:linear-gradient(135deg,rgba(56,189,248,.18),rgba(255,255,255,.66) 70%)}
-:root[data-skin="nebula"] .kpi:nth-child(4n+4){background:linear-gradient(135deg,rgba(245,158,11,.15),rgba(255,255,255,.66) 70%)}
+  background:linear-gradient(135deg,rgba(139,92,246,.17),rgba(243,239,251,.6) 70%)}
+:root[data-skin="nebula"] .kpi:nth-child(4n+2){background:linear-gradient(135deg,rgba(236,72,153,.16),rgba(243,239,251,.6) 70%)}
+:root[data-skin="nebula"] .kpi:nth-child(4n+3){background:linear-gradient(135deg,rgba(56,189,248,.18),rgba(243,239,251,.6) 70%)}
+:root[data-skin="nebula"] .kpi:nth-child(4n+4){background:linear-gradient(135deg,rgba(245,158,11,.15),rgba(243,239,251,.6) 70%)}
 :root[data-skin="nebula"] .kpi b{color:#3b0764}
 :root[data-skin="nebula"] .bar i,:root[data-skin="nebula"] .pp-bar i{background:var(--nb-grad);
   box-shadow:0 0 10px rgba(168,85,247,.55)}
@@ -944,12 +953,12 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
 :root[data-skin="nebula"] .home{--hub:#7c3aed;--hub2:#c026d3;--spark:#f0abfc;color:#2e1065;
   --hubbg:radial-gradient(800px 560px at 42% 52%,rgba(167,139,250,.35),transparent 70%),
     radial-gradient(500px 360px at 80% 20%,rgba(236,72,153,.16),transparent 70%),transparent}
-:root[data-skin="nebula"] .hn .ring{fill:rgba(255,255,255,.88);stroke-opacity:.7}
+:root[data-skin="nebula"] .hn .ring{fill:rgba(243,239,251,.88);stroke-opacity:.7}
 :root[data-skin="nebula"] .hn text{fill:#2e1065}
 :root[data-skin="nebula"] .hn .lb{fill:#4c1d95}
 :root[data-skin="nebula"] .hn .rt{fill:#a21caf}
 :root[data-skin="nebula"] .hs path{stroke-opacity:.55}
-:root[data-skin="nebula"] .homeside{background:rgba(255,255,255,.5);border-left:1px solid var(--nb-edge);
+:root[data-skin="nebula"] .homeside{background:rgba(229,222,246,.6);border-left:1px solid var(--nb-edge);
   -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
 :root[data-skin="nebula"] .homeside .homehead{border-bottom-color:rgba(124,58,237,.12)}
 :root[data-skin="nebula"] .homeinfo li{border-bottom-color:rgba(124,58,237,.1)}
@@ -960,7 +969,7 @@ html.desktop:not(.calm) .pipe:active,html.desktop:not(.calm) .newjob:active{tran
   linear-gradient(90deg,rgba(255,255,255,.6) 0 30%,transparent 30%),
   radial-gradient(90px 60px at 75% 30%,rgba(236,72,153,.35),transparent 70%),
   radial-gradient(120px 80px at 40% 80%,rgba(139,92,246,.45),transparent 70%),
-  linear-gradient(160deg,#f6f2ff,#e1d8ff)}
+  linear-gradient(160deg,#e3dcf3,#c9bde8)}
 /* Nebula motion: the page unfolds from its top edge, panels come into focus */
 html.desktop:not(.calm)[data-skin="nebula"] .work.nb-fold{animation:nbFold .62s cubic-bezier(.7,0,.2,1) both}
 @keyframes nbFold{from{clip-path:inset(0 0 100% 0 round 22px);opacity:.4}to{clip-path:inset(0 0 0 0 round 0);opacity:1}}
@@ -972,7 +981,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 :root.calm[data-skin="nebula"] .panel,:root.calm[data-skin="nebula"] .hdr,:root.calm[data-skin="nebula"] .nav,
 :root.calm[data-skin="nebula"] .homeside,:root.calm[data-skin="nebula"] .stepgrp{
   -webkit-backdrop-filter:none;backdrop-filter:none}
-:root.calm[data-skin="nebula"] .panel,:root.calm[data-skin="nebula"] .stepgrp{background:rgba(255,255,255,.92)}
+:root.calm[data-skin="nebula"] .panel,:root.calm[data-skin="nebula"] .stepgrp{background:rgba(243,239,251,.95)}
 :root.calm[data-skin="nebula"] #nbPill{transition:none}
 /* the loader in Nebula: a light sky, a ringed planet turning */
 :root[data-skin="nebula"] #ngLoad{--ngl-bg:radial-gradient(70vmax 50vmax at 50% 50%,#ffffff 0%,#efe8ff 38%,#ddd2ff 72%,#cdbdff 100%);
@@ -1350,6 +1359,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   /* ═══ routing ══════════════════════════════════════════════════════════ */
   function go(view){
     stopTimer();
+    if(view.name !== "home") home3dStop();
     STATE.view = view;
     ngNav();
     work.scrollTop = 0;
@@ -11805,16 +11815,85 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
               "Ho · He · FIS · FST · clonality","Report (HTML / PDF)"]
   };
 
+  /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
+     failed load, keeps the 2D network below ── */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.60.0";   /* = version.json (a test checks) */
+  function home3dLoad(){
+    if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
+    if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
+      var sc = document.createElement("script");
+      sc.src = "/beta/home3d.js?v=" + HOME3D_V;
+      sc.onload = function(){ window.NGHome3D ? res(window.NGHome3D) : rej(new Error("home3d")); };
+      sc.onerror = function(){ H3D_LOAD = null; rej(new Error("home3d.js not loaded")); };
+      document.head.appendChild(sc);
+    });
+    return H3D_LOAD;
+  }
+  function home3dStop(){
+    if(H3D){ try{ H3D.destroy(); }catch(e){} H3D = null; }
+  }
+  function home3dItems(){
+    var items = [];
+    CATALOG.forEach(function(g){ g.items.forEach(function(it){
+      items.push({key: it.key, label: it.label, short: PIPE_SHORT[it.key] || it.key, grp: g.grp, marker: it.marker}); }); });
+    return items;
+  }
+  function home3dState(){
+    var items = home3dItems(), run = homeRunning(items), map = {}, nRun = 0;
+    Object.keys(run).forEach(function(k){
+      var js = run[k], j = js[0]; nRun += js.length;
+      map[k] = {name: j.job_name || j.job_id, pct: Number(j.progress) || 0, more: js.length - 1};
+    });
+    if(typeof jobCount !== "undefined" && jobCount && !STATE.listErr) jobCount.textContent = STATE.jobs.length;
+    var sub = document.getElementById("homeSub");
+    if(sub) sub.textContent = nRun
+      ? nRun + " run" + (nRun === 1 ? "" : "s") + " going now — shown under " + (nRun === 1 ? "its pipeline" : "their pipelines") + ". Point at a pipeline for its steps."
+      : "Point at a pipeline to see what it does — click it to start a run.";
+    if(H3D) H3D.update(map, STATE.unlocked);
+    var info = document.getElementById("homeInfo");
+    if(info && !document.querySelector(".homestage.hovering") && !info.querySelector("[data-home-go]")) homeInfo(null);
+  }
+
   function renderHome(){
     homeKey = "";
+    home3dStop();
     work.innerHTML = '<div class="home"><div class="homestage" id="homeStage">'
       + '<svg id="homeSvg" viewBox="-10 -10 1020 1080" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pipelines"></svg></div>'
       + '<div class="homeside"><div class="homehead"><div class="k">Home</div>'
       + '<h2>One program. <em>Every pipeline, from reads to report.</em></h2>'
       + '<p id="homeSub">Point at a pipeline to see what it does — click it to start a run.</p></div>'
       + '<aside class="homeinfo" id="homeInfo"></aside></div></div>';
-    paintHome();
     homeInfo(null);
+    if(DESKTOP && !H3D_FAILED && window.WebGLRenderingContext){
+      var stage = document.getElementById("homeStage");
+      stage.classList.add("h3d");
+      home3dLoad().then(function(M){
+        if(STATE.view.name !== "home" || document.getElementById("homeStage") !== stage) return;
+        if(!M.supported()) throw new Error("no WebGL");
+        var items = home3dItems(), me = null;
+        H3D = me = M.start({stage: stage, svg: document.getElementById("homeSvg"), items: items,
+          groups: CATALOG.map(function(g){ return g.grp; }), running: {}, unlocked: STATE.unlocked,
+          skin: document.documentElement.getAttribute("data-skin") || "original", calm: calm(),
+          onHover: function(k){ homeInfo(k); }, onClick: function(k){ go({name:"pipeline", key:k}); },
+          onLost: function(){ if(H3D !== me) return;          /* only the copy on screen */
+            H3D = null; H3D_FAILED = true;
+            if(STATE.view.name === "home" && document.getElementById("homeStage") === stage){ stage.classList.remove("h3d"); paintHome(); } }});
+        home3dState();
+        refreshJobs().then(home3dState);
+      }).catch(function(){
+        home3dStop();                            /* an error after it started: no 3D left running under the 2D */
+        H3D_FAILED = true;                       /* the 2D network from now on */
+        if(STATE.view.name === "home" && document.getElementById("homeStage") === stage){
+          stage.classList.remove("h3d"); paintHome(); refreshJobs().then(paintHome);
+        }
+      });
+      timer = setInterval(function(){
+        if(STATE.view.name !== "home"){ stopTimer(); home3dStop(); return; }
+        refreshJobs().then(function(){ if(H3D) home3dState(); else if(H3D_FAILED) paintHome(); });
+      }, 4000);
+      return;
+    }
+    paintHome();
     refreshJobs().then(paintHome);
     timer = setInterval(function(){
       if(STATE.view.name !== "home"){ stopTimer(); return; }

@@ -4165,6 +4165,32 @@ def system_stats():
     stats["queued_jobs"] = sum(1 for j in jobs.values() if j.get("status") == "queued")
     return stats
 
+# -- 13b. The desktop program hands out its own newest exe ----------------------
+# desktop/release/ (built with `bash desktop/build.sh release`, comes with git / update.sh): every
+# NextGen-Amplicon.exe asks the backend it talks to at start-up and updates itself when this one is newer.
+_DESKTOP_RELEASE = BASE_DIR.parent / "desktop" / "release"
+
+
+@app.get("/desktop/launcher.json")
+def desktop_launcher_info():
+    """Only a release whose exe is really here, at its size: a launcher.json that arrived without its exe (or with
+    another one) is not offered, so no notebook is asked to update to a file it cannot get."""
+    try:
+        info = json.loads((_DESKTOP_RELEASE / "launcher.json").read_text(encoding="utf-8"))
+        if (_DESKTOP_RELEASE / "NextGen-Amplicon.exe").stat().st_size != int(info.get("size") or -1):
+            raise ValueError("exe does not match launcher.json")
+        return info
+    except Exception:
+        return JSONResponse(status_code=404, content={"error": "no desktop release on this machine"})
+
+
+@app.get("/desktop/NextGen-Amplicon.exe")
+def desktop_launcher_exe():
+    f = _DESKTOP_RELEASE / "NextGen-Amplicon.exe"
+    if not f.is_file():
+        return JSONResponse(status_code=404, content={"error": "no desktop release on this machine"})
+    return FileResponse(f, media_type="application/octet-stream", filename="NextGen-Amplicon.exe")
+
 # -- 14. Update endpoints -----------------------------------------------------
 try:
     from updater import check_update, apply_update, save_token, get_token

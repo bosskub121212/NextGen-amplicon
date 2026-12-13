@@ -216,6 +216,13 @@ namespace NgAmp
             Controls.Add(web);
             Controls.Add(wait);
             Load += async (s, e) => await Init(url);
+            // minimised: the page is told it is hidden (WebView2 IsVisible), so animations such as the 3D Home stop
+            Resize += (s, e) =>
+            {
+                if (web.CoreWebView2 == null) return;
+                bool min = WindowState == FormWindowState.Minimized;
+                if (web.Visible == min) web.Visible = !min;
+            };
             FormClosing += (s, e) =>
             {
                 if (!this.isMain) return;

@@ -345,6 +345,10 @@ def main():
     import test_server_update_fast           # server update from the Admin page: update.sh, restart in place
     test_server_update_fast.main()
     FAILS.extend(test_server_update_fast.FAILS)
+
+    import test_desktop_release_fast         # 3D Home file + self-updating exe release
+    test_desktop_release_fast.main()
+    FAILS.extend(test_desktop_release_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")
