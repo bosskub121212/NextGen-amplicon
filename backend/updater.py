@@ -3,7 +3,7 @@ NextGen-Amplicon — Auto Update System
 Checks GitHub (public repo) for new versions and applies updates.
 No GitHub token required — repo is public.
 """
-import json, subprocess, os
+import json, subprocess, os, re
 from pathlib import Path
 from urllib import request, error
 from urllib.request import Request
@@ -77,6 +77,36 @@ def _fetch_remote_version() -> dict:
     with request.urlopen(req, timeout=8) as resp:
         return json.loads(resp.read().decode())
 
+def _first_sentence(text: str, limit: int = 200) -> str:
+    t = " ".join(str(text or "").split())
+    m = re.search(r"^(.{1,%d}?[.!?])(\s|$)" % limit, t)
+    return m.group(1) if m else (t[:limit].rstrip() + ("…" if len(t) > limit else ""))
+
+
+def release_notes(vj: dict, since: str, limit: int = 5, upto: str = "") -> list:
+    """What changed after version `since`, newest first: [{version, date, items}] from version.json's chain
+    (its short Thai "highlights", or the first sentence of the changelog)."""
+    out, cur = [], vj
+    while isinstance(cur, dict) and cur.get("version") and len(out) < limit:
+        if _compare_versions(cur["version"], since) <= 0:
+            break
+        if upto and _compare_versions(cur["version"], upto) > 0:       # newer than what was installed
+            cur = cur.get("previous")
+            continue
+        hl = cur.get("highlights")
+        items = [str(h) for h in hl if str(h).strip()] if isinstance(hl, list) and hl else [_first_sentence(cur.get("changelog", ""))]
+        out.append({"version": cur["version"], "date": cur.get("release_date", ""), "items": items})
+        cur = cur.get("previous")
+    return out
+
+
+def local_release_notes(since: str, upto: str = "") -> list:
+    try:
+        return release_notes(json.loads((APP_DIR / "version.json").read_text(encoding="utf-8")), since, upto=upto)
+    except Exception:
+        return []
+
+
 # ── Public API ────────────────────────────────────────────────
 def check_update() -> dict:
     """Compare local version.json with remote. Returns update info."""
@@ -91,6 +121,7 @@ def check_update() -> dict:
             "latest_version":  remote.get("version"),
             "release_date":    remote.get("release_date", ""),
             "changelog":       remote.get("changelog", ""),
+            "notes":           release_notes(remote, local.get("version") or "0") if available else [],
             # True on a dev machine that has deployed locally but not pushed yet.
             # Surfaced so the UI can say "unpublished changes" instead of
             # pretending everything is in sync.

@@ -1529,7 +1529,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '<div style="padding:12px 14px" id="stUpd">Checking…</div>'
         + '<div style="padding:0 14px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
         + '<button class="btn" id="stChk">Check again</button>'
-        + '<button class="btn pri" id="stApply" hidden>Download update</button>'
+        + '<button class="btn pri" id="stApply" hidden>Update now</button>'
         + '<span class="s" id="stUpdMsg"></span></div>'
         + '<div class="s" style="padding:0 14px 12px">The button pulls the code and rebuilds the classic UI. '
         + 'A release that adds R packages or tools needs the full updater in a terminal: '
@@ -1629,17 +1629,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       }).catch(function(){ document.getElementById("stUpd").textContent = "The update check is not available in this build."; });
     }
     document.getElementById("stChk").addEventListener("click", loadUpd);
-    document.getElementById("stApply").addEventListener("click", function(){
-      var running = STATE.jobs.filter(function(j){ return j.status === "running" || j.status === "queued"; }).length;
-      if(!confirm((running ? running + " job(s) are running or queued. " : "")
-                  + "Download the update now? Restart the backend afterwards.")) return;
-      var b = this; b.disabled = true; msg("stUpdMsg", "Updating — this can take a few minutes…");
-      send("POST", "/update/apply").then(function(j){
-        var steps = (j.steps || []).map(function(s){ return s.step + (s.success ? " ✓" : " ✗"); }).join(" · ");
-        msg("stUpdMsg", (j.message || (j.success ? "Done." : "Update failed.")) + (steps ? " — " + steps : ""), !j.success);
-      }).catch(function(e){ msg("stUpdMsg", String(e.message || e), true); })
-        .then(function(){ b.disabled = false; });
-    });
+    /* v2.61: the same update as the header button (update + restart, progress screen) — the old /update/apply
+       only pulled the code and, on a LAN server, was refused */
+    document.getElementById("stApply").addEventListener("click", function(){ updOffer(); });
 
     api("/config").then(function(c){
       document.getElementById("stWk").value = c.max_workers;
@@ -10459,6 +10451,17 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       +   'width:min(440px,100%);padding:30px 28px 24px;text-align:center}'
       + '.srv-upd-card h3{margin:14px 0 6px;font-size:20px}.srv-upd-card p{margin:0 0 14px;opacity:.75;font-size:14px}'
       + '.srv-upd-step{font-size:14px;font-weight:600;min-height:20px}.srv-upd-by{font-size:12px;opacity:.6;margin-top:6px;min-height:16px}'
+      + '.srv-upd-bar{height:8px;border-radius:99px;background:var(--line,#e5e5e5);overflow:hidden;margin:14px 0 6px}'
+      + '.srv-upd-bar i{display:block;height:100%;width:2%;border-radius:99px;background:var(--accent,#0f6b74);transition:width .6s ease}'
+      + '.srv-upd-pct{font:12px var(--mono,monospace);opacity:.7}'
+      + '.srv-upd-log{text-align:left;font:11.5px/1.45 var(--mono,monospace);background:rgba(0,0,0,.06);border-radius:8px;padding:8px 10px;'
+      +   'margin:12px 0 0;max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-word}'
+      + '.upd-pill{display:inline-flex;align-items:center;gap:8px;border-radius:99px;font-weight:600;margin-right:8px;'
+      +   'background:color-mix(in srgb,var(--accent,#0f6b74) 16%,transparent);border-color:var(--accent,#0f6b74)}'
+      + '.upd-dot{width:8px;height:8px;border-radius:50%;background:var(--accent,#0f6b74);box-shadow:0 0 0 0 var(--accent,#0f6b74);animation:updPing 1.8s infinite}'
+      + '@keyframes updPing{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent,#0f6b74) 70%,transparent)}100%{box-shadow:0 0 0 9px transparent}}'
+      + '.upd-notes{text-align:left;max-height:46vh;overflow:auto}.upd-ver{margin:10px 0 2px;font-size:14px}'
+      + '.upd-list{margin:2px 0 6px;padding-left:20px;font-size:14px;line-height:1.55}'
       + '.srv-upd-spin{width:42px;height:42px;margin:0 auto;border-radius:50%;border:4px solid var(--line,#ddd);'
       +   'border-top-color:var(--accent,#0f6b74);animation:ppSpin 1s linear infinite}'
       + '.srv-pk-crumb{font-size:13px;margin:4px 0 8px;word-break:break-all}.srv-pk-crumb a{color:var(--accent,#0f6b74)}'
@@ -10540,7 +10543,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           SERVER.loginShown = false;
           ov.remove();
           srvHeader();
-          if(!SERVER.booted){ SERVER.booted = true; SERVER.bootFn(); srvWatch(); }
+          if(!SERVER.booted){ SERVER.booted = true; SERVER.bootFn(); srvWatch(); srvAfterBoot(SERVER.lastStatus); }
           else if(STATE.view) go(STATE.view);
         })
         .catch(function(e){ btn.disabled = false; err.textContent = "ติดต่อ server ไม่ได้: " + (e.message || e); });
@@ -10572,13 +10575,15 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         SERVER.enabled = !!(st && st.enabled);
         SERVER.nickname = (st && st.nickname) || "";
         SERVER.user = (st && st.user) || null;
-        if(!SERVER.enabled){ SERVER.booted = true; boot(); return; }
+        SERVER.lastStatus = st || {};
+        if(!SERVER.enabled){ SERVER.booted = true; boot(); srvUpdWatch(); srvAfterBoot(st); return; }
         srvUpdWatch();                 /* the "server is updating" screen, also over the login screen */
         if(!SERVER.user){ showLogin(); return; }
         srvHeader();
         SERVER.booted = true;
         boot();
         srvWatch();
+        srvAfterBoot(st);
       });
   }
   /* ── dialogs ── */
@@ -11300,8 +11305,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       ov = document.createElement("div");
       ov.id = "srvUpd"; ov.className = "srv-upd";
       ov.innerHTML = '<div class="srv-upd-card" role="alertdialog" aria-live="polite"><div class="srv-upd-spin"></div>'
-        + '<h3>server กำลังอัปเดต</h3><p>กรุณารอสักครู่ — หน้าจอจะกลับมาเองเมื่อเสร็จ</p>'
-        + '<div class="srv-upd-step" id="srvUpdStep"></div><div class="srv-upd-by" id="srvUpdBy"></div>'
+        + '<h3>' + (SERVER.enabled ? 'server กำลังอัปเดต' : 'โปรแกรมกำลังอัปเดต') + '</h3><p>กรุณารอสักครู่ — หน้าจอจะกลับมาเองเมื่อเสร็จ</p>'
+        + '<div class="srv-upd-step" id="srvUpdStep"></div>'
+        + '<div class="srv-upd-bar"><i id="srvUpdBarI"></i></div><div class="srv-upd-pct" id="srvUpdPct"></div>'
+        + '<div class="srv-upd-by" id="srvUpdBy"></div><pre class="srv-upd-log" id="srvUpdLog" hidden></pre>'
         + '<div class="row" id="srvUpdAct" style="justify-content:center;margin-top:14px" hidden></div></div>';
       document.body.appendChild(ov);
       UPD.since = Date.now();
@@ -11310,7 +11317,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       setTimeout(srvUpdWatch, 0);
     }
     UPD.shown = true;
-    srvUpdText(u.phase === "restarting" ? "กำลังรีสตาร์ต server…" : (u.step || "กำลังดึงโค้ดเวอร์ชันใหม่…"),
+    var bar = document.getElementById("srvUpdBarI"), pc = document.getElementById("srvUpdPct"), lg = document.getElementById("srvUpdLog");
+    var pct = Math.max(2, Math.min(100, Number(u.pct) || 2));
+    if(bar) bar.style.width = pct + "%";
+    if(pc) pc.textContent = pct + "%" + (u.step_n && u.step_total && u.phase === "updating" ? " · ขั้นที่ " + u.step_n + "/" + u.step_total : "");
+    if(lg && u.log){ lg.hidden = false; lg.textContent = u.log; lg.scrollTop = lg.scrollHeight; }
+    srvUpdText(u.phase === "restarting" ? (SERVER.enabled ? "กำลังรีสตาร์ต server — รอสักครู่…" : "กำลังรีสตาร์ตโปรแกรม — รอสักครู่…") : (u.step || "กำลังดึงโค้ดเวอร์ชันใหม่…"),
       (u.by ? "เริ่มโดย " + u.by : "") + (u.started_at ? " · " + new Date(u.started_at * 1000).toLocaleTimeString() : ""));
   }
   function srvUpdText(step, by){
@@ -11337,16 +11349,90 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
                act.firstChild.addEventListener("click", close); }
       return;
     }
-    srvUpdText("✓ อัปเดตเสร็จ" + (u.to_version ? " (v" + u.to_version + ")" : "") + " — โหลดหน้าใหม่ใน 5 วินาที", "");
+    var bar = document.getElementById("srvUpdBarI"); if(bar) bar.style.width = "100%";
+    srvUpdText("✓ อัปเดตเป็น v" + (u.to_version || "") + " เสร็จแล้ว — โหลดหน้าใหม่ใน 3 วินาที", "");
     if(act){
       act.hidden = false;
       act.innerHTML = '<button class="btn" type="button" id="srvUpdStay">อยู่หน้านี้ต่อ</button>'
         + '<button class="btn pri" type="button" id="srvUpdGo">โหลดหน้าใหม่เลย</button>';
-      act.querySelector("#srvUpdStay").addEventListener("click", close);
+      act.querySelector("#srvUpdStay").addEventListener("click", function(){ close(); updWhatsNew(u); updCheck(true); });
       act.querySelector("#srvUpdGo").addEventListener("click", function(){ location.reload(); });
     }
-    UPD.reload = setTimeout(function(){ location.reload(); }, 5000);
+    UPD.reload = setTimeout(function(){ location.reload(); }, 3000);
   }
+  /* ── v2.61: the update button in the header — any logged-in user on a server, anyone on a single PC ── */
+  var UPDINFO = {at: 0, data: null, timer: null};
+  function updCheck(force){
+    if(SERVER.enabled && !SERVER.user) return;
+    if(!force && UPDINFO.data && Date.now() - UPDINFO.at < 30 * 60000){ updPillShow(UPDINFO.data); return; }
+    srvJSON("/update/info", {cache:"no-store"}).then(function(d){ UPDINFO.at = Date.now(); UPDINFO.data = d; updPillShow(d); })
+      .catch(function(){});
+  }
+  function updPillShow(d){
+    var right = document.querySelector(".hdr-right"), b = document.getElementById("updPill"), c = (d && d.check) || {};
+    if(!right) return;
+    if(!c.available || d.dev_mode){ if(b) b.remove(); return; }
+    if(!b){
+      b = document.createElement("button");
+      b.id = "updPill"; b.type = "button"; b.className = "btn upd-pill";
+      right.insertBefore(b, right.firstChild);
+      b.addEventListener("click", updOffer);
+    }
+    b.innerHTML = '<span class="upd-dot"></span>อัปเดต v' + esc(c.latest_version || "");
+    b.title = "มีเวอร์ชันใหม่ — กดเพื่อดูว่ามีอะไรใหม่และอัปเดต";
+  }
+  function updNotesHtml(notes){
+    return (notes || []).map(function(n){
+      return '<div class="upd-ver"><b>v' + esc(n.version) + '</b>' + (n.date ? ' · ' + esc(n.date) : '') + '</div><ul class="upd-list">'
+        + (n.items || []).map(function(i){ return '<li>' + esc(i) + '</li>'; }).join("") + '</ul>';
+    }).join("");
+  }
+  function updOffer(){
+    srvJSON("/update/info", {cache:"no-store"}).then(function(d){
+      UPDINFO.at = Date.now(); UPDINFO.data = d; updPillShow(d);
+      var c = d.check || {}, run = d.running || [];
+      if(!c.available){
+        srvAsk("อัปเดตโปรแกรม", '<p>ใช้เวอร์ชันล่าสุดอยู่แล้ว (v' + esc(d.current_version || "") + ')</p>', [{label:"ปิด", value:null}]);
+        return;
+      }
+      var body = '<p>ตอนนี้ v' + esc(d.current_version || "") + ' → <b>v' + esc(c.latest_version) + '</b></p>'
+        + '<div class="upd-notes">' + (updNotesHtml(c.notes) || esc(String(c.changelog || "").slice(0, 400))) + '</div>'
+        + (run.length ? '<div class="srv-err">มีงานกำลังรันอยู่: ' + esc(run.join(", ")) + ' — อัปเดตได้เมื่องานจบ</div>'
+                      : '<p class="s" style="margin-top:10px">ใช้เวลาประมาณ 1–5 นาที ระหว่างนั้น' + (SERVER.enabled ? 'ทุกคนที่เปิดโปรแกรมอยู่' : '')
+                        + 'จะเห็นหน้าจอรอ แล้วกลับมาเอง — login ยังอยู่ งานที่รอคิวจะเริ่มหลังรีสตาร์ต</p>');
+      srvAsk("มีเวอร์ชันใหม่ v" + c.latest_version, body,
+        run.length ? [{label:"ปิด", value:null}] : [{label:"ภายหลัง", value:null}, {label:"อัปเดตเลย", value:1, cls:"pri"}], true)
+        .then(function(r){
+          if(!r.value) return;
+          srvPost("/update/run", {}).then(function(){
+            srvUpdShow({active:true, phase:"updating", pct:2, step:"กำลังเริ่ม…", by: SERVER.user ? SERVER.user.name : "",
+                        started_at: Date.now() / 1000});
+          }, function(e){
+            var b = e.body || {};
+            srvAsk("อัปเดตไม่ได้", '<p>' + esc(e.message || e) + (b.running && b.running.length ? ' — ' + esc(b.running.join(", ")) : '') + '</p>',
+              [{label:"ปิด", value:null}]);
+          });
+        });
+    }).catch(function(e){
+      srvAsk("อัปเดตโปรแกรม", '<p>ตรวจเวอร์ชันไม่ได้: ' + esc(e.message || e) + '</p>', [{label:"ปิด", value:null}]);
+    });
+  }
+  /* after an update: once per browser, what changed since the version that was installed */
+  function updWhatsNew(u){
+    if(!u || u.last !== "done" || !u.to_version || !(u.notes || []).length) return;
+    var seen = "";
+    try{ seen = localStorage.getItem("nga-seen-update") || ""; }catch(e){}
+    if(seen === u.to_version) return;
+    try{ localStorage.setItem("nga-seen-update", u.to_version); }catch(e){}
+    srvAsk("✓ อัปเดตเป็น v" + u.to_version + " แล้ว", '<p>มีอะไรใหม่</p><div class="upd-notes">' + updNotesHtml(u.notes) + '</div>',
+      [{label:"รับทราบ", value:1, cls:"pri"}], true);
+  }
+  function srvAfterBoot(st){
+    updWhatsNew(st && st.update);
+    updCheck(true);
+    if(!UPDINFO.timer) UPDINFO.timer = setInterval(function(){ updCheck(true); }, 30 * 60000);
+  }
+
   function srvUpdWatch(){
     if(UPD.timer) return;
     var gen = UPD.gen;
@@ -11817,7 +11903,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.60.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.61.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

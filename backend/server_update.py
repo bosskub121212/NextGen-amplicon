@@ -29,6 +29,7 @@ LOG = "update.log"
 ACTIVE = ("updating", "restarting")
 HOLD_LABEL = "Queued — the server is updating; starts after the restart"
 SCRIPT_TIMEOUT = 30 * 60
+STEP_TOTAL = 6          # update.sh's 4 steps + Python packages + checking the new code (see _preflight)
 _STEP = re.compile(r"Step (\d+):\s*([^─\n]+)")
 
 
@@ -96,20 +97,32 @@ class Updater:
         tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.state_path)
 
-    def log_tail(self, n: int = 40) -> str:
+    def _log_text(self) -> str:
+        """The whole log, read again only when it changed (every console polls /server/status)."""
         try:
-            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            s = self.log_path.stat()
+            key = (str(self.log_path), s.st_mtime_ns, s.st_size)
+            if getattr(self, "_log_cache", (None,))[0] != key:
+                self._log_cache = (key, self.log_path.read_text(encoding="utf-8", errors="replace"))
+            return self._log_cache[1]
         except OSError:
             return ""
-        return "\n".join(lines[-n:])
+
+    def log_tail(self, n: int = 40) -> str:
+        return "\n".join(self._log_text().splitlines()[-n:])
+
+    def step_info(self):
+        """(number, label) of the step update.sh is on, from its own "── Step N: …" lines; (0, "") before the first.
+        The whole log: a long npm/R build must not push the step line out and send the bar back."""
+        found = _STEP.findall(self._log_text())
+        if not found:
+            return 0, ""
+        n, label = found[-1]
+        return int(n), label.strip()
 
     def step(self) -> str:
-        """The step update.sh is on, from its own "── Step N: …" lines."""
-        found = _STEP.findall(self.log_tail(400))
-        if not found:
-            return ""
-        n, label = found[-1]
-        return f"ขั้นที่ {n}: {label.strip()}"
+        n, label = self.step_info()
+        return f"ขั้นที่ {n}/{STEP_TOTAL}: {label}" if n else ""
 
     # ── what every console sees (/server/status) ─────────────────────────────
     def public(self, with_name: bool = True) -> dict:
@@ -123,10 +136,14 @@ class Updater:
                 if st.get("to_version"):
                     out["to_version"] = st["to_version"]
             return out
+        n, _ = self.step_info()
+        pct = 95 if ph == "restarting" else int(round(min(90, 3 + 87 * max(0, n - 0.5) / STEP_TOTAL)))
         out = {"active": True, "phase": ph, "step": self.step() if ph == "updating" else "",
-               "started_at": st.get("started_at")}
+               "step_n": n if ph == "updating" else STEP_TOTAL, "step_total": STEP_TOTAL, "pct": pct,
+               "started_at": st.get("started_at"), "from_version": st.get("from_version", "")}
         if with_name:
             out["by"] = st.get("by", "")
+            out["log"] = self.log_tail(8)
         return out
 
     # ── after a (re)start of the backend ────────────────────────────────────

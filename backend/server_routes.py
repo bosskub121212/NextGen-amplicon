@@ -220,7 +220,21 @@ def status(request: Request):
     cfg = SC.load(S.dir)
     return {"enabled": cfg["enabled"], "nickname": cfg["nickname"], "version": _RUNNING_VERSION or _version(),
             "user": _user(request) if cfg["enabled"] else None,
-            "update": S.updater.public(with_name=bool(_user(request))) if cfg["enabled"] else {"active": False}}
+            "update": _update_public(request, cfg)}
+
+
+def _update_public(request: Request, cfg: dict) -> dict:
+    """The update state for every console (the progress screen, the what's-new popup), in both modes."""
+    pub = S.updater.public(with_name=bool(_user(request)) or not cfg["enabled"])
+    if pub.get("last") == "done":
+        st = S.updater.state()
+        to = pub.get("to_version") or ""
+        # what's new only for the update that is running now, and only for a week (a later update made with
+        # update.sh in a terminal leaves this state behind: no stale popup for it)
+        if to and to == (_RUNNING_VERSION or _version()) and time.time() - float(st.get("finished_at") or 0) < 7 * 86400:
+            import updater as UPD
+            pub["notes"] = UPD.local_release_notes(st.get("from_version") or "0", upto=to)
+    return pub
 
 
 class LoginBody(BaseModel):
@@ -644,6 +658,27 @@ def _running_jobs() -> list:
     out += [f"{t.get('job_name') or tid} (task)" for tid, t in _snapshot(getattr(M, "TASKS", {}) or {})
             if t.get("status") in ("queued", "running")]
     return out
+
+
+@router.get("/update/info")
+def update_info():
+    """The Home page's update button: any logged-in user (server mode), anyone on a single PC."""
+    out = admin_update_info()
+    out["dev_mode"] = bool(S.updater.dev())       # uvicorn --reload: the button would only be refused
+    return out
+
+
+@router.post("/update/run")
+def update_run(request: Request):
+    """Unlike the admin's route this one only installs a published newer version (anyone may press it)."""
+    try:
+        import updater as UPD
+        chk = UPD.check_update()
+    except Exception as e:
+        chk = {"available": False, "error": str(e)}
+    if not chk.get("available"):
+        return _err(409, "ไม่มีเวอร์ชันใหม่ให้อัปเดต" + (f" ({chk.get('error')})" if chk.get("error") else ""))
+    return admin_update_start(request)
 
 
 @router.get("/server/admin/update")

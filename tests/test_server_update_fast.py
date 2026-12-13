@@ -409,8 +409,12 @@ def t_http(tmp: Path):
 
 def t_console(tmp: Path):
     page = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
-    for k in ("/server/admin/update", "อัปเดต server", "server กำลังอัปเดต", "backdrop-filter", "srvUpdWatch"):
+    for k in ("/server/admin/update", "อัปเดต server", "server กำลังอัปเดต", "backdrop-filter", "srvUpdWatch",
+              "updPill", "/update/info", "/update/run", "srv-upd-bar", "อัปเดตเป็น v", "nga-seen-update", "d.dev_mode", "updWhatsNew(u); updCheck(true)"):
         check(f"console: {k}", k in page)
+    st = page[page.find('document.getElementById("stApply").addEventListener'):][:900]
+    check("console: the Settings update button opens the same update (not the old /update/apply)", "updOffer(" in st
+          and "/update/apply" not in st, st[:300])
     end = page[page.find("function srvUpdEnd"):page.find("function srvUpdWatch")]
     check("console: done → reload (with 'stay on this page'); failed → close, no reload",
           "location.reload()" in end and "อยู่หน้านี้ต่อ" in end and 'u.last === "failed"' in end
@@ -420,7 +424,123 @@ def t_console(tmp: Path):
           "UPD.timer = null; UPD.gen++;" in end and "srvUpdWatch();" in end)
 
 
-SECTIONS = [("gate", t_gate), ("updater", t_updater), ("main", t_main), ("http", t_http), ("console", t_console)]
+def t_progress(tmp: Path):
+    import server_update as SU
+    d = tmp / "pg"
+    gate = FakeGate()
+    hold = threading.Event()
+
+    def runner(script, log):
+        Path(log).write_text("── Step 1: Pulling latest code ──\n  ✓ Code updated\n── Step 2: Rebuilding frontend ──\nvite building\n", encoding="utf-8")
+        hold.wait(3)
+        return 0
+    u = mk(SU, d, runner, delay=0.01)
+    u.start("boss", lambda: [], gate.hold, gate.release, gate.active, lambda: None)
+    time.sleep(0.15)
+    pub = u.public()
+    check("progress: % and step number from update.sh's own steps", pub.get("step_n") == 2 and pub.get("step_total") == SU.STEP_TOTAL
+          and 20 <= pub.get("pct", 0) <= 60, pub)
+    check("progress: the last log lines for logged-in consoles only", "vite building" in pub.get("log", "")
+          and "log" not in u.public(with_name=False), pub)
+    hold.set()
+    check("progress: restarting = 95 %", wait_for(lambda: u.public().get("phase") == "restarting") and u.public()["pct"] == 95)
+
+    import updater as UPD
+    vj = {"version": "2.61.0", "release_date": "2026-12-13", "highlights": ["ปุ่มอัปเดตที่หัวจอ", "หลอด %"], "changelog": "x",
+          "previous": {"version": "2.60.0", "highlights": ["หน้า Home 3 มิติ"], "changelog": "y",
+                       "previous": {"version": "2.59.0", "changelog": "Old one. More text.", "previous": {}}}}
+    notes = UPD.release_notes(vj, "2.59.0")
+    check("notes: every version newer than the one installed, newest first, Thai highlights",
+          [n["version"] for n in notes] == ["2.61.0", "2.60.0"] and notes[0]["items"] == ["ปุ่มอัปเดตที่หัวจอ", "หลอด %"], notes)
+    n2 = UPD.release_notes(vj, "2.58.0")
+    check("notes: a release without highlights shows the first sentence of its changelog", n2[-1]["items"] == ["Old one."], n2)
+    check("notes: nothing newer -> empty", UPD.release_notes(vj, "2.61.0") == [])
+    check("notes: up to the installed version only (version.json may already be newer)",
+          [n["version"] for n in UPD.release_notes(vj, "2.59.0", upto="2.60.0")] == ["2.60.0"])
+    # a long build pushes the step line far back in the log: the bar must not fall back to step 0
+    u2 = mk(SU, tmp / "pg2", lambda s, l: 0, delay=0.01)
+    u2.log_path.parent.mkdir(parents=True, exist_ok=True)
+    u2.log_path.write_text("── Step 3: Installing R packages ──\n" + "compiling x\n" * 2000, encoding="utf-8")
+    check("progress: the step survives thousands of build lines after it", u2.step_info()[0] == 3, u2.step_info())
+    u2.log_path.write_text(u2.log_path.read_text(encoding="utf-8") + "── Step 4: Next ──\n", encoding="utf-8")
+    check("progress: a changed log is read again (cache)", u2.step_info()[0] == 4, u2.step_info())
+    here = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
+    check("version.json: this release has short Thai highlights for the what's-new popup",
+          isinstance(here.get("highlights"), list) and 1 <= len(here["highlights"]) <= 6
+          and all(isinstance(h, str) and 0 < len(h) <= 160 for h in here["highlights"]), here.get("highlights"))
+
+
+def t_http2(tmp: Path):
+    try:
+        import httpx  # noqa: F401
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+    except ImportError:
+        check("http2: skipped", True)
+        return
+    import threading as _th
+    from types import SimpleNamespace
+    import server_auth as SA
+    import server_config as SC
+    import server_routes as R
+    import updater as UPD
+    sd = tmp / "h2_srv"
+    SC.save({"enabled": False, "nickname": "", "results_root": "D:\\R", "port": 8000}, sd)
+    R.configure(sd)
+    fm = SimpleNamespace(jobs={}, jobs_lock=_th.Lock(), save_jobs=lambda: None, GATE=FakeGate(), TASKS={},
+                         RESULTS_DIR=tmp, UPLOAD_DIR=tmp, _LIVE_STATUSES=("running", "queued"))
+    app = FastAPI()
+    app.middleware("http")(R.auth_middleware)
+    app.include_router(R.bind(fm))
+    calls = []
+    R.S.updater.runner = lambda script, log: (calls.append(1), 0)[1]
+    R.S.updater.restarter = lambda: calls.append("restart")
+    R.S.updater.delay = 0.01
+    R.S.updater.vcs = FakeGit(["abc"]); R.S.updater.preflight = lambda c: None; R.S.updater.dev = lambda: False
+    keep = UPD.check_update
+    UPD.check_update = lambda: {"available": True, "current_version": "2.59.0", "latest_version": "2.61.0",
+                                "notes": [{"version": "2.61.0", "items": ["a"]}]}
+    try:
+        c = TestClient(app)
+        check("single-PC mode: /server/status carries the update state too (for the progress screen)",
+              c.get("/server/status").json().get("update") == {"active": False})
+        info = c.get("/update/info")
+        check("single-PC mode: /update/info open (no login there), with notes", info.status_code == 200
+              and info.json()["check"]["notes"][0]["version"] == "2.61.0", info.text)
+        check("/update/info: says whether the backend runs --reload (no button then)", info.json().get("dev_mode") is False)
+        UPD.check_update = lambda: {"available": False, "current_version": "2.61.0", "latest_version": "2.61.0"}
+        r0 = c.post("/update/run")
+        check("/update/run: refused when there is no newer version (anyone may press it; only the admin forces)",
+              r0.status_code == 409 and calls == [], (r0.text, calls))
+        UPD.check_update = lambda: {"available": True, "current_version": "2.59.0", "latest_version": "2.61.0"}
+        r = c.post("/update/run")
+        check("single-PC mode: /update/run starts the same update + restart", r.status_code == 200
+              and wait_for(lambda: calls == [1, "restart"]), (r.text, calls))
+        # what's new: only for the version running now, only for a week
+        wait_for(lambda: R.S.updater.state().get("phase") in ("restarting", "done"))
+        R.S.updater._save({**R.S.updater.state(), "phase": "done", "from_version": "2.0.0",
+                            "to_version": R._RUNNING_VERSION or R._version(), "finished_at": time.time()})
+        st = c.get("/server/status").json()["update"]
+        check("what's new: notes for the update that is running now", st.get("last") == "done" and st.get("notes"), st)
+        R.S.updater._save({**R.S.updater.state(), "to_version": "1.0.0"})
+        check("what's new: none when another version runs now (updated by hand later)",
+              "notes" not in c.get("/server/status").json()["update"])
+        R.S.updater._save({**R.S.updater.state(), "to_version": R._RUNNING_VERSION or R._version(),
+                            "finished_at": time.time() - 8 * 86400})
+        check("what's new: none after a week", "notes" not in c.get("/server/status").json()["update"])
+        SC.save({"enabled": True, "nickname": "N", "results_root": "D:\\R", "port": 8000}, sd)
+        SA.UserStore(sd / "users.json").add("bi1", "pw1")
+        u = TestClient(app)
+        u.post("/server/login", json={"username": "bi1", "password": "pw1"})
+        check("server mode: any logged-in user may update from the Home button; not without login",
+              u.get("/update/info").status_code == 200 and TestClient(app).get("/update/info").status_code == 401
+              and TestClient(app).post("/update/run").status_code == 401)
+    finally:
+        UPD.check_update = keep
+
+
+SECTIONS = [("gate", t_gate), ("updater", t_updater), ("main", t_main), ("http", t_http), ("progress", t_progress),
+            ("http2", t_http2), ("console", t_console)]
 
 
 def main():
