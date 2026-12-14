@@ -9452,6 +9452,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var m = String(jobOf(id).marker || "").toUpperCase();
     return m === "ONT-WGS" ? "wgs" : m === "POPGEN" ? "popgen" : m === "SANGER" ? "sanger" : "amplicon";
   }
+  /* jobs named U2BI…: U2Bio's own orders — the Sanger report is the lab's customer report (sanger_report.is_u2bio) */
+  function u2bioOrder(name){ return /^\s*u2bi/i.test(String(name || "")); }
   function openReport(jid, boxId){
     var box = document.getElementById(boxId);
     if(!box) return;
@@ -9567,9 +9569,17 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         return (j.status === "completed" || j.job_id === jid) && repKind(j.job_id) === KIND; });
     }
     function intro(){
+      var t = intro0();
+      return (KIND !== "sanger" && u2bioOrder(jobOf(jid).job_name))
+        ? t + ' <b>U2Bio order:</b> U2Bio logo and title at the top, "Page n" on every page.' : t;
+    }
+    function intro0(){
       if(KIND === "wgs") return 'One report per ticked sample (a zip of them), or all of them in one: identification against type '
         + 'strains, 16S, MLST and core-gene trees, AMR (AMRFinderPlus, CARD), virulence, plasmids, annotation and genome '
         + 'maps. Tick more ONT-WGS runs to put their isolates into one report.';
+      if(KIND === "sanger" && u2bioOrder(jobOf(jid).job_name)) return 'U2Bio order: the <b>MOLECULAR IDENTIFICATION '
+        + 'REPORT</b> (U2Bio logo) of every sample \u00d7 locus, each starting at Page 1, then every result of the run '
+        + '(read QC, chromatograms, consensus, BLAST, trees, methods) on the U2Bio letterhead.';
       if(KIND === "sanger") return 'The Sanger report of this run: chromatogram QC, forward + reverse consensus, BLAST '
         + 'identification and the phylogenetic trees, with methods and references.';
       if(KIND === "popgen") return 'The population-genomics report of this run: read mapping, SNPs, PCA, the ML tree, '
@@ -9762,7 +9772,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           return r.blob();
         })
         .then(function(b){
-          var stem = (R.title.trim() || (R.pick.length > 1 ? "comparison_report" : names[0] + "_report"));
+          var stem = (KIND === "sanger" && u2bioOrder(names[0]) ? names[0] + "_MOLECULAR_IDENTIFICATION_REPORT"
+                      : R.title.trim() || (R.pick.length > 1 ? "comparison_report" : names[0] + "_report"));
           var zip = /zip/.test(b.type || "");          /* WGS, one report per sample: a zip of them */
           saveBlob(b, stem.replace(/[^\w.-]+/g, "_") + (zip ? (R.title.trim() ? "" : "s") + ".zip" : R.fmt === "docx" ? ".docx" : ".pdf"));
           R.busy = false; paint();
@@ -12000,7 +12011,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.62.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.64.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

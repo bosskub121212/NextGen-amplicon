@@ -179,6 +179,32 @@ def main():
               "IDENTIFICATION REPORT" in one_html and "CONCLUSION" in one_html and "27F, 1492R" in one_html
               and "<i>Bacillus</i>" in one_html and m["consensus"][:60] in one_html)
 
+        u2 = SR.build_sample_html(out, "S1_16S_rRNA", order_id="U2BI-195")
+        check("U2Bio order (U2BI…): U2Bio logo, the lab's conclusion and FASTA name; other orders stay white label",
+              SR.is_u2bio("U2BI-195") and SR.is_u2bio(" u2bi_180") and not SR.is_u2bio("SS-1")
+              and "data:image/png;base64," in u2 and 'alt="U2Bio"' in u2 and "based on NCBI database" in u2
+              and "&gt;S1_16S_Region" in u2 and "data:image/png" not in cr and 'alt="U2Bio"' not in one_html)
+        allc = SR.build_customer_html(out, order_id="U2BI-195")
+        check("U2Bio order: the run's customer report = every sample's MOLECULAR IDENTIFICATION REPORT",
+              SR.customer_samples(out) == ["S1_16S_rRNA"] and allc.count("IDENTIFICATION REPORT") == 1
+              and "U2BI-195" in allc and SR.customer_samples(out, ["S1"]) == ["S1_16S_rRNA"])
+        try:                       # what main._sanger_customer_report makes: customer pages + the run's full results
+            from weasyprint import HTML as _WH
+            sids = SR.customer_samples(out)
+            dd = [_WH(string=SR.build_sample_html(out, x, order_id="U2BI-1"), base_url=str(out)).render() for x in sids]
+            fl = SR.U2.brand(SR.build_html(out, company="", samples=sids, order_id="U2BI-1"), "sanger_run", "U2BI-1")
+            dd.append(_WH(string=fl, base_url=str(out)).render())
+            pdf = dd[0].copy([pg for d in dd for pg in d.pages]).write_pdf()
+            check("U2Bio Sanger PDF: customer report, then the full results (chromatogram QC) on the letterhead",
+                  len(pdf) > 10000 and len(dd[-1].pages) >= 2 and "S1-16S-27F.ab1" in fl and "SANGER<br>SEQUENCING REPORT" in fl)
+        except ImportError:
+            check("U2Bio Sanger PDF: skipped (no weasyprint)", True)
+        mp = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        check("Report button: a U2BI Sanger order gets the customer reports (each from Page 1), not the run report",
+              "if sr.is_u2bio(order):" in mp and "docs[0].copy([pg for d in docs for pg in d.pages])" in mp
+              and (ROOT / "backend" / "assets" / "u2bio_logo.png").is_file()
+              and "u2bioOrder(" in (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8"))
+
         fo = {"samples": [{"sample": "1_NN", "file_name": "54-1", "primers": ["rbcL_1F", "rbcL724_R"], "locus": "rbcL"},
                           {"sample": "9_Ph", "file_name": "9-Ph", "primers": ["matK390F", "matK1326R"], "locus": "matK"}]}
         go = SP.group_reads(["9-Ph-matK-390F.ab1", "9-Ph-matK-1326R.ab1", "54-1-rbcL_1F.ab1", "54-1-rbcL724_R.ab1"], fo)

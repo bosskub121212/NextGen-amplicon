@@ -956,7 +956,9 @@ def build_sample(result_dir: Path, sample: str, out_dir: Path, formats=("html", 
         tygs = TY.load(sd / "tygs")
     except Exception:
         tygs = None
-    doc = build_html(result_dir, sample, root, tygs)
+    raw = build_html(result_dir, sample, root, tygs)
+    import u2bio as _U2                   # U2Bio orders: U2Bio's letterhead (the order set by the caller)
+    doc = _U2.brand(raw, "wgs")
     stem = f"Report_{name or WP.safe(sample)}"
     (root / f"{stem}.html").write_text(doc, encoding="utf-8")
     man["html"] = str(root / f"{stem}.html")
@@ -970,7 +972,8 @@ def build_sample(result_dir: Path, sample: str, out_dir: Path, formats=("html", 
     if "docx" in formats:
         try:
             import docx_export
-            docx_export.html_to_docx(doc, root / f"{stem}.docx", title="Whole genome sequencing report")
+            docx_export.html_to_docx(_U2.brand(raw, "wgs", word=True), root / f"{stem}.docx",
+                                     title="Whole genome sequencing report")
             man["docx"] = str(root / f"{stem}.docx")
         except Exception as ex:
             man["docx_error"] = str(ex)

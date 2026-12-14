@@ -294,7 +294,9 @@ def build_sample(run_dir: Path, upload_dir: Path | None, sample: str, out_dir: P
                               for k in keys])
 
     # report
-    doc = build_html(run, s, root, qc, plots, a, reads_rel, xlsx)
+    raw = build_html(run, s, root, qc, plots, a, reads_rel, xlsx)
+    import u2bio as _U2                   # U2Bio orders: U2Bio's letterhead (the order set by the caller)
+    doc = _U2.brand(raw, "amplicon")
     man = {"dir": str(root), "sample": s, "folders": FOLDERS, "notes": notes}
     stem = f"Report_{name}"
     if "html" in formats:
@@ -310,7 +312,8 @@ def build_sample(run_dir: Path, upload_dir: Path | None, sample: str, out_dir: P
     if "docx" in formats:
         try:
             import docx_export
-            docx_export.html_to_docx(doc, root / f"{stem}.docx", title=f"Amplicon sequencing report — {s}")
+            docx_export.html_to_docx(_U2.brand(raw, "amplicon", word=True), root / f"{stem}.docx",
+                                     title=f"Amplicon sequencing report — {s}")
             man["docx"] = str(root / f"{stem}.docx")
         except Exception as ex:
             man["docx_error"] = str(ex)

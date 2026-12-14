@@ -819,6 +819,8 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
                                      if k})
     stem = root / f"Report_{CR.safe(job_label or name)}_{tech}_report"
     root.mkdir(parents=True, exist_ok=True)
+    import u2bio as _U2                   # U2Bio orders: U2Bio's letterhead (the order set by the caller)
+    raw, doc = doc, _U2.brand(doc, "amplicon")
     if "html" in formats:
         stem.with_suffix(".html").write_text(doc, encoding="utf-8")
     if "pdf" in formats:
@@ -830,7 +832,7 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     if "docx" in formats:
         try:
             import docx_export as DX
-            DX.html_to_docx(doc, stem.with_suffix(".docx"))
+            DX.html_to_docx(_U2.brand(raw, "amplicon", word=True), stem.with_suffix(".docx"))
         except Exception as ex:
             notes.append(f"Word file not made ({ex})")
     progress(5, N, "PNG copies of the PDF figures")

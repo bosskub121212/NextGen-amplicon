@@ -2655,13 +2655,15 @@ def _wgs_reports_zip(wr, each: list, req, app_name: str, out_dir_of: dict):
         stem = re.sub(r"[^A-Za-z0-9_.-]", "", (f"{lab}_{smp}" if len(jobs_) > 1 else smp).replace(" ", "_"))[:80] \
             + "_report"
         try:
-            doc = wr.build_html(out_dir_of[k], title=req.title, company=req.company or "", app=app_name,
-                                subtitle=req.subtitle, samples=[smp], genome_map=req.genome_map)
+            doc = wr.build_html(out_dir_of[k], title=req.title,
+                                company="" if importlib.import_module("u2bio").is_u2bio(lab) else (req.company or ""),
+                                app=app_name, subtitle=req.subtitle, samples=[smp], genome_map=req.genome_map)
             dest = tmp / (stem + (".docx" if word else ".pdf"))
+            U2 = importlib.import_module("u2bio")
             if word:
-                dx.html_to_docx(doc, dest)
+                dx.html_to_docx(U2.brand(doc, "wgs", lab, word=True), dest)
             else:
-                _WH(string=doc).write_pdf(str(dest))
+                _WH(string=U2.brand(doc, "wgs", lab)).write_pdf(str(dest))
             files.append(dest)
         except Exception as e:
             (tmp / f"{stem}_ERROR.txt").write_text(f"{type(e).__name__}: {e}\n")
@@ -2677,10 +2679,44 @@ def _wgs_reports_zip(wr, each: list, req, app_name: str, out_dir_of: dict):
     return FileResponse(str(zpath), media_type="application/zip", filename=zpath.name)
 
 
-def _report_docx(doc: str, stem: str):
+def _sanger_customer_report(sr, jid: str, order: str, samples, fmt):
+    """Sanger, U2Bio order: the chosen samples' customer reports (MOLECULAR IDENTIFICATION REPORT, each starting
+    at Page 1), then the run's full results on U2Bio's letterhead — read QC, chromatograms, forward + reverse
+    consensus, BLAST hits, trees, methods — so the customer gets every result. One PDF (or Word)."""
+    import tempfile
+    out = _out_of(jid)
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "", (order or jid).replace(" ", "_"))[:60] + "_MOLECULAR_IDENTIFICATION_REPORT"
+    try:
+        sids = sr.customer_samples(out, samples)
+        full = sr.build_html(out, company="", samples=sids, order_id=order)
+        if (fmt or "pdf").lower() in ("docx", "word"):
+            cust = sr.build_customer_html(out, sids, order_id=order, word=True)
+            m = re.search(r"<body\b[^>]*>(.*)</body>", sr.U2.brand(full, "sanger_run", order, word=True), re.S | re.I)
+            if m:
+                cust = cust.replace("</body>", '<div class="pb"></div>' + m.group(1) + "</body>")
+            return _report_docx(cust, stem)
+        from weasyprint import HTML as _WH
+        docs = [_WH(string=sr.build_sample_html(out, sid, order_id=order), base_url=str(out)).render() for sid in sids]
+        docs.append(_WH(string=sr.U2.brand(full, "sanger_run", order), base_url=str(out)).render())
+        pdf_path = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{stem}.pdf"
+        pdf_path.parent.mkdir(exist_ok=True)
+        docs[0].copy([pg for d in docs for pg in d.pages]).write_pdf(str(pdf_path))
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except ImportError:
+        return JSONResponse(status_code=501, content={"error": "weasyprint is not installed in the backend environment"})
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"Sanger customer report failed: {e}"})
+    return FileResponse(str(pdf_path), media_type="application/pdf", filename=pdf_path.name)
+
+
+def _report_docx(doc: str, stem: str, kind: str = ""):
     """The report as a Word file. docx_export is reloaded on every call, like
-    report_builder, so a fix there needs no backend restart."""
+    report_builder, so a fix there needs no backend restart. kind: the U2Bio letterhead's title, put on
+    when the report's order is U2Bio's (u2bio.use() set by the caller)."""
     import importlib, tempfile
+    if kind:
+        doc = importlib.import_module("u2bio").brand(doc, kind, word=True)
     try:
         dx = importlib.import_module("docx_export")
         importlib.reload(dx)
@@ -2833,6 +2869,7 @@ def start_custom_report(job_id: str, req: Optional[CustomReportRequest] = None):
         try:
             for m in ("amp_data", "qc_tools", "amplicon_excel", "custom_report"):
                 importlib.reload(importlib.import_module(m))
+            importlib.import_module("u2bio").use((jobs.get(job_id) or {}).get("job_name") or "")   # U2Bio letterhead
             import custom_report as _cr
             dest = out_dir / "customer_report"
             shutil.rmtree(dest, ignore_errors=True)
@@ -3365,6 +3402,8 @@ def packages_start(job_id: str, req: Optional[PackageRequest] = None):
             except Exception:
                 pass
         P = importlib.import_module("packages")
+        # U2Bio orders (U2BI…): the reports in the packages carry U2Bio's letterhead
+        importlib.reload(importlib.import_module("u2bio")).use((jobs.get(job_id) or {}).get("job_name") or "")
         dest = out / "packages" / f"build_{int(time.time())}"
 
         def prog(i, n, lab):
@@ -3523,6 +3562,14 @@ def build_report(req: ReportRequest):
     def _out_of(jid):
         return Path((jobs.get(jid) or {}).get("output_dir") or str(RESULTS_DIR / jid))
 
+    # U2Bio orders (job name U2BI…): every report carries U2Bio's letterhead (u2bio.py), no other company name
+    U2 = importlib.reload(importlib.import_module("u2bio"))
+    _u2_order = next((n for n in (((jobs.get(k) or {}).get("job_name") or "") for k in req.job_ids)
+                      if U2.is_u2bio(n)), "")
+    U2.use(_u2_order)
+    if _u2_order:
+        req.company = ""
+
     # Population genomics: its own report, one run (the statistics are of the whole population)
     _pg_ids = [jid for jid in req.job_ids
                if str((jobs.get(jid) or {}).get("marker") or "").upper() == "POPGEN"
@@ -3540,7 +3587,8 @@ def build_report(req: ReportRequest):
             return JSONResponse(status_code=500, content={"error": f"population-genomics report failed: {e}"})
         stem = re.sub(r"[^A-Za-z0-9_.-]", "", "popgen_report_" + ((jobs.get(jid) or {}).get("job_name") or jid).replace(" ", "_"))[:70]
         if (req.format or "pdf").lower() in ("docx", "word"):
-            return _report_docx(doc, stem)
+            return _report_docx(doc, stem, "popgen")
+        doc = U2.brand(doc, "popgen")
         try:
             from weasyprint import HTML as _WH
             pdf_path = Path(tempfile.gettempdir()) / "amplicon_reports" / f"{stem}.pdf"
@@ -3555,8 +3603,16 @@ def build_report(req: ReportRequest):
         if len(_sg_ids) != 1 or len(req.job_ids) != 1:
             return JSONResponse(status_code=400, content={"error": "A Sanger report covers one run on its own"})
         jid = _sg_ids[0]
+        order = (jobs.get(jid) or {}).get("job_name") or ""
         try:
             sr = importlib.reload(importlib.import_module("sanger_report"))
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"error": f"Sanger report failed: {e}"})
+        if sr.is_u2bio(order):
+            # U2Bio orders (U2BI…): the report sent to the customer is the lab's MOLECULAR IDENTIFICATION REPORT of
+            # every chosen sample × locus (U2Bio logo), not the run report
+            return _sanger_customer_report(sr, jid, order, picks.get(jid) or None, req.format)
+        try:
             doc = sr.build_html(_out_of(jid), title=req.title, company=req.company or "",
                                 subtitle=req.subtitle, samples=picks.get(jid) or None,
                                 order_id=(jobs.get(jid) or {}).get("job_name") or "")
@@ -3616,7 +3672,8 @@ def build_report(req: ReportRequest):
         stem = re.sub(r"[^A-Za-z0-9_.-]", "", "wgs_report_" + "_".join(
             ((jobs.get(k) or {}).get("job_name") or k) for k in _wgs_ids).replace(" ", "_"))[:70]
         if (req.format or "pdf").lower() in ("docx", "word"):
-            return _report_docx(doc, stem)
+            return _report_docx(doc, stem, "wgs")
+        doc = U2.brand(doc, "wgs")
         out_dir = Path(tempfile.gettempdir()) / "amplicon_reports"
         out_dir.mkdir(exist_ok=True)
         pdf_path = out_dir / f"{stem}.pdf"
@@ -3698,7 +3755,8 @@ def build_report(req: ReportRequest):
     stem = "report_" + "_".join(r.label for r in runs)[:60].replace(" ", "_")
     stem = re.sub(r"[^A-Za-z0-9_.-]", "", stem) or "report"
     if (req.format or "pdf").lower() in ("docx", "word"):
-        return _report_docx(doc, stem)
+        return _report_docx(doc, stem, "amplicon")
+    doc = U2.brand(doc, "amplicon")
     out_dir = Path(tempfile.gettempdir()) / "amplicon_reports"
     out_dir.mkdir(exist_ok=True)
     pdf_path = out_dir / f"{stem}.pdf"
@@ -4494,7 +4552,8 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
         # report of the order in one place (the same PDFs as in the sample folders)
         st["label"] = "summary report"
         try:
-            full = sr.build_html(out, company=co, order_id=order, detail=False)
+            full = sr.U2.brand(sr.build_html(out, company="" if sr.is_u2bio(order) else co, order_id=order,
+                                             detail=False), "sanger_run", order)
             if _WH:
                 z.writestr("Report/Sanger_Summary_Report.pdf", _WH(string=full, base_url=str(out)).write_pdf())
             else:
@@ -4506,7 +4565,8 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
         # report as Report (PDF / Word) on the job page, so it need not be built separately
         st["label"] = "full report"
         try:
-            full = sr.build_html(out, company=co, order_id=order, detail=True)
+            full = sr.U2.brand(sr.build_html(out, company="" if sr.is_u2bio(order) else co, order_id=order,
+                                             detail=True), "sanger_run", order)
             if _WH:
                 z.writestr("Report/Sanger_Full_Report.pdf", _WH(string=full, base_url=str(out)).write_pdf())
             else:
@@ -4587,6 +4647,8 @@ def sanger_package_start(job_id: str):
 
     def _run():
         try:
+            import importlib
+            importlib.import_module("u2bio").use((jobs.get(job_id) or {}).get("job_name") or "")
             _sg_pkg_build(job_id, out, st)
             st["state"] = "ready"
         except Exception as e:

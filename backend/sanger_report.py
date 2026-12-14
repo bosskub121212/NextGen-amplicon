@@ -380,17 +380,39 @@ i, em { font-style: italic; }
 """
 
 
-def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-Amplicon",
-                      order_id: str = "") -> str:
-    """The customer report of one sample × locus in the lab's layout (Example_result U2BI-180,
-    'MOLECULAR IDENTIFICATION REPORT'): page 1 sample information, top hit identification,
-    NCBI BLAST details of the top hit and the conclusion; page 2 the sample's own tree and its
-    consensus. No company name or logo (white label); company and app are accepted and unused."""
-    out = Path(out_dir)
-    D = load(out)
-    r = next((x for x in D["samples"] if x["id"] == sid or x["sample"] == sid), None)
-    if r is None:
-        raise ValueError(f"sample {sid} not in this run")
+import u2bio as U2                                   # noqa: E402  (U2Bio orders: logo, wording)
+
+
+def is_u2bio(order_id: str) -> bool:
+    """Orders of U2Bio (job name U2BI…) get the U2Bio customer report: logo, the lab's wording."""
+    return U2.is_u2bio(order_id)
+
+
+def u2bio_logo() -> str:
+    return U2.logo_uri()
+
+
+BRAND_CSS = """
+table.brand { margin: 2mm 0 12mm; }
+table.brand td { border: 0; padding: 0; vertical-align: middle; }
+table.brand td.lg { text-align: left; width: 45%; }
+table.brand td.lg img { width: 55mm; height: auto; display: block; }
+table.brand td.tt { text-align: right; }
+table.brand .t { color: #0B7A0B; font-size: 20pt; font-weight: 700; line-height: 1.15; }
+table.brand .s { font-size: 10pt; margin-top: 1mm; }
+.concl b i, .concl i b { font-size: 10pt; }
+"""
+
+
+def _fasta_name(r: dict, brand: bool) -> str:
+    if not brand:
+        return r["id"]
+    tidy = lambda x: re.sub(r"[^A-Za-z0-9]+", "_", str(x or "")).strip("_")
+    return "_".join(x for x in (tidy(r.get("sample")), tidy((r.get("locus") or "").split()[0] if r.get("locus") else ""),
+                                "Region") if x)
+
+
+def _sample_body(D: dict, out: Path, r: dict, order_id: str, brand: bool, word: bool = False) -> str:
     S = D["summary"]
     idn = r.get("identification") or {}
     top = idn.get("top") or {}
@@ -404,8 +426,19 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
                f"{genus} sp." if genus and lvl in ("species (ambiguous)", "genus") else "—")
     qc = (r.get("qc_status") or "—").split()[0]
     qcc = {"PASS": "pass", "WARNING": "warn", "FAIL": "fail"}.get(qc, "")
-    body = ['<div class="head"><div class="t">MOLECULAR<br>IDENTIFICATION REPORT</div>'
-            f'<div class="s">Target: {esc(tgt)} | Date: {esc(date)}</div></div>',
+    title = (f'<div class="t">MOLECULAR<br>IDENTIFICATION REPORT</div>'
+             f'<div class="s">Target: {esc(tgt)} | Date: {esc(date)}</div>')
+    logo = u2bio_logo() if brand else ""
+    # Word (docx_export) takes pictures from inline SVG only: the logo goes in one, sized for ~5.5 cm
+    img = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 179 82" '
+           f'width="179" height="82"><image x="0" y="0" width="179" height="82" xlink:href="{logo}" href="{logo}"/></svg>'
+           if word else f'<img src="{logo}" alt="U2Bio">')
+    head = (f'<table class="brand"><tr><td class="lg">{img}</td>'
+            f'<td class="tt">{title}</td></tr></table>' if logo else f'<div class="head">{title}</div>')
+    if word:          # Word: no layout table (it squeezes the logo); logo, then the title lines
+        head = ((img if logo else "") + "<p><b>MOLECULAR IDENTIFICATION REPORT</b></p>"
+                f"<p>Target: {esc(tgt)} | Date: {esc(date)}</p>")
+    body = [head,
             "<h2>Sample information</h2>",
             '<table class="info"><tr><th>Order ID</th><th>Sample Name</th><th>Primer Set</th><th>QC STATUS</th></tr>'
             f'<tr><td>{esc(order_id or S.get("job_name") or out.name)}</td><td>{esc(r["sample"])}</td>'
@@ -425,7 +458,7 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
                  f'<td class="d">{esc(top.get("title", ""))}</td><td>{float(top.get("query_coverage") or 0):.0f}%</td>'
                  f'<td>{ident}/{aln}({(100.0 * ident / aln if aln else 0):.0f}%)</td>'
                  f'<td>{float(top.get("pident") or 0):.2f}%</td></tr></table>']
-    body.append(f'<div class="concl"><b>CONCLUSION:</b> {conclusion(r)}</div>')
+    body.append(f'<div class="concl"><b>CONCLUSION:</b> {conclusion_u2bio(r) if brand else conclusion(r)}</div>')
     ren = {h["species_submitted"]: h["species"] for h in (r.get("hits") or [])[:20] if h.get("species_submitted")}
     if ren:
         body.append("<div class='note'>Species names follow the current NCBI Taxonomy; GenBank titles keep the name a "
@@ -454,11 +487,59 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
     if r.get("consensus"):
         c = r["consensus"]
         body.append("<h2>Consensus sequence (FASTA)</h2>")
-        body.append('<pre class="fa">&gt;' + esc(r["id"]) + "\n" + "\n".join(c[i:i + 60] for i in range(0, len(c), 60))
-                    + "</pre>")
-    return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>Molecular identification — '
-            f'{esc(r["sample"])}</title><style>{CUSTOMER_CSS}\n@media screen {{ body {{ max-width: 175mm; '
-            f'margin: 10mm auto; padding: 0 6mm; }} }}</style></head><body>' + "\n".join(body) + "</body></html>")
+        body.append('<pre class="fa">&gt;' + esc(_fasta_name(r, brand)) + "\n"
+                    + "\n".join(c[i:i + 60] for i in range(0, len(c), 60)) + "</pre>")
+    return "\n".join(body)
+
+
+def _customer_page(title: str, body: str) -> str:
+    return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{esc(title)}</title><style>{CUSTOMER_CSS}'
+            f'{BRAND_CSS}\n@media screen {{ body {{ max-width: 175mm; margin: 10mm auto; padding: 0 6mm; }} }}'
+            f'</style></head><body>' + body + "</body></html>")
+
+
+def _pick(D: dict, sid: str) -> dict:
+    r = next((x for x in D["samples"] if x["id"] == sid or x["sample"] == sid), None)
+    if r is None:
+        raise ValueError(f"sample {sid} not in this run")
+    return r
+
+
+def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-Amplicon",
+                      order_id: str = "", brand=None) -> str:
+    """The customer report of one sample × locus in the lab's layout (Example_result U2BI-180,
+    'MOLECULAR IDENTIFICATION REPORT'): page 1 sample information, top hit identification,
+    NCBI BLAST details of the top hit and the conclusion; page 2 the sample's own tree and its
+    consensus. U2Bio orders (order ID U2BI…, or brand=True) carry the U2Bio logo, the lab's conclusion
+    sentence and FASTA name (>PY_02_ITS_Region); other orders are white label. company and app are unused."""
+    out = Path(out_dir)
+    D = load(out)
+    r = _pick(D, sid)
+    brand = is_u2bio(order_id) if brand is None else bool(brand)
+    return _customer_page(f"Molecular identification — {r['sample']}", _sample_body(D, out, r, order_id, brand))
+
+
+def customer_samples(out_dir, samples=None) -> list:
+    """The sample × locus ids of a customer report, in the run's order (the request form's)."""
+    D = load(Path(out_dir))
+    rs = D["samples"]
+    if samples:
+        want = set(samples)
+        rs = [r for r in rs if r["id"] in want or r["sample"] in want]
+        if not rs:
+            raise ValueError("none of the chosen samples is in this run")
+    return [r["id"] for r in rs]
+
+
+def build_customer_html(out_dir, samples=None, order_id: str = "", brand=None, word: bool = False) -> str:
+    """Every chosen sample's MOLECULAR IDENTIFICATION REPORT one after the other (for the screen and Word; the
+    PDF is made of the samples' own PDFs, so each starts again at Page 1)."""
+    out = Path(out_dir)
+    D = load(out)
+    brand = is_u2bio(order_id) if brand is None else bool(brand)
+    parts = [_sample_body(D, out, _pick(D, sid), order_id, brand, word) for sid in customer_samples(out, samples)]
+    return _customer_page(f"Molecular identification — {order_id or out.name}",
+                          '\n<div class="pb"></div>\n'.join(parts))
 
 
 def primers_from_files(r: dict) -> str:
@@ -475,15 +556,35 @@ def primers_from_files(r: dict) -> str:
     return " / ".join(out)
 
 
+def conclusion_u2bio(r: dict) -> str:
+    """The lab's sentence ("The sample 'PY-02' matches Geotrichum candidum isolate BUAP-SAM with 99% identity based on
+    NCBI database."), plus what the identification is when it does not reach the species."""
+    idn = r.get("identification") or {}
+    top = idn.get("top") or {}
+    if not top:
+        return conclusion(r)
+    who = esc(top["species"]) + ((" " + esc(top["strain"])) if top.get("strain") else "")
+    s = (f"The sample '{esc(r['sample'])}' matches <b><i>{who}</i></b> with {float(top['pident']):.2f}% identity "
+         "based on NCBI database.")
+    return s if idn.get("level") == "species" else s + " " + _tail(r)
+
+
 def conclusion(r: dict) -> str:
     idn = r.get("identification") or {}
     top = idn.get("top") or {}
     if not top:
         return f"No reliable identification could be made for sample '{esc(r['sample'])}' ({esc(idn.get('call') or 'no BLAST hit')})."
-    lvl = idn.get("level", "")
     who = f"{ital(top['species'])}{(' ' + esc(top['strain'])) if top.get('strain') else ''}"
     s = (f"The sample '{esc(r['sample'])}' matches {who} with {top['pident']:.2f} % identity over "
          f"{top['query_coverage']:.0f} % of the {esc(r['locus'])} sequence (NCBI). ")
+    return s + _tail(r)
+
+
+def _tail(r: dict) -> str:
+    """What the sample is identified as, after the top-hit sentence."""
+    idn = r.get("identification") or {}
+    lvl = idn.get("level", "")
+    s = ""
     if lvl == "species":
         return s + f"It is identified as <b>{ital(idn['call'])}</b>."
     if lvl == "species (ambiguous)":

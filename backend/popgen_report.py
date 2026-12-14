@@ -70,7 +70,8 @@ def _fmt(n) -> str:
 def build(out: Path, job: str) -> Path:
     """Writes Report_<job>_PopGen_report.html (+ .pdf) into the result folder."""
     out = Path(out)
-    page = build_html(out, job)
+    import u2bio as _U2                   # U2Bio orders (job U2BI…): U2Bio's letterhead
+    page = _U2.brand(build_html(out, job), "popgen", job)
     safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in job)
     hp = out / f"Report_{safe}_PopGen_report.html"
     hp.write_text(page, encoding="utf-8")

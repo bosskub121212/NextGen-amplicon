@@ -349,6 +349,10 @@ def main():
     import test_desktop_release_fast         # 3D Home file + self-updating exe release
     test_desktop_release_fast.main()
     FAILS.extend(test_desktop_release_fast.FAILS)
+
+    import test_u2bio_fast                   # U2Bio orders: U2Bio's letterhead on every report
+    test_u2bio_fast.main()
+    FAILS.extend(test_u2bio_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")

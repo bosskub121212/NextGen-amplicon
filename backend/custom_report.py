@@ -1026,6 +1026,8 @@ def _build_one(run: AD.RunData, upload_dir: Path | None, out: Path, tools: dict,
     doc = ("<!doctype html><html><head><meta charset=\"utf-8\"><title>Custom Metagenomic Sequencing Report</title>"
            f"<style>{CSS}</style></head><body>" + "\n".join(body) + "</body></html>")
     res = {"samples": run.samples, "folders": folders}
+    import u2bio as _U2                   # U2Bio orders: U2Bio's letterhead (the order set by the caller)
+    raw, doc = doc, _U2.brand(doc, "amplicon")
     hp = out / f"{job_label}_report.html"
     hp.write_text(doc, encoding="utf-8")
     res["html"] = str(hp)
@@ -1039,7 +1041,8 @@ def _build_one(run: AD.RunData, upload_dir: Path | None, out: Path, tools: dict,
     if "docx" in formats:
         try:
             import docx_export
-            docx_export.html_to_docx(doc, out / f"{job_label}_report.docx", title="Custom Metagenomic Sequencing Report")
+            docx_export.html_to_docx(_U2.brand(raw, "amplicon", word=True), out / f"{job_label}_report.docx",
+                                     title="Custom Metagenomic Sequencing Report")
             res["docx"] = str(out / f"{job_label}_report.docx")
         except Exception as ex:
             res["docx_error"] = str(ex)
