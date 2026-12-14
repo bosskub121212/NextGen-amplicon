@@ -2629,7 +2629,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       row("Read QC",             "≥ " + (p.sanger_min_length || 200) + " bp after trimming, mean Q ≥ " + (p.sanger_min_q || 20));
       row("Species identity",    p.sanger_species_identity ? p.sanger_species_identity + " %" : "by locus (16S 98.65, ITS 98.41, else 99)");
       row("Trees",               oo(p.sanger_tree) + (p.sanger_tree ? " · one per " + (p.sanger_tree_scope === "locus" ? "locus" : "sample") + " · "
-                                  + (p.sanger_blast_refs === false ? "requested accessions only" : (p.sanger_tree_refs || 18) + " BLAST references") : ""));
+                                  + (p.sanger_blast_refs === false ? "requested accessions only" : "up to " + (p.sanger_tree_refs || 18)
+                                     + " BLAST references, " + (p.sanger_tree_per_species || 1) + " per species") : ""));
       row("Reference accessions", p.sanger_accessions);
       row("Outgroup",            p.sanger_outgroup);
       if(p.sanger_samples && p.sanger_samples.length)
@@ -9911,12 +9912,14 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
          ["sanger_target", "Locus when the names do not say", "text", "", "e.g. 16S rRNA — used for files like MH-518F.ab1 whose locus is not in the name"],
          ["sanger_species_identity", "Species-level identity (%)", "num", "0", "0 = by locus: 16S 98.65, ITS 98.41, other loci 99"]
        ]},
-      {n:2, title:"Phylogenetic tree", why:"References: the closest BLAST hits (type material first, one per species) plus the accession numbers you add above. MAFFT, query-anchored trimming, IQ-TREE with ModelFinder and 1000 UFBoot.",
+      {n:2, title:"Phylogenetic tree", why:"References: the closest BLAST hits (type material first, a set number per species) plus the accession numbers you add above (each used once). MAFFT, query-anchored trimming, IQ-TREE with ModelFinder and 1000 UFBoot.",
        fields:[
          ["sanger_tree", "Build trees", "bool", "true", ""],
          ["sanger_tree_scope", "One tree per", "select", "sample", [
            ["sample", "sample (as in the customer report)"], ["locus", "locus (all samples of a locus together)"]]],
-         ["sanger_tree_refs", "BLAST references per tree", "int", "18", ""],
+         ["sanger_tree_refs", "BLAST references per tree (up to)", "int", "18", "a ceiling: fewer when few species pass"],
+         ["sanger_tree_per_species", "BLAST references per species", "int", "1", "e.g. 5–10 when every sample is one species: more strains of it"],
+         ["sanger_req_min_cov", "Min coverage of your accessions (%)", "num", "20", "share of the sample region a requested reference must cover (BLAST references: 70 %)"],
          ["sanger_blast_refs", "Add BLAST references", "bool", "true", "off = only the accession numbers given"]
        ]},
       {n:3, title:"Read QC", why:"Ends are trimmed until a 20-base window reaches mean Q20; a read must keep this much to be used.",
@@ -9995,7 +9998,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var acc = document.getElementById("sgAcc");
     if(acc && !acc.value.trim() && (SG.form.accessions || []).length){
       acc.value = SG.form.accessions.join(", ");
-      document.getElementById("sgAccHint").textContent = "from the request form " + (SG.form.file || "") + " — edit freely";
+      var given = SG.form.accessions_given || 0, n = SG.form.accessions.length;
+      document.getElementById("sgAccHint").textContent = "from the request form " + (SG.form.file || "")
+        + (given > n ? " — " + given + " listed, " + n + " distinct (repeats removed)" : "") + " — edit freely";
     }
     var og = document.getElementById("sgOut");
     if(og && !og.value.trim() && (SG.form.outgroup || []).length) og.value = SG.form.outgroup.join(", ");
@@ -12011,7 +12016,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.64.2";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.65.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

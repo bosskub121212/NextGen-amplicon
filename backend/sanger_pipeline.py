@@ -152,7 +152,7 @@ DEFAULTS = {
     "EVALUE": 1e-20, "MAX_BLAST_HITS": 50, "SPECIES_IDENTITY": 99.0, "GENUS_IDENTITY": 95.0,
     "MIN_ID_COVERAGE": 80, "TREE_REFERENCE_COUNT": 18, "TREE_MAX_PER_SPECIES": 1,
     "TREE_MIN_IDENTITY": 90, "TREE_MIN_QUERY_COVERAGE": 80, "TREE_MIN_REFERENCES": 3,
-    "REF_MIN_IDENTITY": 60, "REF_MIN_COVERAGE": 70, "OUTGROUP_MIN_IDENTITY": 35,
+    "REF_MIN_IDENTITY": 60, "REF_MIN_COVERAGE": 70, "REQ_MIN_COVERAGE": 20, "OUTGROUP_MIN_IDENTITY": 35,
     "OUTGROUP_MIN_COVERAGE": 40, "UFBOOT": 1000, "ALRT": 1000,
 }
 # identity thresholds by locus (16S: Kim et al. 2014 species 98.65 %, Yarza et al. 2014 genus 94.5 %)
@@ -753,6 +753,10 @@ def read_request_form(path: Path) -> dict:
             s, fnm, pr = get(c_s), get(c_f), get(c_p)
             text = " ".join(x for x in (get(c_d), get(c_a)) if x)
             found = ACC_RE.findall(text)
+            # an accession number typed in the Sample Name column (U2BI-163: one per row) is a reference
+            if s and ACC_RE.fullmatch(s) and not fnm:
+                accs.append(s)
+                s = ""
             if re.search(r"out\s*group", text, re.I):
                 outgroup += found
             else:
@@ -764,7 +768,7 @@ def read_request_form(path: Path) -> dict:
                             "primers": list(prs), "locus": locus_of(pr) or locus_of(get(c_d)),
                             "species_hint": get(c_g), "accessions": found})
         if len(samples) + len(accs) > len(best.get("samples", [])) + len(best.get("accessions", [])):
-            best = {"sheet": title, "samples": samples,
+            best = {"sheet": title, "samples": samples, "accessions_given": list(accs),
                     "accessions": list(dict.fromkeys(accs)), "outgroup": list(dict.fromkeys(outgroup))}
     return best
 
@@ -1287,6 +1291,7 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
     import wgs_taxonomy as WT
     tdir.mkdir(parents=True, exist_ok=True)
     seqs, labels, kinds, types = OrderedDict(), {}, {}, set()
+    requested = set()                       # accessions the customer asked for: own coverage floor
     for q in queries:
         seqs[q["id"]] = q["seq"]
         labels[q["id"]], kinds[q["id"]] = q["label"], "query"
@@ -1295,6 +1300,8 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
         r["id"] = rid
         seqs[rid] = r["seq"]
         labels[rid], kinds[rid] = ref_label(r), "outgroup" if r.get("outgroup") else "reference"
+        if r.get("source") == "requested":
+            requested.add(rid)
         if r.get("type_material"):
             types.add(rid)
     (tdir / "tree_input.fasta").write_text("".join(f">{k} {labels[k]}\n{v}\n" for k, v in seqs.items()))
@@ -1317,10 +1324,12 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
             amb = sum(1 for c in row if c not in "ACGT-") / max(1, sum(1 for c in row if c != "-"))
             og = kinds[k] == "outgroup"
             mi, mc = (P["OUTGROUP_MIN_IDENTITY"], P["OUTGROUP_MIN_COVERAGE"]) if og else \
-                (P["REF_MIN_IDENTITY"], P["REF_MIN_COVERAGE"])
+                (P["REF_MIN_IDENTITY"], P["REQ_MIN_COVERAGE"] if k in requested else P["REF_MIN_COVERAGE"])
             why = ("LOW_IDENTITY" if ident < mi else "LOW_COVERAGE" if cov < mc
                    else "AMBIGUOUS_BASES" if amb > 0.05 else "PASS")
             qc_rows.append({"alignment_round": rnd, "id": k, "label": labels[k], "outgroup": og,
+                            "source": "outgroup" if og else "requested" if k in requested else "BLAST",
+                            "min_identity_pct": mi, "min_coverage_pct": mc,
                             "query_sites": qs, "comparable_sites": cm, "identical_sites": same,
                             "identity_pct": round(ident, 2), "coverage_pct": round(cov, 2),
                             "ambiguous_fraction": round(amb, 4), "qc_status": "PASS" if why == "PASS" else "REJECT",
@@ -1332,19 +1341,26 @@ def build_tree(locus: str, queries: list[dict], refs: list[dict], tdir: Path, th
         keep = [k for k in keep if k not in drop]
         rnd += 1
     final = OrderedDict((k, v) for k, v in aln.items() if k in keep)
+    last = {}
+    for q in qc_rows:                        # each reference's last verdict
+        last[q["id"]] = q
+    rejected = [{"id": q["id"], "label": q["label"], "source": q["source"], "reason": q["qc_reason"],
+                 "qc_reason": q["qc_reason"],
+                 "identity_pct": q["identity_pct"], "coverage_pct": q["coverage_pct"],
+                 "min_identity_pct": q["min_identity_pct"], "min_coverage_pct": q["min_coverage_pct"]}
+                for q in last.values() if q["id"] not in final]
     afile = tdir / "tree_alignment_query_anchored.fasta"
     afile.write_text("".join(f">{k}\n{v}\n" for k, v in final.items()))
     with open(tdir / "post_alignment_qc.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(qc_rows[0]) if qc_rows else ["id"])
         w.writeheader()
         w.writerows(qc_rows)
-    res = {"locus": locus, "n_queries": sum(1 for k in final if kinds[k] == "query"),
+    res = {"locus": locus, "rejected": rejected, "n_queries": sum(1 for k in final if kinds[k] == "query"),
            "n_references": sum(1 for k in final if kinds[k] == "reference"),
            "n_outgroup": sum(1 for k in final if kinds[k] == "outgroup"),
            "alignment_length": len(next(iter(final.values()))) if final else 0,
            "labels": {k: labels[k] for k in final}, "kinds": {k: kinds[k] for k in final},
-           "types": sorted(t for t in types if t in final),
-           "rejected": [r for r in qc_rows if r["qc_status"] != "PASS" and r["id"] not in keep]}
+           "types": sorted(t for t in types if t in final)}
     if len(final) < 4:
         res["status"] = f"too few sequences for a tree ({len(final)}; at least 4 needed)"
         return res
@@ -1564,6 +1580,19 @@ def parse_accessions(text: str) -> dict:
     return dict(out)
 
 
+def accession_notes(given: list) -> list[str]:
+    """What happened to the accession numbers given: how many, how many distinct, which were repeated
+    (each is used once)."""
+    if not given:
+        return []
+    c = Counter(given)
+    out = [f"reference accessions: {len(given)} given, {len(c)} distinct" + (" (each used once)" if len(c) < len(given) else "")]
+    rep = [f"{k} ×{n}" for k, n in c.items() if n > 1]
+    if rep:
+        out.append("repeated: " + ", ".join(rep))
+    return out
+
+
 def _acc_for(locus: str, accs: dict) -> list[str]:
     got = list(accs.get("*", []))
     for k, v in accs.items():
@@ -1595,7 +1624,7 @@ def parse_args(argv=None):
                    help="auto = per locus, split by the samples' top-hit genus; locus = one tree per locus; "
                         "sample = one tree per sample")
     for k in ("MIN_TRIMMED_LENGTH", "MIN_MEAN_Q", "MIN_Q20_PERCENT", "MIN_OVERLAP", "MIN_OVERLAP_IDENTITY",
-              "TREE_REFERENCE_COUNT", "TREE_MAX_PER_SPECIES", "TREE_MIN_IDENTITY", "UFBOOT"):
+              "TREE_REFERENCE_COUNT", "TREE_MAX_PER_SPECIES", "TREE_MIN_IDENTITY", "REQ_MIN_COVERAGE", "UFBOOT"):
         p.add_argument("--" + k.lower(), type=type(DEFAULTS[k]), default=None)
     p.add_argument("--species_identity", type=float, default=None)
     p.add_argument("--genus_identity", type=float, default=None)
@@ -1673,6 +1702,8 @@ def main(argv=None) -> int:
     if form.get("accessions"):
         accs.setdefault("*", [])
         accs["*"] = list(dict.fromkeys(accs["*"] + form["accessions"]))
+    for line in accession_notes(ACC_RE.findall(a.accessions or "") or form.get("accessions_given") or []):
+        log("  " + line)
     ogs = parse_accessions(a.outgroup)
     if form.get("outgroup"):
         ogs.setdefault("*", []).extend(form["outgroup"])
@@ -1849,6 +1880,10 @@ def main(argv=None) -> int:
                 (tdir / "README_tree_method.txt").write_text(tree_readme(name, tr, items, P))
                 log(f"  tree {name}: {tr.get('status')} — {tr.get('n_queries')} sample(s), "
                     f"{tr.get('n_references')} reference(s), model {tr.get('model', '-')}")
+                for rj in tr.get("rejected") or []:
+                    warn(f"[{name}] reference {rj['label']} left out after alignment: {rj['reason']} — "
+                         f"identity {rj['identity_pct']} % (min {rj['min_identity_pct']}), coverage of the sample "
+                         f"region {rj['coverage_pct']} % (min {rj['min_coverage_pct']}; {rj['source']} reference)")
             except Exception as e:
                 import traceback
                 traceback.print_exc()
@@ -1969,6 +2004,16 @@ def tree_sets(ok: list[dict], scope: str) -> list[tuple[str, str, list[dict]]]:
     return out
 
 
+def _rejected_text(t: dict) -> str:
+    rj = t.get("rejected") or []
+    if not rj:
+        return "Every reference retrieved passed the alignment checks.\n"
+    return ("References left out after alignment:\n" + "".join(
+        f"  {r['label']} ({r['source']}): {r['reason']} — identity {r['identity_pct']} % (min {r['min_identity_pct']}), "
+        f"coverage {r['coverage_pct']} % (min {r['min_coverage_pct']})\n" for r in rj)
+        + "".join(f"  {m['accession']}: {m['why']}\n" for m in t.get("missing") or []))
+
+
 def tree_readme(locus: str, t: dict, items: list[dict], P: dict) -> str:
     og = t.get("n_outgroup", 0)
     return f"""PHYLOGENETIC TREE — {locus}
@@ -1987,12 +2032,13 @@ coverage >= {P['TREE_MIN_QUERY_COVERAGE']} %, uncultured / environmental records
 numbers requested, retrieved from NCBI Nucleotide over the region the samples cover. The samples and the
 references were aligned with MAFFT (--auto --adjustdirection); columns outside the region covered by the
 samples were removed (query-anchored trimming). References with < {P['REF_MIN_IDENTITY']} % identity or
-< {P['REF_MIN_COVERAGE']} % coverage of the sample region (outgroup: {P['OUTGROUP_MIN_IDENTITY']} % /
+< {P['REF_MIN_COVERAGE']} % coverage of the sample region (requested accessions: {P['REQ_MIN_COVERAGE']} %; outgroup: {P['OUTGROUP_MIN_IDENTITY']} % /
 {P['OUTGROUP_MIN_COVERAGE']} %) or > 5 % ambiguous bases were removed and the alignment repeated
 (post_alignment_qc.csv). The maximum-likelihood tree was inferred with IQ-TREE: ModelFinder Plus (BIC),
 {P['UFBOOT']} ultrafast bootstrap and {P['ALRT']} SH-aLRT replicates. {'The tree is rooted on the outgroup.' if og else
 'No outgroup was given: the tree is unrooted and drawn midpoint-rooted for display only.'}
 
+{_rejected_text(t)}
 Files
 tree_input.fasta                     samples and references before alignment
 tree_alignment_query_anchored.fasta  alignment used for the tree

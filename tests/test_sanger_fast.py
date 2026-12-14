@@ -94,6 +94,39 @@ def main():
         check("request form: rows, primer pair, locus, accessions, outgroup",
               len(form["samples"]) == 2 and form["samples"][0]["locus"] == "rbcL"
               and form["accessions"] == ["MK123456.1", "AB000001.1"] and form["outgroup"] == ["NR_024570.1"], form)
+        SP.write_xlsx_plain(tmp / "form163.xlsx", OrderedDict([("WGS", [
+            ["No.", "*Sample Name", "*Genus/Species", "*Grouping", "Description (also add any relevant reference)",
+             "Additional Request"],
+            [1, "Gallibacterium", "Gallibacterium anatis", "1 position", "16S tree with reference accession numbers", ""],
+            [2, "CP114281.1"], [3, "GU475462.1"], [4, "CP103874.1"], [5, "GU475462.1"], [6, "CP103874.1"],
+            [7, "GU475462.1"]])]))
+        f163 = SP.read_request_form(tmp / "form163.xlsx")
+        check("request form: accessions typed in the Sample Name column are references, not samples (U2BI-163)",
+              [x["sample"] for x in f163["samples"]] == ["Gallibacterium"]
+              and f163["accessions"] == ["CP114281.1", "GU475462.1", "CP103874.1"]
+              and len(f163["accessions_given"]) == 6, f163)
+        notes = SP.accession_notes(f163["accessions_given"])
+        check("log: how many accessions were given, how many distinct, which repeated",
+              notes[0].startswith("reference accessions: 6 given, 3 distinct") and "GU475462.1 ×3" in notes[1], notes)
+        check("requested accessions have their own coverage floor (20 %), BLAST references 70 %",
+              SP.DEFAULTS["REQ_MIN_COVERAGE"] == 20 and SP.DEFAULTS["REF_MIN_COVERAGE"] == 70
+              and 'P["REQ_MIN_COVERAGE"] if k in requested' in (ROOT / "backend" / "sanger_pipeline.py").read_text())
+        _mafft = SP.run_mafft
+        q_ = "ACGT" * 100
+        part_ = "-" * 300 + q_[300:]                          # a short partial record: 25 % of the sample region
+        SP.run_mafft = lambda seqs, work, name, threads: OrderedDict(
+            (k, q_ if k in ("Q1", "R1") else part_) for k in seqs)
+        try:
+            tq = SP.build_tree("16S", [{"id": "Q1", "label": "S1", "seq": q_}], [
+                {"accession": "AA1.1", "species": "X a", "strain": "", "type_material": True, "source": "BLAST", "seq": q_},
+                {"accession": "BB1.1", "species": "", "strain": "", "type_material": False, "source": "requested", "seq": part_},
+                {"accession": "CC1.1", "species": "X b", "strain": "", "type_material": False, "source": "BLAST", "seq": part_}],
+                tmp / "bt", 1, dict(SP.DEFAULTS))
+        finally:
+            SP.run_mafft = _mafft
+        check("tree QC: a requested short record (25 %) stays, a BLAST one of the same coverage is left out — and said why",
+              tq["n_references"] == 2 and [(r["source"], r["reason"]) for r in tq["rejected"]] == [("BLAST", "LOW_COVERAGE")]
+              and "CC1.1 (BLAST): LOW_COVERAGE" in SP._rejected_text(tq), tq.get("rejected"))
         gf = {(x["sample"], x["locus"]): x for x in SP.group_reads(names[:4], form)}
         check("form: reported names; 54-1 does not take 54-10's files",
               gf[("1_NN", "rbcL")]["F"] == "54-1-rbcL_1F.ab1" and gf[("1_NN", "matK")]["F"] == "54-10-matK_390F.ab1", gf)
@@ -133,6 +166,13 @@ def main():
         sv = SP.svg_tree("((A:0.001,B:0.002):0.001,Q1:0.001,O1:0.9);", {"A": "Bacillus a X1.1", "B": "Bacillus b X2.1",
                          "Q1": "S1", "O1": "Escherichia coli X3.1"}, {"Q1": "query", "O1": "outgroup"})
         check("a distant outgroup is drawn with a shortened, marked branch", "branch 0.90, cut" in sv and "outgroup" in sv)
+        many = [dict(hits[0], accession=f"CP{i:06d}.1", strain=f"S{i}", type_material=False, bitscore=900 - i)
+                for i in range(6)]
+        one_sp = SP.pick_refs([{"hits": many, "consensus_length": 500}], dict(P, TREE_REFERENCE_COUNT=18))
+        five_sp = SP.pick_refs([{"hits": many, "consensus_length": 500}], dict(P, TREE_REFERENCE_COUNT=18,
+                                                                               TREE_MAX_PER_SPECIES=5))
+        check("BLAST references per species: 1 by default, more strains of the same species when raised",
+              len(one_sp) == 1 and len(five_sp) == 5, (len(one_sp), len(five_sp)))
         refs = SP.pick_refs([{"hits": hits, "consensus_length": 500}], dict(P, TREE_REFERENCE_COUNT=5))
         check("tree references: type material first, uncultured left out",
               [h["accession"] for h in refs] == ["NR_075005.2", "CP171208.1"], [h["accession"] for h in refs])

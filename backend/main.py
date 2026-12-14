@@ -344,7 +344,9 @@ class RunParams(BaseModel):
     sanger_keep_uncultured: bool = False    # identification may use uncultured / environmental hits
     sanger_tree:          bool  = True
     sanger_tree_scope:    str   = "sample"  # sample (one tree each — the customer report) | locus
-    sanger_tree_refs:     int   = 18        # BLAST references per tree
+    sanger_tree_refs:     int   = 18        # BLAST references per tree (at most)
+    sanger_tree_per_species: int = 1        # BLAST references of one species (more: strains of the samples' species)
+    sanger_req_min_cov:   float = 20        # % of the sample region a requested accession must cover (BLAST ones: 70)
     sanger_blast_refs:    bool  = True      # off = trees from the requested accessions only
     sanger_min_length:    int   = 200       # bp after end trimming
     sanger_min_q:         int   = 20        # mean quality after trimming
@@ -483,6 +485,7 @@ def _sanger_preview(job_dir: Path, saved: list) -> dict:
         groups = sp.group_reads(ab1, form)
         return {"groups": groups, "form": {"file": xl[0] if xl else "", "sheet": form.get("sheet", ""),
                                            "accessions": form.get("accessions", []),
+                                           "accessions_given": len(form.get("accessions_given") or []),
                                            "outgroup": form.get("outgroup", []),
                                            "rows": len(form.get("samples", []))},
                 "files": ab1}
@@ -1592,6 +1595,9 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             # is run per sample too, so Run again gives the customer layout
             "--tree_scope", params.sanger_tree_scope if params.sanger_tree_scope == "locus" else "sample",
             "--tree_reference_count", str(max(0, min(60, int(params.sanger_tree_refs or 18)))),
+            "--tree_max_per_species", str(max(1, min(60, int(params.sanger_tree_per_species or 1)))),
+            "--req_min_coverage", str(max(0.0, min(100.0, float(20 if params.sanger_req_min_cov is None
+                                                                else params.sanger_req_min_cov)))),
             "--min_trimmed_length", str(max(50, int(params.sanger_min_length or 200))),
             "--min_mean_q", str(max(5, int(params.sanger_min_q or 20))),
         ]
