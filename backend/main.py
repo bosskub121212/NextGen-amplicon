@@ -4488,9 +4488,11 @@ def _sg_csv(path: Path) -> list:
 def _sg_pkg_build(job_id: str, out: Path, st: dict):
     """The lab's customer delivery (Example_result/U2BI-180): <order>/ holding, per sample × locus,
     Alignment-Descriptions.csv, MOLECULAR IDENTIFICATION REPORT.pdf, U2Bio_Sanger_QC_Merge_Results.xlsx,
-    U2Bio_Sanger_QC_Merge_Results_consensus.fasta and Tree/. One sample × locus: those files directly
-    in <order>/ (exactly the example); several: a folder each, plus the whole order's workbook and FASTA.
-    Beside <order>/: Report/ with the order's summary and full reports and every customer report."""
+    U2Bio_Sanger_QC_Merge_Results_consensus.fasta and Tree/ — a folder <order>/<sample>_<locus>/ for every
+    sample × locus (one sample too, as U2BI-195 was delivered), plus the whole order's workbook and FASTA in
+    <order>/. Beside <order>/: Report/ with the order's summary and full reports and every customer report.
+    Tree/ holds every file of the sample's tree (tree.png / .svg, tree_ids.nwk, mafft.log …) and the lab's
+    names for the figure and tree (tree_unrooted_ufboot.png / .nwk, or tree_rooted_… with an outgroup)."""
     import importlib
     import zipfile as _zf
     from collections import OrderedDict
@@ -4541,13 +4543,11 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
                        + "\n".join(r["consensus"][i:i + 60] for i in range(0, len(r["consensus"]), 60)) + "\n"
                        for r in rs if r.get("consensus"))
 
-    flat = len(samples) == 1
     st["n"] = len(samples) + 2
     with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
-        if not flat:
-            workbook(work / "all.xlsx", samples)
-            z.write(work / "all.xlsx", f"{name}/{SG_PREFIX}.xlsx")
-            z.writestr(f"{name}/{SG_PREFIX}_consensus.fasta", fasta(samples))
+        workbook(work / "all.xlsx", samples)
+        z.write(work / "all.xlsx", f"{name}/{SG_PREFIX}.xlsx")
+        z.writestr(f"{name}/{SG_PREFIX}_consensus.fasta", fasta(samples))
         # Report/ beside the order folder: the whole order's summary report and every customer
         # report of the order in one place (the same PDFs as in the sample folders)
         st["label"] = "summary report"
@@ -4576,7 +4576,7 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
         st["done"] = 2
         for i, r in enumerate(samples):
             st["label"] = r["id"]
-            base = name if flat else f"{name}/{r['id']}"
+            base = f"{name}/{r['id']}"
             sd = out / "samples" / r["id"]
             if (sd / "Alignment-Descriptions.csv").exists():
                 z.write(sd / "Alignment-Descriptions.csv", f"{base}/Alignment-Descriptions.csv")
@@ -4599,14 +4599,17 @@ def _sg_pkg_build(job_id: str, out: Path, st: dict):
             t = r.get("tree")
             td = out / "Tree" / re.sub(r"[^A-Za-z0-9.-]+", "_", t or "").strip("_") if t else None
             if td and td.is_dir():
-                # file names as the lab delivers them (Example_result/U2BI-180/Tree); working files left out
+                # every file of the tree (as U2BI-195 was delivered), plus the lab's names for the figure and
+                # the tree (Example_result/U2BI-180/Tree): tree_unrooted_ufboot.png / .nwk
                 rooted = (td / "tree_rooted_ufboot.nwk").exists()
-                ren = {"tree.png": f"tree_{'rooted' if rooted else 'unrooted'}_ufboot.png",
-                       "tree_midpoint_ufboot.nwk": "tree_unrooted_ufboot.nwk"}
+                also = {"tree.png": f"tree_{'rooted' if rooted else 'unrooted'}_ufboot.png",
+                        "tree_midpoint_ufboot.nwk": "tree_unrooted_ufboot.nwk"}
+                have = {f.name for f in td.iterdir() if f.is_file()}
                 for f in sorted(td.iterdir()):
-                    if f.is_file() and not f.name.startswith("round") and f.name not in (
-                            "tree.svg", "tree_ids.nwk", "mafft.log"):
-                        z.write(f, f"{base}/Tree/{ren.get(f.name, f.name)}")
+                    if f.is_file() and not f.name.startswith("round"):
+                        z.write(f, f"{base}/Tree/{f.name}")
+                        if f.name in also and also[f.name] not in have:
+                            z.write(f, f"{base}/Tree/{also[f.name]}")
             st["done"] = i + 3
     shutil.rmtree(work, ignore_errors=True)
     os.replace(tmp, zpath)

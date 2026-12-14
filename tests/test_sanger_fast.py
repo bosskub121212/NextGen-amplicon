@@ -284,12 +284,30 @@ def main():
         st = {}
         zp = ns["_sg_pkg_build"]("J1", out, st)
         names = _zf.ZipFile(zp).namelist()
-        check("delivery zip: one sample = the example's flat folder (report, workbook, FASTA)",
+        check("delivery zip: one sample too = a folder <sample>_<locus> (as U2BI-195) + the order's workbook and FASTA",
               zp.name == "U2BI-1.zip" and st.get("done") == st.get("n") == 3
-              and any(n.startswith("U2BI-1/MOLECULAR IDENTIFICATION REPORT.") for n in names)
+              and any(n.startswith("U2BI-1/S1_16S_rRNA/MOLECULAR IDENTIFICATION REPORT.") for n in names)
+              and "U2BI-1/S1_16S_rRNA/U2Bio_Sanger_QC_Merge_Results.xlsx" in names
+              and "U2BI-1/S1_16S_rRNA/U2Bio_Sanger_QC_Merge_Results_consensus.fasta" in names
+              and ("U2BI-1/S1_16S_rRNA/Alignment-Descriptions.csv" in names
+                   or not (out / "samples" / "S1_16S_rRNA" / "Alignment-Descriptions.csv").exists())
               and "U2BI-1/U2Bio_Sanger_QC_Merge_Results.xlsx" in names
-              and "U2BI-1/U2Bio_Sanger_QC_Merge_Results_consensus.fasta" in names,
+              and not any(n.startswith("U2BI-1/MOLECULAR IDENTIFICATION REPORT.") for n in names),
               names)
+        td_ = out / "Tree" / "16S_rRNA"
+        td_.mkdir(parents=True, exist_ok=True)
+        for f_ in ("tree.png", "tree.svg", "tree_ids.nwk", "tree_midpoint_ufboot.nwk", "mafft.log", "iqtree_ml.iqtree",
+                   "round1.tmp"):
+            (td_ / f_).write_text("x")
+        ns["_SG_PKG"].clear()
+        _os.utime(out / "sanger_results.json")
+        nt = _zf.ZipFile(ns["_sg_pkg_build"]("J1", out, {})).namelist()
+        tp = "U2BI-1/S1_16S_rRNA/Tree/"
+        check("delivery zip: Tree/ has every tree file (png, svg, ids, mafft.log) and the lab's names, as U2BI-195",
+              all(tp + f_ in nt for f_ in ("tree.png", "tree.svg", "tree_ids.nwk", "tree_midpoint_ufboot.nwk", "mafft.log",
+                                           "iqtree_ml.iqtree", "tree_unrooted_ufboot.png", "tree_unrooted_ufboot.nwk"))
+              and tp + "round1.tmp" not in nt, [n for n in nt if "/Tree/" in n])
+        shutil.rmtree(td_)
         D2 = json.loads((out / "sanger_results.json").read_text())
         r2 = json.loads(json.dumps(D2["samples"][0])); r2["id"], r2["sample"] = "S2_16S_rRNA", "S2"
         D2["samples"].append(r2)
