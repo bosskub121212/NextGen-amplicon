@@ -108,6 +108,16 @@ def main():
         notes = SP.accession_notes(f163["accessions_given"])
         check("log: how many accessions were given, how many distinct, which repeated",
               notes[0].startswith("reference accessions: 6 given, 3 distinct") and "GU475462.1 ×3" in notes[1], notes)
+        try:          # the values main.py passes (v2.65.0 sent "20.0" to an int option: every Sanger run stopped)
+            pa = SP.parse_args(["--input", "i", "--output", "o", "--tree_reference_count", "18",
+                                "--tree_max_per_species", "5", "--req_min_coverage", "20.0", "--min_trimmed_length", "200",
+                                "--min_mean_q", "20", "--species_identity", "98.65"])
+            ok_args = pa.req_min_coverage == 20.0 and pa.tree_max_per_species == 5
+        except SystemExit:
+            ok_args = False
+        mp_ = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        check("command line: the options and values main.py passes are accepted (20.0 %, 5 per species)",
+              ok_args and '"--req_min_coverage", str(max(0.0, min(100.0, float(' in mp_)
         check("requested accessions have their own coverage floor (20 %), BLAST references 70 %",
               SP.DEFAULTS["REQ_MIN_COVERAGE"] == 20 and SP.DEFAULTS["REF_MIN_COVERAGE"] == 70
               and 'P["REQ_MIN_COVERAGE"] if k in requested' in (ROOT / "backend" / "sanger_pipeline.py").read_text())

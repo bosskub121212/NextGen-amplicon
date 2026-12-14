@@ -152,7 +152,7 @@ DEFAULTS = {
     "EVALUE": 1e-20, "MAX_BLAST_HITS": 50, "SPECIES_IDENTITY": 99.0, "GENUS_IDENTITY": 95.0,
     "MIN_ID_COVERAGE": 80, "TREE_REFERENCE_COUNT": 18, "TREE_MAX_PER_SPECIES": 1,
     "TREE_MIN_IDENTITY": 90, "TREE_MIN_QUERY_COVERAGE": 80, "TREE_MIN_REFERENCES": 3,
-    "REF_MIN_IDENTITY": 60, "REF_MIN_COVERAGE": 70, "REQ_MIN_COVERAGE": 20, "OUTGROUP_MIN_IDENTITY": 35,
+    "REF_MIN_IDENTITY": 60, "REF_MIN_COVERAGE": 70, "REQ_MIN_COVERAGE": 20.0, "OUTGROUP_MIN_IDENTITY": 35,
     "OUTGROUP_MIN_COVERAGE": 40, "UFBOOT": 1000, "ALRT": 1000,
 }
 # identity thresholds by locus (16S: Kim et al. 2014 species 98.65 %, Yarza et al. 2014 genus 94.5 %)
@@ -2032,7 +2032,7 @@ coverage >= {P['TREE_MIN_QUERY_COVERAGE']} %, uncultured / environmental records
 numbers requested, retrieved from NCBI Nucleotide over the region the samples cover. The samples and the
 references were aligned with MAFFT (--auto --adjustdirection); columns outside the region covered by the
 samples were removed (query-anchored trimming). References with < {P['REF_MIN_IDENTITY']} % identity or
-< {P['REF_MIN_COVERAGE']} % coverage of the sample region (requested accessions: {P['REQ_MIN_COVERAGE']} %; outgroup: {P['OUTGROUP_MIN_IDENTITY']} % /
+< {P['REF_MIN_COVERAGE']} % coverage of the sample region (requested accessions: {P['REQ_MIN_COVERAGE']:g} %; outgroup: {P['OUTGROUP_MIN_IDENTITY']} % /
 {P['OUTGROUP_MIN_COVERAGE']} %) or > 5 % ambiguous bases were removed and the alignment repeated
 (post_alignment_qc.csv). The maximum-likelihood tree was inferred with IQ-TREE: ModelFinder Plus (BIC),
 {P['UFBOOT']} ultrafast bootstrap and {P['ALRT']} SH-aLRT replicates. {'The tree is rooted on the outgroup.' if og else
