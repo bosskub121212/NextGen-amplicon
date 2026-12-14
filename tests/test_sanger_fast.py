@@ -118,6 +118,10 @@ def main():
         mp_ = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
         check("command line: the options and values main.py passes are accepted (20.0 %, 5 per species)",
               ok_args and '"--req_min_coverage", str(max(0.0, min(100.0, float(' in mp_)
+        ix_ = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+        check("Run again of a Sanger job: accessions, outgroup and reference settings can be changed first",
+              'if(String(params.marker).toUpperCase() === "SANGER") return sgRerunEdit(params)' in ix_
+              and 'id="sgReOut"' in ix_ and 'querySelectorAll("input,select,textarea")' in ix_)
         check("requested accessions have their own coverage floor (20 %), BLAST references 70 %",
               SP.DEFAULTS["REQ_MIN_COVERAGE"] == 20 and SP.DEFAULTS["REF_MIN_COVERAGE"] == 70
               and 'P["REQ_MIN_COVERAGE"] if k in requested' in (ROOT / "backend" / "sanger_pipeline.py").read_text())
