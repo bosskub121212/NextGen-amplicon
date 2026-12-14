@@ -199,6 +199,26 @@ def main():
                   len(pdf) > 10000 and len(dd[-1].pages) >= 2 and "S1-16S-27F.ab1" in fl and "SANGER<br>SEQUENCING REPORT" in fl)
         except ImportError:
             check("U2Bio Sanger PDF: skipped (no weasyprint)", True)
+        try:                       # the real endpoint (v2.64.0 failed with a bare HTTP 500 here: NameError)
+            from fastapi.testclient import TestClient
+            import main as MAIN
+            MAIN.jobs["sgU2"] = {"job_id": "sgU2", "job_name": "U2BI-163", "marker": "SANGER", "status": "completed",
+                                 "output_dir": str(out)}
+            try:
+                tc = TestClient(MAIN.app)
+                rp = tc.post("/report", json={"job_ids": ["sgU2"], "format": "pdf"})
+                rw = tc.post("/report", json={"job_ids": ["sgU2"], "format": "docx"})
+                # 501 = weasyprint / python-docx not installed where the tests run: nothing to check then
+                check("POST /report, U2BI Sanger order: PDF built (no bare 500)",
+                      rp.status_code == 501 or (rp.status_code == 200 and rp.content[:4] == b"%PDF"
+                                                and "MOLECULAR_IDENTIFICATION_REPORT" in rp.headers.get("content-disposition", "")),
+                      (rp.status_code, rp.text[:300]))
+                check("POST /report, U2BI Sanger order: Word built (no bare 500)", rw.status_code in (200, 501),
+                      (rw.status_code, rw.text[:300]))
+            finally:
+                MAIN.jobs.pop("sgU2", None)
+        except (ImportError, RuntimeError) as e:   # no httpx: starlette's TestClient raises RuntimeError
+            check(f"POST /report: skipped ({str(e)[:60]})", True)
         mp = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
         check("Report button: a U2BI Sanger order gets the customer reports (each from Page 1), not the run report",
               "if sr.is_u2bio(order):" in mp and "docs[0].copy([pg for d in docs for pg in d.pages])" in mp

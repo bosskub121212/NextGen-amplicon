@@ -2679,12 +2679,12 @@ def _wgs_reports_zip(wr, each: list, req, app_name: str, out_dir_of: dict):
     return FileResponse(str(zpath), media_type="application/zip", filename=zpath.name)
 
 
-def _sanger_customer_report(sr, jid: str, order: str, samples, fmt):
+def _sanger_customer_report(sr, out: Path, jid: str, order: str, samples, fmt):
     """Sanger, U2Bio order: the chosen samples' customer reports (MOLECULAR IDENTIFICATION REPORT, each starting
     at Page 1), then the run's full results on U2Bio's letterhead — read QC, chromatograms, forward + reverse
     consensus, BLAST hits, trees, methods — so the customer gets every result. One PDF (or Word)."""
     import tempfile
-    out = _out_of(jid)
+    out = Path(out)
     stem = re.sub(r"[^A-Za-z0-9_.-]", "", (order or jid).replace(" ", "_"))[:60] + "_MOLECULAR_IDENTIFICATION_REPORT"
     try:
         sids = sr.customer_samples(out, samples)
@@ -3611,7 +3611,7 @@ def build_report(req: ReportRequest):
         if sr.is_u2bio(order):
             # U2Bio orders (U2BI…): the report sent to the customer is the lab's MOLECULAR IDENTIFICATION REPORT of
             # every chosen sample × locus (U2Bio logo), not the run report
-            return _sanger_customer_report(sr, jid, order, picks.get(jid) or None, req.format)
+            return _sanger_customer_report(sr, _out_of(jid), jid, order, picks.get(jid) or None, req.format)
         try:
             doc = sr.build_html(_out_of(jid), title=req.title, company=req.company or "",
                                 subtitle=req.subtitle, samples=picks.get(jid) or None,
