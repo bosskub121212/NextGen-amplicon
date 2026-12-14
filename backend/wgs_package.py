@@ -130,7 +130,9 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     root = out_dir / (name or safe(S))
     if root.exists():
         shutil.rmtree(root)
-    F = {f: root / f for f in FOLDERS}
+    fungi = res.get("kingdom") == "fungi"
+    folders = [f for f in FOLDERS if not (fungi and f == "7.AMR")]     # AMR tools are bacterial: no folder
+    F = {f: root / f for f in folders}
     for p in F.values():
         p.mkdir(parents=True)
 
@@ -203,10 +205,16 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     # 4. taxonomy
     idn = res.get("identification") or {}
     if idn:
-        _tsv(F["4.Taxonomy"] / "identification.tsv", ["Strain", "Identification result", "Call", "Method", "ANI (%)",
-                                                       "Reference", "Accession"],
-             [[S, idn.get("species", ""), idn.get("call", ""), idn.get("method", ""), idn.get("ani", "") or "",
-               idn.get("reference", ""), idn.get("accession", "")]])
+        syn = []
+        try:                                       # other names (NCBI Taxonomy): Hansenula / Wickerhamomyces …
+            import taxsyn
+            _cur, syn = taxsyn.label(idn.get("species", ""), prefer=[S])
+        except Exception:
+            pass
+        _tsv(F["4.Taxonomy"] / "identification.tsv", ["Strain", "Identification result", "Synonyms (NCBI Taxonomy)",
+                                                       "Call", "Method", "ANI (%)", "Reference", "Accession"],
+             [[S, idn.get("species", ""), "; ".join(syn), idn.get("call", ""), idn.get("method", ""),
+               idn.get("ani", "") or "", idn.get("reference", ""), idn.get("accession", "")]])
     take("sourmash_gather.csv", "4.Taxonomy", "Contig-based Taxonomy/sourmash_gather_gtdb.csv")
     if res.get("kingdom") != "fungi":                 # fungi: the rDNA goes with the ITS below
         take(f"{S}_16S.fasta", "4.Taxonomy", f"16S/{S}_16S.fasta")
@@ -242,7 +250,11 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
                     _put(f, F["4.Taxonomy"] / dest / f.name)
     for sub, dest in (("readtax", "Read-based Taxonomy"), ("tygs", "TYGS")):
         if (sd / sub).is_dir():
-            _copy_tree(sd / sub, F["4.Taxonomy"] / dest)
+            if fungi and sub == "readtax":         # tools with no fungi in their database left out
+                import readtax
+                readtax.copy_for_fungi(sd / sub, F["4.Taxonomy"] / dest, _put)
+            else:
+                _copy_tree(sd / sub, F["4.Taxonomy"] / dest)
     # 5. ANI
     take("taxonomy/type_strain_ani.csv", "5.ANI")
     take("taxonomy/ani_matrix_skani.tsv", "5.ANI")
@@ -263,18 +275,19 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
             if f.is_file() and not f.name.endswith("_small.png"):
                 _put(f, F["6.Annotation"] / "Genome map" / f.name)
     # 7. AMR
-    take("amrfinder.tsv", "7.AMR", "amrfinderplus.tsv")
-    take("abricate_card.tsv", "7.AMR", "card_abricate.tsv")
-    take("abricate_vfdb.tsv", "7.AMR", "virulence_vfdb.tsv")
-    take("abricate_plasmidfinder.tsv", "7.AMR", "plasmidfinder.tsv")
-    if (sd / "mob_recon").is_dir():
-        _copy_tree(sd / "mob_recon", F["7.AMR"] / "MOB-suite")
+    if not fungi:
+        take("amrfinder.tsv", "7.AMR", "amrfinderplus.tsv")
+        take("abricate_card.tsv", "7.AMR", "card_abricate.tsv")
+        take("abricate_vfdb.tsv", "7.AMR", "virulence_vfdb.tsv")
+        take("abricate_plasmidfinder.tsv", "7.AMR", "plasmidfinder.tsv")
+        if (sd / "mob_recon").is_dir():
+            _copy_tree(sd / "mob_recon", F["7.AMR"] / "MOB-suite")
     # 8. mapping
     if (sd / "mapping").is_dir():
         _copy_tree(sd / "mapping", F["8.readsMappingToRef"])
 
     files, missing = [], {}
-    for f in FOLDERS:
+    for f in folders:
         got = sorted(str(p.relative_to(root)) for p in F[f].rglob("*") if p.is_file())
         if not got:
             missing[f] = "this step produced no output in this run"
@@ -282,4 +295,4 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
                 f"{f}: not available — this step did not produce output in this run "
                 "(the report says why).\n")
         files += got
-    return {"dir": str(root), "sample": S, "folders": FOLDERS, "files": files, "missing": missing}
+    return {"dir": str(root), "sample": S, "folders": folders, "files": files, "missing": missing}

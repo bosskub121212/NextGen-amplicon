@@ -96,6 +96,19 @@ def ital(sp: str) -> str:
     return f"<i>{esc(sp)}</i>" if sp else "—"
 
 
+def _sp_syn(sp: str, sample: str = "") -> str:
+    """The species with its other names from NCBI Taxonomy: <i>Hansenula anomala</i> (syn. <i>Wickerhamomyces
+    anomalus</i>, …) — the customer may know it by another name. Offline: the name alone."""
+    if not sp:
+        return "—"
+    try:
+        import taxsyn
+        cur, oth = taxsyn.label(sp, prefer=[sample])
+    except Exception:
+        cur, oth = sp, []
+    return ital(cur) + (" (syn. " + ", ".join(ital(x) for x in oth) + ")" if oth else "")
+
+
 def _tbl(head, rows, cls="t") -> str:
     th = "".join(f"<th>{esc(str(h))}</th>" for h in head)
     tr = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
@@ -190,6 +203,105 @@ def svg_bars(labels, vals, title, ylab, logy=False, w=330, h=240) -> str:
     o.append(f'<line x1="{pl}" y1="{pt + H}" x2="{pl + W}" y2="{pt + H}" stroke="{INK}"/>'
              f'<text x="12" y="{pt + H / 2}" transform="rotate(-90 12 {pt + H / 2})" text-anchor="middle">'
              f'{esc(ylab)}</text></svg>')
+    return "".join(o)
+
+
+def _axes(o, pl, pt, W, H, xt, yt, xlab, ylab, w, h):
+    """Grid, tick labels and axis titles. xt / yt: [(position 0..1, label)]."""
+    for f, lab in yt:
+        y = pt + H - H * f
+        o.append(f'<line x1="{pl}" y1="{y:.1f}" x2="{pl + W}" y2="{y:.1f}" stroke="#e5e7eb"/>'
+                 f'<text x="{pl - 4}" y="{y + 3:.1f}" text-anchor="end" fill="{MUT}" font-size="8">{esc(lab)}</text>')
+    for f, lab in xt:
+        x = pl + W * f
+        o.append(f'<line x1="{x:.1f}" y1="{pt}" x2="{x:.1f}" y2="{pt + H}" stroke="#f0f1f3"/>'
+                 f'<text x="{x:.1f}" y="{pt + H + 12}" text-anchor="middle" fill="{MUT}" font-size="8">{esc(lab)}</text>')
+    o.append(f'<rect x="{pl}" y="{pt}" width="{W}" height="{H}" fill="none" stroke="{INK}" stroke-width=".7"/>'
+             f'<text x="{pl + W / 2}" y="{h - 6}" text-anchor="middle" fill="{INK}">{esc(xlab)}</text>'
+             f'<text x="12" y="{pt + H / 2}" transform="rotate(-90 12 {pt + H / 2})" text-anchor="middle" '
+             f'fill="{INK}">{esc(ylab)}</text>')
+
+
+def _nice(mx: float) -> float:
+    if mx <= 0:
+        return 1
+    e = 10 ** math.floor(math.log10(mx))
+    return next(m * e for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10) if m * e >= mx - 1e-9)
+
+
+def _svg_open(w, h, title):
+    return [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+            f'font-family="DejaVu Sans" font-size="9"><rect width="{w}" height="{h}" fill="#fff"/>',
+            f'<text x="{w / 2}" y="15" text-anchor="middle" font-size="11" font-weight="bold" fill="{INK}">{esc(title)}</text>']
+
+
+def svg_nx(lengths, w=320, h=230) -> str:
+    """QUAST's Nx plot: the contig length at which x % of the assembly is reached."""
+    L = sorted((int(x) for x in lengths if x), reverse=True)
+    if not L:
+        return ""
+    pl, pr, pt, pb = 52, 10, 24, 34
+    W, H = w - pl - pr, h - pt - pb
+    tot, ymax = sum(L), _nice(L[0] / 1000)
+    o = _svg_open(w, h, "Nx")
+    _axes(o, pl, pt, W, H, [(k / 5, str(k * 20)) for k in range(6)],
+          [(k / 4, f"{ymax * k / 4:g}") for k in range(5)], "x (%)", "Contig length (kbp)", w, h)
+    pts, acc = [], 0
+    for n in L:
+        x0 = pl + W * acc / tot
+        acc += n
+        y = pt + H - H * min(1, (n / 1000) / ymax)
+        pts += [f"{x0:.1f},{y:.1f}", f"{pl + W * acc / tot:.1f},{y:.1f}"]
+    o.append(f'<polyline points="{" ".join(pts)}" fill="none" stroke="#d62728" stroke-width="1.6"/></svg>')
+    return "".join(o)
+
+
+def svg_cumulative(lengths, w=320, h=230) -> str:
+    """QUAST's cumulative length plot: contigs from the longest, total length so far."""
+    L = sorted((int(x) for x in lengths if x), reverse=True)
+    if not L:
+        return ""
+    pl, pr, pt, pb = 52, 10, 24, 34
+    W, H = w - pl - pr, h - pt - pb
+    tot = sum(L)
+    ymax, n = _nice(tot / 1e6), len(L)
+    o = _svg_open(w, h, "Cumulative length")
+    xmax = _nice(n)
+    _axes(o, pl, pt, W, H, [(k / 4, f"{xmax * k / 4:g}") for k in range(5)],
+          [(k / 4, f"{ymax * k / 4:g}") for k in range(5)], "Contig index (longest first)", "Cumulative length (Mbp)", w, h)
+    acc, pts, step = 0, [f"{pl},{pt + H}"], max(1, n // 400)
+    for i, x in enumerate(L, 1):
+        acc += x
+        if i % step == 0 or i == n:
+            pts.append(f"{pl + W * i / xmax:.1f},{pt + H - H * (acc / 1e6) / ymax:.1f}")
+    o.append(f'<polyline points="{" ".join(pts)}" fill="none" stroke="#d62728" stroke-width="1.6"/></svg>')
+    return "".join(o)
+
+
+def svg_gc_depth(contigs, w=640, h=260) -> str:
+    """Contigs by G+C and read depth (circle area ~ length): one genome is one cloud; a second cloud is a second
+    organism (other G+C) or duplicated haplotypes / plasmids (same G+C, other depth)."""
+    cs = [c for c in contigs if c.get("length") and c.get("gc") not in (None, "") and c.get("depth") not in (None, "")]
+    if len(cs) < 2:
+        return ""
+    gcs = [float(c["gc"]) for c in cs]
+    ds = sorted(float(c["depth"]) for c in cs)
+    g0, g1 = math.floor(min(gcs) / 5) * 5, math.ceil(max(gcs) / 5) * 5
+    g1 = g1 if g1 > g0 else g0 + 5
+    dmax = _nice(ds[int(0.99 * (len(ds) - 1))] * 1.15)
+    pl, pr, pt, pb = 52, 14, 24, 34
+    W, H = w - pl - pr, h - pt - pb
+    o = _svg_open(w, h, "Contigs by G+C content and read depth")
+    _axes(o, pl, pt, W, H, [(k / ((g1 - g0) / 5), f"{g0 + 5 * k}") for k in range(int((g1 - g0) / 5) + 1)],
+          [(k / 4, f"{dmax * k / 4:g}") for k in range(5)], "G+C (%)", "Read depth (x)", w, h)
+    big = max(int(c["length"]) for c in cs)
+    for c in sorted(cs, key=lambda c: -int(c["length"])):
+        x = pl + W * (float(c["gc"]) - g0) / (g1 - g0)
+        y = pt + H - H * min(1.0, float(c["depth"]) / dmax)
+        r = 1.2 + 9 * math.sqrt(int(c["length"]) / big)
+        o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" fill="{ACC}" fill-opacity=".35" stroke="{ACC}" '
+                 f'stroke-width=".4"/>')
+    o.append("</svg>")
     return "".join(o)
 
 
@@ -382,7 +494,41 @@ def s_assembly(S, res, root, used) -> str:
                       [[esc(k), f"{v:,}" if isinstance(v, int) else f"{v:.2f}"] for k, v in WP.assembly_stats(fa)],
                       "t narrow"))
         o.append('<p class="cap">Table 1. Assembly statistics (computed by the app in the way QUAST reports them).</p>')
+    o.append(_assembly_figures(S, res, fa, root))
     return "".join(o) + results("2.Assembly")
+
+
+def _assembly_figures(S, res, fa, root) -> str:
+    """Nx and cumulative length (as QUAST draws them) and the contigs by G+C and depth; PNGs in 2.Assembly/."""
+    cs = res.get("contigs") or []
+    lengths = [c.get("length") for c in cs if c.get("length")]
+    if not lengths:
+        try:
+            lengths, cur = [], 0
+            with open(fa) as fh:
+                for line in fh:
+                    if line.startswith(">"):
+                        if cur:
+                            lengths.append(cur)
+                        cur = 0
+                    else:
+                        cur += len(line.strip())
+            if cur:
+                lengths.append(cur)
+        except OSError:
+            return ""
+    nx, cu, gd = svg_nx(lengths), svg_cumulative(lengths), svg_gc_depth(cs)
+    for sv, n in ((nx, "Nx_plot.png"), (cu, "cumulative_length_plot.png"), (gd, "gc_depth_plot.png")):
+        save_png(sv, root / "2.Assembly" / "Figures" / n)
+    o = []
+    if nx or cu:
+        o.append(f'<div class="fig fig2">{nx}{cu}</div><p class="cap">Figure 2.1 Nx and cumulative length of the '
+                 f'{len(lengths):,} contigs (as QUAST draws them): a few long contigs give a high, flat Nx curve.</p>')
+    if gd:
+        o.append(_fig(gd, "Figure 2.2 Each contig by G+C content and read depth (circle area ~ length). One genome is "
+                          "one cloud; a second cloud at another G+C is a second organism, at the same G+C but another "
+                          "depth duplicated haplotypes, repeats or plasmids."))
+    return "".join(o)
 
 
 def s_completeness(S, res, root, used) -> str:
@@ -415,7 +561,39 @@ def s_completeness_fungi(S, res, root, used) -> str:
                    if bu.get(v) is not None], "t narrow"))
     o.append("<p class='m'>Complete (S + D) ≥ 95 % is a near-complete genome. More than ~10 % duplicated points to a "
              "mixed culture, a diploid or hybrid genome assembled as two haplotypes, or a genome duplication.</p>")
+    w = genome_warning(res)
+    if w:
+        o.append(f'<div class="warn"><b>Note.</b> {w}</div>')
     return "".join(o) + results("3.Completeness")
+
+
+def genome_warning(res) -> str:
+    """Duplicated BUSCO genes and / or much of the assembly absent from the type genome: say what it means."""
+    bu = res.get("busco") or {}
+    ts = ((res.get("typestrain") or {}).get("type_strains") or [{}])[0]
+    dup = bu.get("duplicated")
+    afq, afr = ts.get("skani_af_query") or ts.get("anib_cov_q"), ts.get("skani_af_ref")
+    asm = sum(int(c.get("length") or 0) for c in res.get("contigs") or []) or None
+    bits = []
+    try:
+        if dup is not None and float(dup) > 10:
+            bits.append(f"{float(dup):.1f} % of the BUSCO genes are present twice")
+        if afq is not None and float(afq) < 80 and (afr is None or float(afr) >= 85):
+            extra = f" (about {asm * (1 - float(afq) / 100) / 1e6:.1f} Mb)" if asm else ""
+            bits.append(f"only {float(afq):.0f} % of the assembly aligns to the type genome "
+                        f"{esc(ts.get('organism', ''))} {esc(str(ts.get('strain') or ''))}"
+                        + (f" while {float(afr):.0f} % of that genome is covered" if afr is not None else "")
+                        + f" — the assembly holds extra sequence{extra}")
+    except (TypeError, ValueError):
+        return ""
+    if not bits:
+        return ""
+    t = "; ".join(bits)
+    return (t[:1].upper() + t[1:] + ". This is typical of a heterozygous diploid or hybrid strain whose two "
+            "copies of the genome were assembled separately (common in yeasts), or of two closely related strains in "
+            "the culture; bacterial contamination would show as contigs of another G+C content (Figure 2.2). The "
+            "species identification is not affected, but the genome size, gene count and completeness should be read "
+            "with this in mind; long reads (Nanopore / PacBio) resolve it.")
 
 
 def s_taxonomy_fungi(S, res, sd, root, used) -> str:
@@ -436,7 +614,7 @@ def s_taxonomy_fungi(S, res, sd, root, used) -> str:
         if v.get("text"):
             rem += ("; " if rem else "") + v["text"]
     o.append(_tbl(["Strain", "Conclusion", "Identification result", "Remark"],
-                  [[esc(f"{S}_assembly"), esc(concl), ital(sp), esc(rem)]]))
+                  [[esc(f"{S}_assembly"), esc(concl), _sp_syn(sp, S), esc(rem)]]))
     # ITS
     rr, its = res.get("rrna") or {}, res.get("its") or {}
     o.append("<h3>ITS (internal transcribed spacer)</h3>")
@@ -910,6 +1088,8 @@ p.cap { text-align: center; font-size: 9pt; color: #444; }
 table.t { border-collapse: collapse; width: 100%; font-size: 9.5pt; margin: 2mm 0; }
 table.t th, table.t td { border: 1px solid #c8c8c8; padding: 1.5mm 2mm; text-align: left; vertical-align: top; }
 table.t th { background: #f2f2f2; } table.tiny { font-size: 7.6pt; } table.narrow { width: auto; min-width: 90mm; }
+.warn { border: 1px solid #e0b252; background: #fff8e6; padding: 2.5mm 3mm; margin: 3mm 0; font-size: 10pt; }
+.fig2 svg { margin: 0 1mm; }
 """
 
 

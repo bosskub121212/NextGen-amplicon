@@ -140,6 +140,59 @@ def main():
               and "are not run for fungal isolates" in ch and "CheckM2 was not run" not in ch, ch[:400])
         check("customer report: references for compleasm, AUGUSTUS, ITS barcode",
               all(x in ch for x in ("compleasm", "AUGUSTUS: ab initio", "universal DNA barcode")))
+        # v2.66: no AMR folder, read taxonomy without the tools that hold no fungi, assembly figures,
+        # heterozygous / mixed warning, synonyms (NCBI Taxonomy; offline here: taxsyn.label replaced)
+        check("package of a fungal isolate: no 7.AMR folder", "7.AMR" not in man["folders"]
+              and not (Path(man["dir"]) / "7.AMR").exists(), man["folders"])
+        rt = sd / "readtax"
+        rt.mkdir()
+        (rt / "readtax_info.json").write_text(json.dumps({"tools": [
+            {"key": "centrifuge", "label": "Centrifuger", "status": "ok", "db": "cfr_hpv+gbsarscov2"},
+            {"key": "gottcha2", "label": "GOTTCHA2", "status": "ok", "db": "gottcha2_db.species.fna"}]}))
+        (rt / "read_taxonomy.tsv").write_text("Taxon\tCentrifuger (%)\tGOTTCHA2 (%)\nSaccharomyces cerevisiae\t0\t100\n"
+                                              "Homo sapiens\t8.02\t0\nClostridium botulinum\t1.99\t0\n")
+        (rt / "centrifuger_report.tsv").write_text("x\n")
+        (rt / "gottcha2.tsv").write_text("x\n")
+        r2 = json.loads((sd / "result.json").read_text())
+        r2["busco"] = dict(r2["busco"], duplicated=27.1)
+        r2["typestrain"]["type_strains"][0].update(skani_af_query=62.95, skani_af_ref=93.52)
+        r2["contigs"] = [{"contig": f"c{i}", "length": 20000 + 997 * i, "gc": 33 + (i % 7), "depth": 40 + (i % 9) * 5}
+                         for i in range(60)]
+        (sd / "result.json").write_text(json.dumps(r2))
+        import taxsyn
+        _lab = taxsyn.label
+        taxsyn.label = lambda name, prefer=(), limit=2, timeout=8.0: (
+            ("Saccharomyces cerevisiae", ["Saccharomyces italicus"]) if name == "Saccharomyces cerevisiae" else (name, []))
+        try:
+            man2 = WP.build_package(res_dir, S, tmp / "pkg2")
+            ch2 = WC.build_html(res_dir, S, Path(man2["dir"]))
+        finally:
+            taxsyn.label = _lab
+        f2 = set(man2["files"])
+        rtx = (Path(man2["dir"]) / "4.Taxonomy" / "Read-based Taxonomy" / "read_taxonomy.tsv").read_text()
+        check("read taxonomy of a fungal isolate: Centrifuger (no fungi in its database) left out, README says why",
+              "4.Taxonomy/Read-based Taxonomy/centrifuger_report.tsv" not in f2
+              and "4.Taxonomy/Read-based Taxonomy/gottcha2.tsv" in f2 and "Centrifuger" not in rtx
+              and "Homo sapiens" not in rtx and "GOTTCHA2" in rtx
+              and "holds no fungi" in (Path(man2["dir"]) / "4.Taxonomy" / "Read-based Taxonomy" / "README.txt").read_text(),
+              (sorted(x for x in f2 if "Read-based" in x), rtx))
+        check("customer report: Nx / cumulative length and G+C x depth figures of the assembly",
+              "Figure 2.1 Nx and cumulative length" in ch2 and "Figure 2.2 Each contig by G+C" in ch2
+              and ch2.count("<polyline") >= 2 and "<circle" in ch2)
+        check("customer report: warns of duplicated BUSCO genes / assembly not in the type genome (heterozygous or mixed)",
+              "27.1 % of the BUSCO genes are present twice" in ch2 and "only 63 % of the assembly aligns" in ch2
+              and "heterozygous diploid or hybrid" in ch2)
+        idt = (Path(man2["dir"]) / "4.Taxonomy" / "identification.tsv").read_text()
+        check("synonyms (NCBI Taxonomy) in the report and identification.tsv",
+              "(syn. <i>Saccharomyces italicus</i>)" in ch2 and "Synonyms (NCBI Taxonomy)" in idt
+              and "Saccharomyces italicus" in idt, idt)
+        check("taxsyn: synonyms parsed from NCBI's XML — newest first, no subspecies of another species",
+              taxsyn.parse_taxon_xml("<TaxaSet><Taxon><ScientificName>Hansenula anomala</ScientificName><OtherNames>"
+                                     "<Synonym>Pichia anomala (E.C. Hansen) Kurtzman, 1984</Synonym>"
+                                     "<Synonym>Wickerhamomyces anomalus (E.C. Hansen) Kurtzman, 2008</Synonym>"
+                                     "<Synonym>Bacillus amyloliquefaciens subsp. plantarum Borriss 2011</Synonym>"
+                                     "</OtherNames></Taxon></TaxaSet>")["synonyms"]
+              == ["Wickerhamomyces anomalus", "Pichia anomala"])
 
         # ── wiring ─────────────────────────────────────────────────────────
         a = OW.parse_args(["--input", "x", "--output", "y", "--kingdom", "fungi", "--busco_lineage", "saccharomycetes"])

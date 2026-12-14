@@ -411,6 +411,54 @@ def run_sample(reads: Path, out: Path, dbs: dict, threads: int = 8, mean_len: fl
     return info
 
 
+FUNGAL_DB = re.compile(r"(?i)fung|pluspf|eupath|nt\b|core_?nt|refseq.?fungi|euk")
+TOOL_FILES = {"kraken2": ("kraken2.report", "bracken_species.tsv", "bracken_species.report"),
+              "centrifuge": ("centrifuger_report.tsv", "centrifuger_classification.tsv", "centrifuge_report.tsv")}
+
+
+def non_fungal_tools(info: dict) -> list[dict]:
+    """The tools of a run whose database holds no fungi (Kraken2 standard, Centrifuger hpv+gbsarscov2 …):
+    on a fungal isolate their reads land on the nearest bacteria or human — not a result to report."""
+    return [t for t in info.get("tools", []) if t.get("key") in TOOL_FILES and t.get("status") == "ok"
+            and not FUNGAL_DB.search(str(t.get("db") or ""))]
+
+
+def copy_for_fungi(src: Path, dest: Path, put) -> list[str]:
+    """Read-based taxonomy of a fungal isolate into a delivery folder: the tools without fungi in their
+    database left out (files, table column, heatmap) and said so in README.txt. put(src, dst) copies a file.
+    Returns the labels of the tools left out."""
+    src, dest = Path(src), Path(dest)
+    info = load_info(src)
+    drop = non_fungal_tools(info)
+    skip = {f for t in drop for f in TOOL_FILES[t["key"]]}
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in sorted(src.rglob("*")):
+        if f.is_file() and f.name not in skip and f.name not in (TABLE, "heatmap_read_taxonomy.svg") \
+                and "logs" not in f.relative_to(src).parts and not f.name.endswith(".log") \
+                and not any(x.startswith(".") for x in f.relative_to(src).parts):
+            put(f, dest / f.relative_to(src))
+    cols, rows = read_table(src / TABLE)
+    gone = {column_label(t["key"], t.get("label")).replace(" ", "") for t in drop}
+    keep = [i for i, c in enumerate(cols) if c.replace(" ", "") not in gone]
+    if cols and keep:
+        kept = [(n, [v[i] for i in keep]) for n, v in rows if any(v[i] > 0 for i in keep)]
+        with open(dest / TABLE, "w") as fh:
+            fh.write("\t".join(["Taxon"] + [f"{cols[i]} (%)" for i in keep]) + "\n")
+            for n, v in kept:
+                fh.write("\t".join([n] + [("0" if not x else f"{x:.4f}".rstrip("0").rstrip(".")) for x in v]) + "\n")
+        (dest / "heatmap_read_taxonomy.svg").write_text(svg_heatmap(dest / TABLE))
+    if drop:
+        (dest / "README.txt").write_text(
+            "Read-based taxonomy of a fungal isolate\n\n"
+            + "".join(f"{t['label']} is left out: its database ({t.get('db') or 'as installed'}) holds no fungi, so the "
+                      "reads of this isolate were assigned to the nearest bacteria or human sequences — not a "
+                      "contamination result.\n" for t in drop)
+            + "\nThe species is decided by the genome comparison with type material and the ITS "
+              "(4.Taxonomy/identification.tsv, 5.ANI). A read-based tool names the closest species its own "
+              "database holds, which may be a relative when the species itself is not in it.\n")
+    return [t["label"] for t in drop]
+
+
 def load_info(d: Path) -> dict:
     try:
         return json.loads((Path(d) / INFO).read_text())
