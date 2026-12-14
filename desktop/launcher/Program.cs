@@ -224,16 +224,30 @@ namespace NgAmp
             widget.OpenRequested += ShowApp;
             widget.QuitRequested += Quit;
             timer.Tick += (s, e) => Tick();
+            AppView.SwitchRequested += SwitchTo;
         }
 
         static string Trim63(string s) { return s.Length <= 63 ? s : s.Substring(0, 63); }   // NotifyIcon.Text limit
 
         // back to the connect screen. A job running in this PC's backend keeps running (the backend is left on).
-        void SwitchServer()
+        void SwitchServer() { SwitchTo("--pick"); }
+
+        // straight to another saved server / this PC from the console's header ("--connect <url>" / "--local")
+        void SwitchTo(string args)
         {
+            AppView.SwitchRequested -= SwitchTo;
+            // this PC's backend is stopped only when it says, now, that nothing runs (no answer, or 401 on a
+            // server-mode PC where nobody is logged in here: other people's jobs may run — left on)
+            bool stop = false;
+            if (!App.Remote && backendOurs && !last.Active)
+            {
+                JobsView now = null;
+                try { now = JobsView.From(new Backend().Get("/jobs", 5000)); } catch { }
+                stop = now != null && !now.Active;
+            }
             AppView.CloseAll();
-            if (!App.Remote && backendOurs && !last.Active) Program.StopBackend();
-            Program.Relaunch("--pick");
+            if (stop) Program.StopBackend();
+            Program.Relaunch(args);
             Exit();
         }
 

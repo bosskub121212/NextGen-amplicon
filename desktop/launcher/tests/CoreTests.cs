@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using NgAmp;
 
@@ -249,6 +250,32 @@ static class CoreTests
         Check("relaunch args: back to the same server (by address), or this PC",
               Launch.RelaunchArgs(true, "http://192.168.1.200:8000") == "--connect \"http://192.168.1.200:8000\""
               && Launch.RelaunchArgs(false, "") == "--local");
+
+        // the header's server switch
+        var sw = new List<ServerEntry> { new ServerEntry { Name = "NGS1", Url = "http://192.168.1.200:8000" },
+                                         new ServerEntry { Name = "NGS2", Url = "http://192.168.1.140:8000" } };
+        var lj = Json.Parse(Switcher.ListJson(sw, true, "http://192.168.1.200:8000", false));
+        var rows = Json.List(lj, "servers").ToList();
+        Check("switch: list marks the server in use; no 'this PC' without an install",
+              Json.Str(lj, "type") == "servers" && rows.Count == 2 && (bool)Json.Get(rows[0], "current") && !(bool)Json.Get(rows[1], "current")
+              && !(bool)Json.Get(lj, "local") && !(bool)Json.Get(lj, "on_local"));
+        var lj2 = Json.Parse(Switcher.ListJson(sw, false, App.LocalUrl, false));
+        Check("switch: on this PC: 'this PC' is current, no server marked",
+              (bool)Json.Get(lj2, "on_local") && (bool)Json.Get(lj2, "local") && Json.List(lj2, "servers").All(r => !(bool)Json.Get(r, "current")));
+        Check("switch: to another saved server (by address, also as typed)",
+              Switcher.ArgsFor("http://192.168.1.140:8000", sw, true, "http://192.168.1.200:8000", false) == "--connect \"http://192.168.1.140:8000\""
+              && Switcher.ArgsFor("192.168.1.140", sw, true, "http://192.168.1.200:8000", false) == "--connect \"http://192.168.1.140:8000\"");
+        Check("switch: refused: not a saved server, the same one, garbage",
+              Switcher.ArgsFor("http://10.0.0.9:8000", sw, true, "http://192.168.1.200:8000", true) == null
+              && Switcher.ArgsFor("http://192.168.1.200:8000", sw, true, "http://192.168.1.200:8000", true) == null
+              && Switcher.ArgsFor("\" --uninstall", sw, true, "http://192.168.1.200:8000", true) == null
+              && Switcher.ArgsFor("", sw, true, "http://192.168.1.200:8000", true) == null);
+        Check("switch: this PC only with an install and when not already on it; the connect screen always",
+              Switcher.ArgsFor("local", sw, true, "http://192.168.1.200:8000", true) == "--local"
+              && Switcher.ArgsFor("local", sw, true, "http://192.168.1.200:8000", false) == null
+              && Switcher.ArgsFor("local", sw, false, App.LocalUrl, true) == null
+              && Switcher.ArgsFor("pick", sw, false, App.LocalUrl, true) == "--pick"
+              && Switcher.ArgsFor("http://192.168.1.140:8000", sw, false, App.LocalUrl, true) == "--connect \"http://192.168.1.140:8000\"");
 
         if (args.Length > 0)                         // fake backend URL from build.sh
         {

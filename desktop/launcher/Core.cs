@@ -133,6 +133,32 @@ namespace NgAmp
         }
     }
 
+    // ── the console's server switch: the header's "NGS1 ▾" asks the program window (WebView2 messages) ──
+    public static class Switcher
+    {
+        // what the page lists: the saved servers (the one in use marked) and whether "this PC" is offered
+        public static string ListJson(List<ServerEntry> servers, bool remote, string url, bool local)
+        {
+            var rows = servers.Select(s => new Dictionary<string, object> {
+                { "name", s.Name }, { "url", s.Url }, { "current", remote && s.Url == url } }).ToList();
+            return new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
+                { "type", "servers" }, { "servers", rows }, { "local", local || !remote }, { "on_local", !remote } });
+        }
+
+        // the arguments the program restarts with for {"cmd":"switch","to":...} from the page; null = refused.
+        // Only a saved server, this PC (when it has an install) or the connect screen: the page is the server's,
+        // it cannot send the program anywhere else.
+        public static string ArgsFor(string to, List<ServerEntry> servers, bool remote, string url, bool local)
+        {
+            to = (to ?? "").Trim();
+            if (to == "pick") return "--pick";
+            if (to == "local") return remote && local ? "--local" : null;
+            var u = Servers.Normalize(to);
+            if (u == null || (remote && u == url) || !servers.Any(s => s.Url == u)) return null;
+            return Launch.RelaunchArgs(true, u);
+        }
+    }
+
     // ── GET /server/status ────────────────────────────────────────────────────
     public class ServerStatus
     {

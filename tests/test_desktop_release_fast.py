@@ -32,6 +32,11 @@ def main():
     check("3D Home: index.html loads it with the release version (cache)", f'HOME3D_V = "{ver}"' in page and "/beta/home3d.js?v=" in page)
     check("3D Home: 2D Home kept as the fallback", "H3D_FAILED = true" in page and "paintHome();" in page)
     check("3D Home: stopped when leaving the page", 'if(view.name !== "home") home3dStop();' in page)
+    mw = (ROOT / "desktop" / "launcher" / "MainWindow.cs").read_text(encoding="utf-8")
+    check("server switch: the header asks the program window and only through it",
+          "deskSwitchAsk" in page and 'cmd: "switch"' in page and 'id="srvLoginSw"' in page and "chrome.webview" in page)
+    check("server switch: the program answers only its own pages, only to saved servers / this PC / connect screen",
+          "c.WebMessageReceived += OnMessage" in mw and "if (!Local(e.Source)) return;" in mw and "Switcher.ArgsFor(" in mw)
     rel = ROOT / "desktop" / "release"
     exe, info = rel / "NextGen-Amplicon.exe", rel / "launcher.json"
     ok = exe.is_file() and info.is_file()

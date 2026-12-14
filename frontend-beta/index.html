@@ -10475,6 +10475,19 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '.srv-card label.srv-rem input{width:auto;margin:0;padding:0}'
       + '.srv-me{display:flex;align-items:center;gap:8px;font-size:12px;margin-right:6px}'
       + '.srv-me b{font-weight:600}'
+      + '.desk-sw{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;padding:5px 10px;border-radius:99px}'
+      + '.desk-sw i{width:7px;height:7px;border-radius:50%;background:#22a06b;flex:none}'
+      + '.desk-sw-menu{position:fixed;z-index:99995;min-width:240px;max-width:340px;padding:6px;border-radius:12px;'
+      +   'background:var(--panel,#fff);color:var(--ink,#111);border:1px solid var(--line,#ddd);box-shadow:0 12px 32px rgba(0,0,0,.18)}'
+      + '.desk-sw-menu .h{font-size:11px;letter-spacing:.06em;text-transform:uppercase;opacity:.6;padding:6px 10px 4px}'
+      + '.desk-sw-menu button{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:0;'
+      +   'color:inherit;font:inherit;font-size:13px;padding:8px 10px;border-radius:8px;cursor:pointer}'
+      + '.desk-sw-menu button:hover,.desk-sw-menu button:focus-visible{background:color-mix(in srgb,var(--accent,#0f6b74) 12%,transparent);outline:none}'
+      + '.desk-sw-menu button[disabled]{cursor:default;opacity:1;font-weight:600}'
+      + '.desk-sw-menu button[disabled]:hover{background:none}'
+      + '.desk-sw-menu small{margin-left:auto;opacity:.55;font-size:11px;font-family:var(--mono,monospace)}'
+      + '.desk-sw-menu hr{border:0;border-top:1px solid var(--line,#ddd);margin:5px 4px}'
+      + '.srv-login-sw{margin-right:auto}'
       + '.srv-tbl{border-collapse:collapse;font-size:13px}.srv-tbl th{text-align:left;font-weight:600;padding:8px 14px;opacity:.75}'
       + '.srv-tbl td{padding:7px 14px;border-top:1px solid var(--line,#e5e5e5);vertical-align:middle}'
       + '.srv-tbl a{color:inherit}.srv-tbl tr:hover td{background:rgba(127,127,127,.06)}';
@@ -10524,9 +10537,10 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '<label for="srvP">รหัสผ่าน</label><input id="srvP" name="password" type="password" autocomplete="current-password" required>'
       + '<label class="srv-rem"><input type="checkbox" id="srvRem" checked> จดจำการเข้าสู่ระบบในเครื่องนี้ (30 วัน)</label>'
       + '<div class="srv-err" id="srvErr"></div>'
-      + '<div class="row"><button class="btn primary" type="submit" id="srvGo">เข้าสู่ระบบ</button></div>'
+      + '<div class="row"><span class="srv-login-sw" id="srvLoginSw"></span><button class="btn primary" type="submit" id="srvGo">เข้าสู่ระบบ</button></div>'
       + '</form>');
     var f = ov.querySelector("#srvLoginF");
+    deskSwitchAsk(); deskSwitchPaint();
     setTimeout(function(){ var u = ov.querySelector("#srvU"); if(u) u.focus(); }, 30);
     f.addEventListener("submit", function(ev){
       ev.preventDefault();
@@ -10559,13 +10573,95 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       me.id = "srvMe"; me.className = "srv-me";
       right.insertBefore(me, right.firstChild);
     }
-    me.innerHTML = '<span>' + esc(SERVER.nickname || location.host) + ' · <b>' + esc(SERVER.user ? SERVER.user.name : "") + '</b>'
+    me.innerHTML = '<span><span class="srv-nick">' + esc(SERVER.nickname || location.host) + ' ·</span> <b>' + esc(SERVER.user ? SERVER.user.name : "") + '</b>'
       + (SERVER.user && SERVER.user.role === "admin" ? ' (admin)' : '') + '</span>'
       + '<button class="btn" id="srvOut" type="button">ออกจากระบบ</button>';
     me.querySelector("#srvOut").addEventListener("click", function(){
       fetch("/server/logout", {method:"POST"}).then(function(){ location.reload(); }, function(){ location.reload(); });
     });
     if(typeof srvNav === "function") srvNav();
+    deskSwitchPaint();
+  }
+
+  /* ── v2.62: switch server from the header, in NextGen-Amplicon.exe's own window (WebView2 messages; the
+     program only goes to a server saved on that PC, to "this PC" when it has an install, or to its connect screen) ── */
+  var DSW = {list: null, asked: false};
+  function deskWV(){
+    return /[?&]app=desktop(?:&|$)/.test(location.search) && window.chrome && window.chrome.webview || null;
+  }
+  function deskSwitchAsk(){
+    var wv = deskWV();
+    if(!wv || DSW.asked) return;
+    DSW.asked = true;
+    wv.addEventListener("message", function(e){
+      var d = e.data;
+      if(d && d.type === "servers" && Array.isArray(d.servers)){ DSW.list = d; deskSwitchPaint(); }
+    });
+    try{ wv.postMessage({cmd: "servers"}); }catch(e){}
+  }
+  function deskSwitchName(d){
+    if(d.on_local) return "เครื่องนี้";
+    var cur = d.servers.filter(function(x){ return x.current; })[0];
+    return cur ? cur.name : (SERVER.nickname || location.host);
+  }
+  function deskSwitchPaint(){
+    var d = DSW.list;
+    if(!d) return;
+    var others = d.servers.filter(function(x){ return !x.current; }).length + (d.local && !d.on_local ? 1 : 0);
+    var b = document.getElementById("deskSw");
+    if(!others){ if(b) b.remove(); return; }
+    if(!b){
+      b = document.createElement("button");
+      b.id = "deskSw"; b.type = "button"; b.className = "btn desk-sw";
+      b.setAttribute("aria-haspopup", "menu");
+      b.addEventListener("click", function(ev){ ev.stopPropagation(); deskSwitchMenu(b); });
+    }
+    b.innerHTML = '<i></i>' + esc(deskSwitchName(d)) + ' <span aria-hidden="true">▾</span>';
+    b.title = "สลับ server";
+    var login = document.getElementById("srvLoginSw"), nick = document.querySelector("#srvMe .srv-nick"),
+        right = document.querySelector(".hdr-right");
+    if(login){ login.appendChild(b); b.title = "เข้า server อื่นแทน"; }
+    else if(nick){ nick.replaceWith(b); }
+    else if(right && !SERVER.enabled){ right.insertBefore(b, right.firstChild); }
+  }
+  function deskSwitchMenu(anchor){
+    var old = document.getElementById("deskSwMenu");
+    if(old){ old.remove(); return; }
+    var d = DSW.list, wv = deskWV();
+    if(!d || !wv) return;
+    var m = document.createElement("div");
+    m.id = "deskSwMenu"; m.className = "desk-sw-menu"; m.setAttribute("role", "menu");
+    var h = '<div class="h">สลับไปที่</div>';
+    d.servers.forEach(function(x, i){
+      h += '<button type="button" role="menuitem" data-k="s' + i + '"' + (x.current ? ' disabled' : '') + '>'
+        + (x.current ? '✓ ' : '') + esc(x.name) + '<small>' + esc(String(x.url).replace(/^https?:\/\//, "")) + '</small></button>';
+    });
+    if(d.local) h += '<button type="button" role="menuitem" data-k="local"' + (d.on_local ? ' disabled' : '') + '>'
+      + (d.on_local ? '✓ ' : '') + 'เครื่องนี้<small>This PC</small></button>';
+    h += '<hr><button type="button" role="menuitem" data-k="pick">จัดการ server…</button>';
+    m.innerHTML = h;
+    document.body.appendChild(m);
+    var r = anchor.getBoundingClientRect();
+    m.style.top = Math.round(r.bottom + 6) + "px";
+    m.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - m.offsetWidth - 8))) + "px";
+    function close(){ m.remove(); document.removeEventListener("click", outside, true); document.removeEventListener("keydown", key, true); }
+    function outside(ev){ if(!m.contains(ev.target) && ev.target !== anchor && !anchor.contains(ev.target)) close(); }
+    function key(ev){ if(ev.key === "Escape") close(); }
+    setTimeout(function(){ document.addEventListener("click", outside, true); document.addEventListener("keydown", key, true); }, 0);
+    Array.prototype.forEach.call(m.querySelectorAll("button[data-k]"), function(btn){
+      btn.addEventListener("click", function(){
+        var k = btn.dataset.k, to = k === "local" || k === "pick" ? k : d.servers[Number(k.slice(1))].url;
+        close();
+        anchor.disabled = true;
+        anchor.innerHTML = '<i></i>' + (k === "pick" ? 'กำลังเปิดหน้าเลือก server…' : 'กำลังสลับไป '
+          + esc(k === "local" ? "เครื่องนี้" : d.servers[Number(k.slice(1))].name) + '…');
+        try{ wv.postMessage({cmd: "switch", to: to}); }catch(e){}
+        /* the program closes this window; if it did not (an older program), give the button back */
+        setTimeout(function(){ anchor.disabled = false; deskSwitchPaint(); }, 8000);
+      });
+    });
+    var first = m.querySelector("button:not([disabled])");
+    if(first) first.focus();
   }
 
   function serverInit(boot){
@@ -10576,6 +10672,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         SERVER.nickname = (st && st.nickname) || "";
         SERVER.user = (st && st.user) || null;
         SERVER.lastStatus = st || {};
+        deskSwitchAsk();
         if(!SERVER.enabled){ SERVER.booted = true; boot(); srvUpdWatch(); srvAfterBoot(st); return; }
         srvUpdWatch();                 /* the "server is updating" screen, also over the login screen */
         if(!SERVER.user){ showLogin(); return; }
@@ -11903,7 +12000,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.61.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.62.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

@@ -153,6 +153,10 @@ namespace NgAmp
             return await main.Cookie("ngamp_session");
         }
 
+        // the header's server switch: the Controller closes everything and starts again with these arguments
+        public static event Action<string> SwitchRequested;
+        public static void RequestSwitch(string args) { var h = SwitchRequested; if (h != null) h(args); }
+
         public static void CloseAll()
         {
             try { if (main != null && !main.IsDisposed) { main.ClosingForQuit = true; main.Close(); } } catch { }
@@ -322,6 +326,37 @@ namespace NgAmp
             }
         }
 
+        // ── the header's "NGS1 ▾": {"cmd":"servers"} → the list; {"cmd":"switch","to":url|"local"|"pick"} ──
+        static Task<bool> localInstall;           // this PC has its own install (asked once: wsl -l takes a while)
+        static Task<bool> LocalInstall()
+        {
+            if (!App.Remote) return Task.FromResult(true);
+            return localInstall ?? (localInstall = Task.Run(() => { try { return Program.LocalInstall(); } catch { return false; } }));
+        }
+
+        async void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                if (!Local(e.Source)) return;
+                var o = Json.Parse(e.WebMessageAsJson);
+                var cmd = Json.Str(o, "cmd");
+                if (cmd != "servers" && cmd != "switch") return;
+                var servers = Servers.Load();
+                bool local = await LocalInstall();
+                if (IsDisposed || web.CoreWebView2 == null) return;
+                if (cmd == "servers")
+                    web.CoreWebView2.PostWebMessageAsJson(Switcher.ListJson(servers, App.Remote, App.Url, local));
+                else
+                {
+                    var args = Switcher.ArgsFor(Json.Str(o, "to"), servers, App.Remote, App.Url, local);
+                    // out of the WebView2 callback first: the switch closes this window
+                    if (args != null) BeginInvoke((Action)(() => AppView.RequestSwitch(args)));
+                }
+            }
+            catch { }
+        }
+
         static void External(string u)
         {
             try { Process.Start(new ProcessStartInfo(u) { UseShellExecute = true }); } catch { }
@@ -373,6 +408,7 @@ namespace NgAmp
                     if (!Local(e.Uri)) { e.Cancel = true; External(e.Uri); }
                 };
                 c.NavigationCompleted += (s, e) => { wait.Visible = false; web.Visible = true; };
+                if (isMain) c.WebMessageReceived += OnMessage;
                 c.Navigate(url);
             }
             catch (Exception ex)
