@@ -353,6 +353,10 @@ def main():
     import test_u2bio_fast                   # U2Bio orders: U2Bio's letterhead on every report
     test_u2bio_fast.main()
     FAILS.extend(test_u2bio_fast.FAILS)
+
+    import test_longpcr_fast                 # ONT Long-PCR target sequencing (simulated reads)
+    test_longpcr_fast.main()
+    FAILS.extend(test_longpcr_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")

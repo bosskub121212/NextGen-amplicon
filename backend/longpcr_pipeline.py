@@ -1,0 +1,1492 @@
+#!/usr/bin/env python3
+"""ONT Long-PCR target sequencing (v2.69): consensus, depth, sequence groups and variants of
+long PCR products (500 bp – 15 kb) sequenced on Oxford Nanopore, one FASTQ per sample.
+
+Per set (an order: NPxxxxx with its request form "… Sample Info" sheet) and per sample:
+  1. reads: length / quality; the wet-lab target sizes come from the request form (PCR product
+     size; several sizes = several targets); the read-length peak near each size is found and the
+     reads of that peak are the target's reads
+  2. consensus: seed read (peak length, best quality) refined by 4 rounds of pileup majority
+     (minimap2), optionally polished with medaka (model from the reads' basecaller)
+  3. sequence groups: vsearch clusters of the target reads; groups ≥ 10 % / 20 reads get their own
+     consensus; distinct when < 99 % identical (or ≥ 2 % longer / shorter) to the main one
+  4. depth: ALL raw reads remapped to the final consensus — mean / median / breadth, 100x status
+     (mean depth ≥ threshold)
+  5. variants (--variant_mode):
+       consensus  — alleles against the sample's own consensus (as the V10 lab pipeline)
+       reference  — mutations against a reference / wild type (accession or FASTA), in reference
+                    coordinates, with a VCF
+       both
+     SNP, insertion and deletion from the same pileup; indels need both read orientations and are
+     flagged in homopolymer runs (Nanopore's typical indel errors)
+Delivery as the lab's V10.4 layout: Final_Report_All_Sets/<Set>/<Sample>/ … + summary workbooks,
+README, DELIVERY_CONTENTS.tsv, and an HTML / PDF report (U2Bio letterhead for U2BI orders).
+
+Usage: longpcr_pipeline.py --input DIR --output DIR [--work_dir DIR] [--threads N]
+       [--depth_threshold 100] [--variant_mode consensus|reference|both] [--references ACC,…]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import html
+import json
+import math
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+
+VERSION = "LPCR-1.0"
+FASTQ_EXTS = (".fastq", ".fq", ".fastq.gz", ".fq.gz")
+FASTA_EXTS = (".fasta", ".fa", ".fna", ".fas", ".fasta.gz", ".fa.gz")
+COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+WARNINGS: list = []
+
+
+# ── logging / progress (main.py parses "PROGRESS:<pct>|<label>") ─────────────
+def progress(pct: float, label: str):
+    print(f"PROGRESS:{int(max(0, min(100, pct)))}|{label}", flush=True)
+
+
+def log(msg: str = ""):
+    print(msg, flush=True)
+
+
+def warn(msg: str):
+    WARNINGS.append(msg)
+    print(f"[WARN] {msg}", flush=True)
+
+
+# ── tools: the app's conda envs (ngamp-wgs: minimap2, samtools, vsearch; medaka) ──────
+_TOOLS: dict = {}
+
+
+def tool(name: str):
+    if name not in _TOOLS:
+        try:
+            import ont_wgs_pipeline as OW
+            _TOOLS[name] = OW.find_tool(name)
+        except Exception:
+            w = shutil.which(name)
+            _TOOLS[name] = type("T", (), {"name": name, "path": Path(w), "env": lambda self: None})() if w else None
+    return _TOOLS[name]
+
+
+def run(name: str, args: list, logf: Path, stdout_to: Path | None = None, timeout: int = 6 * 3600) -> int:
+    t = tool(name)
+    if not t:
+        return 127
+    logf.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(t.path)] + [str(a) for a in args]
+    with open(logf, "a") as lf:
+        lf.write(f"\n### {' '.join(cmd)}\n")
+        lf.flush()
+        out = open(stdout_to, "w") if stdout_to else lf
+        try:
+            env = t.env() if hasattr(t, "env") else None
+            return subprocess.run(cmd, stdout=out, stderr=lf, env=env, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            return 124
+        finally:
+            if stdout_to:
+                out.close()
+
+
+# ── sequence helpers ─────────────────────────────────────────────────────────
+def rc(s: str) -> str:
+    return s.translate(COMP)[::-1]
+
+
+def _open(p: Path):
+    return gzip.open(p, "rt") if str(p).endswith(".gz") else open(p)
+
+
+def read_fastq(p: Path):
+    with _open(p) as fh:
+        while True:
+            h = fh.readline()
+            if not h:
+                return
+            s, _plus, q = fh.readline().strip(), fh.readline(), fh.readline().strip()
+            if h.startswith("@") and s:
+                yield h[1:].split()[0], s.upper(), q, h
+
+
+def read_fasta(p: Path) -> list:
+    out, name, buf = [], None, []
+    with _open(p) as fh:
+        for line in fh:
+            line = line.strip()
+            if line.startswith(">"):
+                if name is not None:
+                    out.append((name, "".join(buf).upper()))
+                name, buf = line[1:].split()[0] if line[1:].split() else "seq", []
+            elif line:
+                buf.append(line)
+    if name is not None:
+        out.append((name, "".join(buf).upper()))
+    return out
+
+
+def write_fasta(p: Path, recs: list, width: int = 0):
+    with open(p, "w") as fh:
+        for n, s in recs:
+            if width:
+                fh.write(f">{n}\n" + "\n".join(s[i:i + width] for i in range(0, len(s), width)) + "\n")
+            else:
+                fh.write(f">{n}\n{s}\n")
+
+
+_ERR = [10 ** (-(i - 33) / 10) if i >= 33 else 1.0 for i in range(256)]
+
+
+def mean_q(q: str) -> float:
+    """Mean read quality as NanoPlot computes it: from the mean error probability."""
+    if not q:
+        return 0.0
+    e = sum(map(_ERR.__getitem__, q.encode("latin-1", "replace"))) / len(q)
+    return -10 * math.log10(e) if e > 0 else 60.0
+
+
+def safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(s or "")).strip("_") or "x"
+
+
+def hp_run(seq: str, i: int) -> int:
+    """Length of the homopolymer run that contains 0-based position i."""
+    if not (0 <= i < len(seq)):
+        return 0
+    b, lo, hi = seq[i], i, i
+    while lo > 0 and seq[lo - 1] == b:
+        lo -= 1
+    while hi + 1 < len(seq) and seq[hi + 1] == b:
+        hi += 1
+    return hi - lo + 1
+
+
+# ── request form (… Sample Info: Sample Name, PCR product size) ─────────────
+def parse_size(v) -> list:
+    """'700' → [(700, 700)]; '4600-4700' → [(4600, 4700)]; '500, 750' / '500,750' / '500/750' / '500 and 750'
+    → two targets; '3,000' → 3000; '1.5 kb' / '3kb' → 1500 / 3000."""
+    s = re.sub(r"(?<!\d)(\d{1,2}),(\d{3})\b", r"\1\2", str(v or "")).strip()     # 3,000 → 3000 (not 500,750)
+    if not s:
+        return []
+    out = []
+    for part in re.split(r"\s*(?:,|/|;|\band\b|&|\+)\s*", s):
+        kb = re.search(r"kb", part, re.I)
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", part)]
+        if not nums:
+            continue
+        nums = [x * 1000 if kb and x < 100 else x for x in nums]
+        if len(nums) >= 2 and re.search(r"\d\s*(?:kb)?\s*[-–~]\s*\d", part, re.I):
+            out.append((int(min(nums[:2])), int(max(nums[:2]))))
+        else:
+            out.append((int(nums[0]), int(nums[0])))
+    return [t for t in out if t[1] >= 50]
+
+
+def parse_order_form(p: Path) -> dict:
+    """{'file', 'set': 'NP25022', 'samples': {name: {'species', 'sizes': [(lo, hi)], 'raw_size'}}} from the lab's
+    request form (a sheet with a 'Sample Name' column; merged cells are filled); {} when there is none."""
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(p, data_only=True)
+    except Exception as e:
+        warn(f"request form {p.name} not readable: {e}")
+        return {}
+    m = re.match(r"([A-Za-z]{1,6}\d{3,}[A-Za-z0-9-]*)", p.name)
+    res = {"file": p.name, "set": m.group(1) if m else "", "samples": {}}
+    for ws in wb.worksheets:
+        merged = {}
+        for rng in list(ws.merged_cells.ranges):
+            v = ws.cell(rng.min_row, rng.min_col).value
+            for r in range(rng.min_row, rng.max_row + 1):
+                for c in range(rng.min_col, rng.max_col + 1):
+                    merged[(r, c)] = v
+        rows = []
+        for r in range(1, min(ws.max_row, 3000) + 1):
+            rows.append([merged.get((r, c), ws.cell(r, c).value) for c in range(1, min(ws.max_column, 40) + 1)])
+        for i, r in enumerate(rows[:80]):
+            cells = [re.sub(r"\s+", " ", str(c or "")).strip().lstrip("*").strip().lower() for c in r]
+            ci = next((j for j, c in enumerate(cells) if c.startswith("sample name") or c in ("sample", "sample id")), None)
+            if ci is None:
+                continue
+            si = next((j for j, c in enumerate(cells) if "size" in c and any(k in c for k in ("product", "expected",
+                       "amplicon", "pcr", "target")) or c in ("size", "size (bp)")), None)
+            sp = next((j for j, c in enumerate(cells) if c == "species"), None)
+            if si is None:
+                warn(f"request form {p.name}: no PCR product size column — target sizes come from the reads")
+            for rr in rows[i + 1:]:
+                if ci >= len(rr) or rr[ci] in (None, ""):
+                    continue
+                name = str(rr[ci]).strip()
+                raw = rr[si] if si is not None and si < len(rr) else ""
+                res["samples"][name] = {"species": str(rr[sp]).strip() if sp is not None and sp < len(rr)
+                                        and rr[sp] else "", "sizes": parse_size(raw), "raw_size": str(raw or "")}
+            if not res["set"]:
+                for r2 in rows[:12]:
+                    c2 = [str(c or "").strip() for c in r2]
+                    if c2 and c2[0].lstrip("*").lower().startswith("full name") and len(c2) > 1 and c2[1]:
+                        res["set"] = c2[1]
+            return res
+    return {}
+
+
+# ── input discovery ───────────────────────────────────────────────────────────
+def _stem(name: str) -> str:
+    n = re.sub(r"^[^/]*?__", "", name)                 # the upload's duplicate-folder prefix
+    for e in FASTQ_EXTS:
+        if n.lower().endswith(e):
+            return n[: -len(e)]
+    return n
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(s).lower())
+
+
+_SKIP_DIR = re.compile(r"(^|/)(QcReads|AssemblyBasedAnalysis|JBrowse|HTML_Report|Final_Report_All_Sets|"
+                       r"_lpcr_work)(/|$)")
+
+
+def discover(input_dir: Path, default_set: str) -> list:
+    """Sets → samples → FASTQ files. A set is the request form of the FASTQ's folder (or the nearest one
+    above it; with several forms there, the one listing the sample); without a form the folder (or the
+    job) is the set. MinKNOW barcode folders (barcode01/…_0.fastq.gz, _1, …) are one sample each.
+    Identical copies of a file in two folders (two downloads of one order) are used once; EDGE result
+    folders and an earlier delivery (Final_Report_All_Sets, *_fastQ.fastq.gz) are left out."""
+    try:
+        folders = json.loads((input_dir / "upload_folders.json").read_text())
+    except Exception:
+        folders = {}
+    files = sorted(f for f in input_dir.iterdir() if f.is_file() or f.is_symlink())
+    forms = defaultdict(list)                       # folder → [form]
+    for f in files:
+        if f.name.lower().endswith(".xlsx") and not f.name.startswith("~$"):
+            fm = parse_order_form(f)
+            if fm.get("samples"):
+                forms[folders.get(f.name, "")].append(fm)
+    all_forms = [fm for v in forms.values() for fm in v]
+    sets: dict = {}
+    seen = set()
+    for f in files:
+        if not f.name.lower().endswith(FASTQ_EXTS):
+            continue
+        rel = folders.get(f.name, "")
+        if _SKIP_DIR.search(rel) or f.name.endswith("_fastQ.fastq.gz"):
+            continue
+        sample = _stem(f.name)
+        if re.fullmatch(r"barcode\d+|unclassified", Path(rel).name or "", re.I):
+            sample = Path(rel).name                 # MinKNOW: chunk files of one barcode
+        form, up = None, rel
+        while True:
+            cand = forms.get(up, [])
+            if cand:
+                form = next((fm for fm in cand if any(_norm(k) == _norm(sample) for k in fm["samples"])), cand[0])
+                break
+            if not up:
+                break
+            up = str(Path(up).parent) if str(Path(up).parent) != "." else ""
+        if form is None and all_forms:
+            form = next((fm for fm in all_forms if any(_norm(k) == _norm(sample) for k in fm["samples"])), None)
+        sname = (form or {}).get("set") or (Path(rel).name if rel else "") or default_set
+        sname = re.sub(r"-\d{8}T\d{6}Z.*$", "", sname)  # Google Drive download suffix
+        try:
+            key = (sname, f.name if sample != _stem(f.name) else sample, f.stat().st_size)
+        except OSError:
+            key = (sname, sample, 0)
+        if key in seen:
+            log(f"  {f.name}: the same file as one already listed for set {sname} — used once")
+            continue
+        seen.add(key)
+        st = sets.setdefault(sname, {"name": sname, "form": form, "samples": {}})
+        st["samples"].setdefault(sample, []).append(f)
+    out = []
+    for sname in sorted(sets):
+        st = sets[sname]
+        info = (st["form"] or {}).get("samples", {})
+        byn = {_norm(k): v for k, v in info.items()}
+        samples = []
+        for s in sorted(st["samples"]):
+            meta = info.get(s) or byn.get(_norm(s)) or {}
+            if st["form"] and not meta:
+                warn(f"[{sname}] {s}: not in the request form {st['form']['file']} — target size from the reads")
+            samples.append({"name": s, "files": st["samples"][s], "species": meta.get("species", ""),
+                            "sizes": meta.get("sizes", []), "raw_size": meta.get("raw_size", ""),
+                            "in_form": bool(meta)})
+        out.append({"name": sname, "form": (st["form"] or {}).get("file", ""), "samples": samples})
+    return out
+
+
+# ── reads and target windows ─────────────────────────────────────────────────
+def scan_lengths(files: list) -> list:
+    """Every read's length (pass 1: no sequences kept)."""
+    out = []
+    for f in files:
+        with _open(f) as fh:
+            for i, line in enumerate(fh):
+                if i % 4 == 1:
+                    out.append(len(line) - 1)
+    return out
+
+
+def basecall_model(files: list) -> str:
+    for f in files:
+        for _n, _s, _q, h in read_fastq(f):
+            m = re.search(r"(dna_r\d+[.\d]*_e[\d.]+_\d+bps_(?:fast|hac|sup)@v[\d.]+)", h)
+            return m.group(1) if m else ""
+    return ""
+
+
+def length_peak(lengths: list, lo: float, hi: float, claimed: list = ()) -> int | None:
+    """The read-length peak between lo and hi (5 bp bins, smoothed): the bin with the most bases (count ×
+    length, so a long product beats short junk at its edge); bins within ±8 % of a peak another target
+    already took are skipped."""
+    c = Counter(L // 5 for L in lengths if lo <= L <= hi)
+    if not c:
+        return None
+    best, bs = None, -1
+    for b in c:
+        mid = b * 5 + 2
+        if any(abs(mid - p) <= max(25, 0.08 * p) for p in claimed):
+            continue
+        sc = (c.get(b - 1, 0) + 2 * c[b] + c.get(b + 1, 0)) * mid
+        if sc > bs or (sc == bs and mid < best):
+            best, bs = mid, sc
+    return best
+
+
+def find_targets(lengths: list, sizes: list, window: float = 0.2) -> list:
+    """[{'name', 'expected', 'peak', …}] — one per wet-lab target size: the read-length peak within ±20 %
+    of the size (several sizes: each takes its own peak). No size in the form: the main peak (by bases)
+    of the reads ≥ 200 bp."""
+    targets, claimed = [], []
+    auto = not sizes
+    if auto:
+        pk = length_peak(lengths, 200, 10 ** 6)
+        if not pk:                                   # no read ≥ 200 bp: one empty target, reported as such
+            return [{"name": "Target_auto", "expected": "", "expected_mid": 0, "peak": 0, "reads": [],
+                     "auto": True, "n_size": 0, "n_q": 0}]
+        sizes = [(pk, pk)]
+    for lo, hi in sorted(sizes):
+        mid = (lo + hi) / 2
+        pk = length_peak(lengths, lo * (1 - window), hi * (1 + window), claimed) or int(mid)
+        claimed.append(pk)
+        name = f"Target_{lo}bp" if lo == hi else f"Target_{lo}-{hi}bp"
+        targets.append({"name": name if not auto else f"Target_{pk}bp_auto", "expected": f"{lo}" if lo == hi
+                        else f"{lo}-{hi}", "expected_mid": mid, "peak": pk, "reads": [], "auto": auto,
+                        "n_size": 0, "n_q": 0})
+    return targets
+
+
+def collect_target_reads(files: list, targets: list, min_q: float, cap: int = 4000, seed: int = 1) -> None:
+    """Pass 2: each read goes to the target whose peak is nearest, within ±8 % (≥ 50 bp) of it, and passes
+    the quality filter; up to cap reads per target are kept (reservoir sample)."""
+    import random
+    rng = random.Random(seed)
+    for f in files:
+        for name, s, q, _h in read_fastq(f):
+            n = len(s)
+            best, bd = None, None
+            for t in targets:
+                d = abs(n - t["peak"])
+                if t["peak"] and d <= max(50, 0.08 * t["peak"]) and (bd is None or d < bd):
+                    best, bd = t, d
+            if best is None:
+                continue
+            best["n_size"] += 1
+            if mean_q(q) < min_q:
+                continue
+            best["n_q"] += 1
+            if len(best["reads"]) < cap:
+                best["reads"].append((name, s, q))
+            else:
+                j = rng.randrange(best["n_q"])
+                if j < cap:
+                    best["reads"][j] = (name, s, q)
+
+
+# ── alignment + pileup ───────────────────────────────────────────────────────
+_CIG = re.compile(r"(\d+)([MIDNSHP=X])")
+CODE = {"A": 0, "C": 1, "G": 2, "T": 3}
+BASES = "ACGT"
+
+
+class Pile:
+    """Per-position counts on one reference: A/C/G/T per strand, deletions covering the position,
+    deletions starting at it (by length) and insertions after it (by sequence), per strand."""
+
+    def __init__(self, ref: str):
+        n = len(ref)
+        self.ref = ref
+        self.b = [[[0] * 4 for _ in range(n)] for _s in range(2)]   # [strand][pos][base]
+        self.dcov = [[0] * n for _s in range(2)]                    # deletion covering pos
+        self.dstart = [defaultdict(lambda: [0, 0]) for _ in range(n)]   # pos → {len: [fwd, rev]}
+        self.ins = [defaultdict(lambda: [0, 0]) for _ in range(n)]      # after pos → {seq: [fwd, rev]}
+        self.reads = 0
+        self.mapq20 = 0
+
+    def depth(self, i: int) -> int:
+        return sum(self.b[0][i]) + sum(self.b[1][i]) + self.dcov[0][i] + self.dcov[1][i]
+
+    def base_counts(self, i: int) -> list:
+        return [self.b[0][i][k] + self.b[1][i][k] for k in range(4)]
+
+
+def align(ref_fa: Path, queries, refs: dict, threads: int, logf: Path, preset: str = "map-ont") -> dict | None:
+    """minimap2 straight into the pileup (no SAM on disk); queries: one path or a list (gzipped FASTQ is
+    fine). None when minimap2 failed."""
+    t = tool("minimap2")
+    if not t:
+        return None
+    qs = queries if isinstance(queries, (list, tuple)) else [queries]
+    cmd = [str(t.path), "-ax", preset, "-t", str(threads), "--secondary=no", str(ref_fa)] + [str(q) for q in qs]
+    logf.parent.mkdir(parents=True, exist_ok=True)
+    with open(logf, "a") as lf:
+        lf.write(f"\n### {' '.join(cmd)}\n")
+        lf.flush()
+        env = t.env() if hasattr(t, "env") else None
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=lf, env=env, text=True, bufsize=1 << 20)
+        piles = pileup_sam(p.stdout, refs)
+        rc_ = p.wait()
+    return piles if rc_ == 0 else None
+
+
+def pileup_sam(lines, refs: dict, min_mapq: int = 0) -> dict:
+    """Pileup from SAM lines (a file object or minimap2's stdout)."""
+    piles = {n: Pile(s) for n, s in refs.items()}
+    for line in lines:
+        if line.startswith("@"):
+            continue
+        f = line.split("\t", 11)
+        if len(f) < 10:
+            continue
+        flag = int(f[1])
+        if flag & (4 | 256 | 2048) or f[2] not in piles:
+            continue
+        mq = int(f[4])
+        if mq < min_mapq:
+            continue
+        P = piles[f[2]]
+        P.reads += 1
+        P.mapq20 += mq >= 20
+        st = 1 if flag & 16 else 0
+        seq, rpos, qpos = f[9].upper(), int(f[3]) - 1, 0
+        bst, dcov = P.b[st], P.dcov[st]
+        n = len(P.ref)
+        for ln, op in _CIG.findall(f[5]):
+            ln = int(ln)
+            if op in "M=X":
+                end = min(ln, n - rpos)
+                for k in range(end):
+                    c = CODE.get(seq[qpos + k])
+                    if c is not None:
+                        bst[rpos + k][c] += 1
+                rpos += ln
+                qpos += ln
+            elif op == "I":
+                if 0 <= rpos - 1 < n:
+                    P.ins[rpos - 1][seq[qpos:qpos + ln]][st] += 1
+                qpos += ln
+            elif op == "D":
+                if rpos < n:
+                    P.dstart[rpos][ln][st] += 1
+                for k in range(min(ln, n - rpos)):
+                    dcov[rpos + k] += 1
+                rpos += ln
+            elif op == "N":
+                rpos += ln
+            elif op == "S":
+                qpos += ln
+    return piles
+
+
+def _tol(n: int) -> int:
+    return 1 if n < 10 else max(1, round(0.1 * n))
+
+
+def group_ins(d: dict) -> list:
+    """Insertions after one position grouped by length (±1, ±10 % from 10 bp: a long insertion read with
+    errors is one event): [(most common sequence, fwd, rev)], biggest first."""
+    by_len = defaultdict(lambda: [0, 0, Counter()])
+    for seq, (fw, rv) in d.items():
+        g = by_len[len(seq)]
+        g[0] += fw
+        g[1] += rv
+        g[2][seq] += fw + rv
+    out, used = [], set()
+    for L in sorted(by_len, key=lambda k: -(by_len[k][0] + by_len[k][1])):
+        if L in used:
+            continue
+        fw = rv = 0
+        seqs = Counter()
+        for L2 in list(by_len):
+            if L2 not in used and abs(L2 - L) <= _tol(L):
+                used.add(L2)
+                fw += by_len[L2][0]
+                rv += by_len[L2][1]
+                seqs.update(by_len[L2][2])
+        top = max((q for q in seqs if len(q) == L), key=lambda q: seqs[q], default=seqs.most_common(1)[0][0])
+        out.append((top, fw, rv))
+    return out
+
+
+def group_del(d: dict) -> list:
+    """Deletions starting at one position grouped by length the same way: [(length, fwd, rev)]."""
+    out, used = [], set()
+    for L in sorted(d, key=lambda k: -sum(d[k])):
+        if L in used:
+            continue
+        fw = rv = 0
+        for L2 in list(d):
+            if L2 not in used and abs(L2 - L) <= _tol(L):
+                used.add(L2)
+                fw += d[L2][0]
+                rv += d[L2][1]
+        out.append((L, fw, rv))
+    return out
+
+
+def majority_consensus(P: Pile) -> tuple:
+    """(new sequence, n changes): per position the majority base or a deletion, and a majority
+    insertion (grouped by length) after it."""
+    out, changes = [], 0
+    for i, refb in enumerate(P.ref):
+        bc = P.base_counts(i)
+        d = P.dcov[0][i] + P.dcov[1][i]
+        tot = sum(bc) + d
+        if tot == 0:
+            out.append(refb)
+            continue
+        if d > sum(bc):
+            changes += 1
+        else:
+            b = BASES[max(range(4), key=lambda k: bc[k])]
+            changes += b != refb
+            out.append(b)
+        if P.ins[i]:
+            seq, fw, rv = group_ins(P.ins[i])[0]
+            if (fw + rv) * 2 > tot:
+                out.append(seq)
+                changes += 1
+    return "".join(out), changes
+
+
+def trim_low_ends(seq: str, P: Pile, frac: float = 0.2) -> str:
+    """Consensus ends covered by < frac of the maximum depth are dropped (a seed read's untrusted tails)."""
+    if not seq:
+        return seq
+    dep = [P.depth(i) for i in range(len(P.ref))]
+    mx = max(dep) if dep else 0
+    if mx == 0:
+        return seq
+    lo = next((i for i, d in enumerate(dep) if d >= frac * mx), 0)
+    hi = len(dep) - next((i for i, d in enumerate(reversed(dep)) if d >= frac * mx), 0)
+    return P.ref[lo:hi] if hi - lo >= 50 else P.ref
+
+
+def build_consensus(reads: list, name: str, work: Path, threads: int, logf: Path, rounds: int = 4,
+                    max_reads: int = 1500) -> tuple:
+    """(consensus, n reads used). Seed: the best-quality read at the target's peak length; then pileup
+    majority rounds with up to max_reads reads."""
+    if not reads:
+        return "", 0
+    L = sorted(len(r[1]) for r in reads)
+    med = L[len(L) // 2]
+    near = [r for r in reads if abs(len(r[1]) - med) <= max(5, 0.01 * med)] or reads
+    seed = max(near, key=lambda r: mean_q(r[2]))
+    use = sorted(reads, key=lambda r: -mean_q(r[2]))[:max_reads]
+    work.mkdir(parents=True, exist_ok=True)
+    fq = work / f"{name}_reads.fastq"
+    with open(fq, "w") as fh:
+        for n, s, q in use:
+            fh.write(f"@{n}\n{s}\n+\n{q}\n")
+    cons = seed[1]
+    for k in range(rounds):
+        ref = work / f"{name}_r{k}.fa"
+        write_fasta(ref, [(name, cons)])
+        piles = align(ref, fq, {name: cons}, threads, logf)
+        if piles is None:
+            warn(f"{name}: minimap2 failed — see {logf}")
+            break
+        P = piles[name]
+        if k == 0:
+            cons = trim_low_ends(cons, P)
+            continue
+        new, ch = majority_consensus(P)
+        cons = new
+        if ch == 0:
+            break
+    return cons, len(use)
+
+
+def medaka_polish(cons: str, name: str, reads: list, work: Path, threads: int, logf: Path, model: str) -> str:
+    """medaka_consensus on the target reads (the model of the reads' basecaller; when medaka does not know
+    it, medaka's own default); the draft unchanged when medaka fails."""
+    if not tool("medaka_consensus"):
+        return cons
+    draft, fq = work / f"{name}_draft.fa", work / f"{name}_medaka_reads.fastq"
+    write_fasta(draft, [(name, cons)])
+    with open(fq, "w") as fh:
+        for n, s, q in reads[:3000]:
+            fh.write(f"@{n}\n{s}\n+\n{q}\n")
+    m = model_for_medaka(model)
+    for mm in ([m, ""] if m else [""]):
+        d = work / f"{name}_medaka"
+        shutil.rmtree(d, ignore_errors=True)
+        args = ["-i", fq, "-d", draft, "-o", d, "-t", max(1, min(threads, 8))] + (["-m", mm] if mm else [])
+        if run("medaka_consensus", args, logf, timeout=3 * 3600) == 0 and (d / "consensus.fasta").exists():
+            rec = read_fasta(d / "consensus.fasta")
+            if rec and len(rec[0][1]) > 0.8 * len(cons):
+                return rec[0][1]
+    warn(f"{name}: medaka polishing failed (model {m or 'default'}) — the pileup consensus is used")
+    return cons
+
+
+def model_for_medaka(rg: str) -> str:
+    """dna_r10.4.1_e8.2_400bps_sup@v5.2.0 → r1041_e82_400bps_sup_v5.2.0 (medaka's model names)."""
+    m = re.match(r"dna_r(\d+)\.(\d+)\.(\d+)_e(\d+)\.(\d+)_(\d+bps)_(fast|hac|sup)@v([\d.]+)", rg or "")
+    if not m:
+        return ""
+    return f"r{m.group(1)}{m.group(2)}{m.group(3)}_e{m.group(4)}{m.group(5)}_{m.group(6)}_{m.group(7)}_v{m.group(8)}"
+
+
+# ── sequence groups (vsearch) ────────────────────────────────────────────────
+def sequence_groups(reads: list, name: str, work: Path, threads: int, logf: Path, ident: float,
+                    min_frac: float, min_reads: int) -> tuple:
+    """([(group reads, cluster size)], n clustered) — the clusters big enough to report, largest first;
+    ([], 0) when vsearch is missing."""
+    if not tool("vsearch") or len(reads) < 2 * min_reads:
+        return [], 0
+    sub = sorted(reads, key=lambda r: -mean_q(r[2]))[:800]   # enough to see a ≥ 10 % group; vsearch time grows ~n²
+    fa = work / f"{name}_grp.fa"
+    write_fasta(fa, [(f"r{i}", s) for i, (_n, s, _q) in enumerate(sub)])
+    uc = work / f"{name}_grp.uc"
+    if run("vsearch", ["--cluster_fast", fa, "--id", ident, "--strand", "both", "--uc", uc,
+                       "--threads", threads, "--quiet"], logf) != 0 or not uc.exists():
+        return [], 0
+    cl = defaultdict(list)
+    for line in open(uc):
+        p = line.rstrip("\n").split("\t")
+        if p[0] in ("S", "H"):
+            cl[int(p[1])].append(int(p[8][1:]))
+    tot = len(sub)
+    big = sorted((v for v in cl.values() if len(v) >= min_reads and len(v) >= min_frac * tot), key=len, reverse=True)
+    return [([sub[i] for i in v], len(v)) for v in big], tot
+
+
+def identity(a: str, b: str, work: Path, logf: Path) -> float:
+    """% identity of b on a (minimap2 asm20 alignment: matches / alignment block length)."""
+    fa, fb, paf = work / "_id_a.fa", work / "_id_b.fa", work / "_id.paf"
+    write_fasta(fa, [("a", a)])
+    write_fasta(fb, [("b", b)])
+    if run("minimap2", ["-cx", "asm20", fa, fb], logf, stdout_to=paf) != 0:
+        return 0.0
+    best = 0.0
+    for line in open(paf):
+        p = line.split("\t")
+        if len(p) > 10 and int(p[10]) > 0:
+            best = max(best, 100.0 * int(p[9]) / max(int(p[10]), len(a), len(b)))
+    return best
+
+
+# ── variants ─────────────────────────────────────────────────────────────────
+def call_variants(P: Pile, chrom: str, th: dict, offset: int = 0) -> tuple:
+    """(high-confidence, minor) alleles against P.ref. Rows: CHROM, POS (1-based, VCF anchor for
+    indels), TYPE, REF, ALT, DEPTH, ALT_COUNT, ALT_AF, ALT_FWD, ALT_REV, BOTH_ORIENTATIONS,
+    HOMOPOLYMER, EVIDENCE, NT_POS, FLAG. Insertions / deletions at a position are grouped by length."""
+    ref = P.ref
+    high, minor = [], []
+    for i, rb in enumerate(ref):
+        dep = P.depth(i)
+        if dep == 0:
+            continue
+        bc = P.base_counts(i)
+        ev = " ".join(f"{BASES[k]}:{bc[k]}" for k in sorted(range(4), key=lambda k: -bc[k]) if bc[k])
+        cands = []
+        for k in range(4):
+            if BASES[k] == rb or bc[k] == 0:
+                continue
+            cands.append(("SNP", i + 1, rb, BASES[k], P.b[0][i][k], P.b[1][i][k], 0, f"{BASES[k]}:{bc[k]} {ev}"))
+        if P.dstart[i]:
+            for ln, fw, rv in group_del(P.dstart[i]):
+                if i == 0 or i + ln > len(ref):
+                    continue
+                hp = max(hp_run(ref, i), hp_run(ref, i + ln - 1))
+                cands.append(("DEL", i, ref[i - 1:i + ln], ref[i - 1], fw, rv, hp, f"del{ln}:{fw + rv} depth:{dep}"))
+        if P.ins[i]:
+            for s, fw, rv in group_ins(P.ins[i]):
+                hp = 1
+                if len(set(s)) == 1:
+                    hp = max(hp_run(ref, i) if s[0] == rb else 0,
+                             hp_run(ref, i + 1) if i + 1 < len(ref) and s[0] == ref[i + 1] else 0) + len(s)
+                cands.append(("INS", i + 1, rb, rb + s, fw, rv, hp, f"ins{len(s)}:{fw + rv} depth:{dep}"))
+        for typ, pos, r, a, fw, rv, hp, evd in cands:
+            cnt = fw + rv
+            if cnt < th["minor_alt"]:
+                continue
+            af = cnt / dep
+            if af < th.get("minor_min_af", 0.0):
+                continue
+            both = fw > 0 and rv > 0
+            bal = min(fw, rv) / cnt
+            flags = []
+            if typ != "SNP" and hp >= th["hp_max"]:
+                flags.append(f"homopolymer {hp} — typical Nanopore indel error")
+            if bal < th.get("min_strand", 0.15):
+                flags.append(f"strand bias ({fw} fwd / {rv} rev)")
+            row = {"CHROM": chrom, "POS": pos + offset, "TYPE": typ, "REF": r, "ALT": a, "DEPTH": dep,
+                   "ALT_COUNT": cnt, "ALT_AF": round(af, 4), "ALT_FWD": fw, "ALT_REV": rv,
+                   "BOTH_ORIENTATIONS": both, "HOMOPOLYMER": hp if typ != "SNP" else "", "EVIDENCE": evd,
+                   "NT_POS": pos + offset, "FLAG": "; ".join(flags)}
+            ok = dep >= th["min_depth"] and cnt >= th["min_alt"] and af >= th["min_af"] and not flags
+            if typ != "SNP":
+                ok = ok and af >= th["indel_min_af"]
+            (high if ok else minor).append(row)
+    return high, minor
+
+
+def depth_stats(P: Pile, threshold: float) -> dict:
+    d = [P.depth(i) for i in range(len(P.ref))]
+    n = len(d) or 1
+    mean = sum(d) / n
+    return {"Length_bp": len(P.ref), "Mean_depth": round(mean, 2),
+            "Median_depth": statistics.median(d) if d else 0, "Min_depth": min(d) if d else 0,
+            "Max_depth": max(d) if d else 0,
+            "Breadth_1x_percent": round(100 * sum(x >= 1 for x in d) / n, 2),
+            "Breadth_10x_percent": round(100 * sum(x >= 10 for x in d) / n, 2),
+            "Breadth_100x_percent": round(100 * sum(x >= threshold for x in d) / n, 2),
+            "100x_Status": "PASS" if mean >= threshold else "NOT PASS", "_depths": d}
+
+
+def per_position(P: Pile, seqid: str) -> list:
+    rows = []
+    for i in range(len(P.ref)):
+        bc = P.base_counts(i)
+        dl = P.dcov[0][i] + P.dcov[1][i]
+        ins = sum(sum(v) for v in P.ins[i].values())
+        dep = sum(bc) + dl
+        al = [(BASES[k], bc[k]) for k in sorted(range(4), key=lambda k: -bc[k]) if bc[k]]
+        rows.append([seqid, i + 1, bc[0], bc[3], bc[1], bc[2], dl, ins, dep,
+                     "/".join(a for a, _c in al), "/".join(f"{c / dep:.6f}" for _a, c in al) if dep else ""])
+    return rows
+
+
+# ── references (reference mode) ──────────────────────────────────────────────
+def fetch_accession(acc: str, cache: Path) -> list:
+    cache.mkdir(parents=True, exist_ok=True)
+    f = cache / f"{safe(acc)}.fasta"
+    if not f.exists() or f.stat().st_size < 50:
+        url = ("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&rettype=fasta&retmode=text&id="
+               + urllib.parse.quote(acc))
+        for k in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "NextGen-Amplicon"}),
+                                            timeout=60) as r:
+                    txt = r.read().decode()
+                if txt.startswith(">"):
+                    f.write_text(txt)
+                    break
+            except Exception as e:
+                if k == 2:
+                    warn(f"reference {acc}: NCBI download failed ({e})")
+                time.sleep(2 + 3 * k)
+    return read_fasta(f) if f.exists() and f.stat().st_size > 50 else []
+
+
+def load_references(spec: str, input_dir: Path, cache: Path) -> tuple:
+    """(references [(name, seq)], per-sample pins {sample: name}). spec: 'ACC, ACC' or 'Sample=ACC; …'
+    (accessions or names of records of a reference FASTA in the upload: a .fasta whose file name has
+    'ref' in it)."""
+    refs, pins = [], {}
+    for f in sorted(input_dir.iterdir()):
+        if f.name.lower().endswith(FASTA_EXTS) and re.search(r"ref|wild|wt", f.name, re.I):
+            for n, s in read_fasta(f):
+                refs.append((n, s))
+            log(f"  reference FASTA {f.name}: {len(refs)} record(s)")
+    for tok in re.split(r"[;,\n]+", spec or ""):
+        tok = tok.strip()
+        if not tok:
+            continue
+        smp, _, acc = tok.partition("=") if "=" in tok else ("", "", tok)
+        acc = acc.strip()
+        have = {n for n, _s in refs}
+        if acc not in have and not any(n.split(".")[0] == acc.split(".")[0] for n in have):
+            for n, s in fetch_accession(acc, cache):
+                refs.append((n, s))
+        if smp.strip():
+            pins[smp.strip()] = acc
+    return refs, pins
+
+
+def pick_reference(cons: str, refs: list, pin: str, work: Path, logf: Path) -> tuple:
+    """(ref name, ref sequence of the consensus' region ± 30 bp, offset, % identity, strand '+'/'-', full
+    reference length) — the reference (pinned for the sample, else any) the consensus aligns best to."""
+    cand = [r for r in refs if pin and (_norm(r[0]) == _norm(pin) or r[0].split(".")[0] == pin.split(".")[0])] or refs
+    if not cand:
+        return None
+    rf, cf, paf = work / "_refs.fa", work / "_cons.fa", work / "_cons_vs_ref.paf"
+    write_fasta(rf, cand)
+    write_fasta(cf, [("c", cons)])
+    if run("minimap2", ["-cx", "asm20", rf, cf], logf, stdout_to=paf) != 0:
+        return None
+    best = None
+    for line in open(paf):
+        p = line.split("\t")
+        if len(p) < 12:
+            continue
+        m, blk = int(p[9]), int(p[10])
+        if best is None or m > best[0]:
+            best = (m, blk, p[5], int(p[7]), int(p[8]), p[4])
+    if not best:
+        return None
+    m, blk, rname, ts, te, strand = best
+    seq = dict(cand)[rname]
+    lo, hi = max(0, ts - 30), min(len(seq), te + 30)
+    return rname, seq[lo:hi], lo, round(100.0 * m / max(blk, 1), 2), strand, len(seq)
+
+
+def write_vcf(p: Path, rows: list, refname: str, reflen: int, sample: str):
+    rows = sorted(rows, key=lambda r: (r["POS"], r["REF"], r["ALT"]))
+    with open(p, "w") as fh:
+        fh.write("##fileformat=VCFv4.2\n")
+        fh.write(f"##source=NextGen-Amplicon {VERSION}\n##contig=<ID={refname},length={reflen}>\n")
+        fh.write('##INFO=<ID=DP,Number=1,Type=Integer,Description="Read depth">\n')
+        fh.write('##INFO=<ID=AF,Number=A,Type=Float,Description="ALT allele fraction">\n')
+        fh.write('##INFO=<ID=SB,Number=2,Type=Integer,Description="ALT reads forward,reverse">\n')
+        fh.write(f"#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        for r in rows:
+            fh.write(f"{refname}\t{r['POS']}\t.\t{r['REF']}\t{r['ALT']}\t.\tPASS\t"
+                     f"DP={r['DEPTH']};AF={r['ALT_AF']};SB={r['ALT_FWD']},{r['ALT_REV']}\n")
+
+
+# ── Excel ────────────────────────────────────────────────────────────────────
+def write_xlsx(p: Path, sheets: list):
+    """sheets: [(name, header, rows)] — bold header, frozen first row, sensible widths."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for name, head, rows in sheets:
+        ws = wb.create_sheet(name[:31])
+        ws.append(head)
+        for c in ws[1]:
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="E8F1F2")
+        for r in rows:
+            ws.append([("" if v is None else v) for v in r])
+        ws.freeze_panes = "A2"
+        for j, h in enumerate(head, 1):
+            w = max([len(str(h))] + [len(str(r[j - 1])) for r in rows[:200] if j - 1 < len(r)])
+            ws.column_dimensions[openpyxl.utils.get_column_letter(j)].width = min(70, max(9, w + 2))
+    wb.save(p)
+
+
+VAR_HEAD = ["CHROM", "POS", "TYPE", "REF", "ALT", "DEPTH", "ALT_COUNT", "ALT_AF", "ALT_FWD", "ALT_REV",
+            "BOTH_ORIENTATIONS", "HOMOPOLYMER", "EVIDENCE", "NT_POS", "FLAG"]
+MINOR_HEAD = ["CHROM", "POS", "TYPE", "REF", "ALT", "DEPTH", "ALT_COUNT", "ALT_AF", "HOMOPOLYMER", "EVIDENCE",
+              "NT_POS", "FLAG"]
+
+
+def defs_summary(th):
+    return [["Set", "Project / order the sample belongs to (request form)."],
+            ["Sample", "Sample name as in the request form / FASTQ file."],
+            ["Target", "Wet-lab PCR target, named by its expected size (several sizes in the form = several targets)."],
+            ["Expected_Target_bp", "PCR product size from the request form."],
+            ["Consensus_Length_bp", "Length of the final target consensus."],
+            ["Mean_depth_x", "Mean depth over the consensus: ALL raw reads remapped to it."],
+            ["Breadth_100x_percent", f"Share of consensus positions with depth ≥ {th['depth']:g}x."],
+            ["100x_Status", f"PASS = mean depth ≥ {th['depth']:g}x; NOT PASS = below."],
+            ["Population_Status", "Single sequence group / Multiple distinct sequence groups / Possible mixed population - review."],
+            ["QC_Status", "CLEAR = no QC concern; REVIEW = see QC_Review (does not by itself mean failure)."],
+            ["Reference", "Reference / wild-type sequence the mutations are reported against (reference mode)."],
+            ["Identity_to_reference_percent", "Identity of the consensus to the reference region it aligns to."],
+            ["Mutations_vs_reference", "High-confidence differences from the reference with ALT_AF ≥ 50 % (SNP / INS / DEL)."],
+            ["DEPTH_BELOW_100X", "Target mean depth below the threshold."],
+            ["LOW_ASSIGNED_READ_SUPPORT", "Few reads of the target size for building the consensus (< 20)."],
+            ["SIZE_DEVIATION_REVIEW", "Consensus length differs from the expected size by more than 15 %."],
+            ["COVERAGE_UNEVEN_REVIEW", "Mean depth passes but < 80 % of positions reach the threshold."],
+            ["POPULATION_REVIEW", "Sequence heterogeneity: borderline groups, or high-confidence alleles at 20-80 % (a mixture "
+                                  "or a heterozygous position) in one sequence group."],
+            ["NO_TARGET_READS", "No reads of the expected size: no consensus."],
+            ["REFERENCE_NOT_MATCHED", "Reference mode: the consensus did not align to any reference given."]]
+
+
+def defs_variants(th):
+    return [["CHROM", "Sequence the positions refer to: the sample's consensus, or the reference (reference mode)."],
+            ["POS", "1-based position; for INS / DEL the base before the event (VCF style), REF and ALT include it."],
+            ["TYPE", "SNP, INS (insertion) or DEL (deletion)."],
+            ["REF / ALT", "Reference allele / alternative allele (REF = consensus base in consensus mode)."],
+            ["DEPTH", "Reads covering the position (bases + deletions)."],
+            ["ALT_COUNT / ALT_AF", "Reads with the ALT allele / their share of DEPTH."],
+            ["ALT_FWD / ALT_REV", "ALT reads on the forward / reverse strand."],
+            ["BOTH_ORIENTATIONS", "ALT seen on both strands (required for high-confidence indels)."],
+            ["HOMOPOLYMER", "Length of the homopolymer run at an indel; Nanopore indel errors concentrate in runs."],
+            ["EVIDENCE", "Allele counts at the position."],
+            ["FLAG", "Why an allele is not high-confidence (e.g. homopolymer)."],
+            ["HighConf_Alleles", f"Depth ≥ {th['min_depth']}x, ALT ≥ {th['min_alt']} reads, ALT_AF ≥ {th['min_af']:.0%}, and the "
+                                 f"smaller strand carries ≥ {th.get('min_strand', 0.15):.0%} of the ALT reads; INS/DEL also "
+                                 f"ALT_AF ≥ {th['indel_min_af']:.0%} and homopolymer < {th['hp_max']}. Insertions / deletions "
+                                 "of nearly the same length at a position are one event."],
+            ["Minor_Alleles", f"ALT ≥ {th['minor_alt']} reads and ALT_AF ≥ {th.get('minor_min_af', 0.01):.0%}: sensitive, "
+                              "includes Nanopore noise."],
+            ["Mutations", "Reference mode: high-confidence differences from the reference with ALT_AF ≥ 50 % — "
+                          "the sample's sequence differs there."],
+            ["Minor_vs_reference", "Reference mode: lower-frequency differences from the reference (mixtures / noise)."]]
+
+
+def defs_depth(th):
+    return [["Target", "Target consensus."], ["Length_bp", "Consensus length."],
+            ["Mean_depth / Median / Min / Max", "Depth over the consensus (all raw reads remapped)."],
+            ["Breadth_Nx_percent", "Share of positions with depth ≥ N."],
+            ["100x_Status", f"PASS = mean depth ≥ {th['depth']:g}x."],
+            ["A / T / C / G", "Reads with that base at the position."], ["DEL", "Reads with a deletion over it."],
+            ["INS_after", "Reads with an insertion after it."], ["depth", "A+T+C+G+DEL."],
+            ["allele / ratio", "Observed bases, most frequent first, and their shares."]]
+
+
+# ── one sample ───────────────────────────────────────────────────────────────
+def strand_vs(a: str, b: str, work: Path, logf: Path) -> str:
+    """'+' / '-': how b aligns to a ('' when it does not)."""
+    fa, fb, paf = work / "_or_a.fa", work / "_or_b.fa", work / "_or.paf"
+    write_fasta(fa, [("a", a)])
+    write_fasta(fb, [("b", b)])
+    if run("minimap2", ["-cx", "asm20", fa, fb], logf, stdout_to=paf) != 0:
+        return ""
+    best = max(([int(p[9]), p[4]] for p in (l.split("\t") for l in open(paf)) if len(p) > 10), default=None)
+    return best[1] if best else ""
+
+
+def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pins: dict, th: dict, model: str,
+                   anchors: dict) -> dict:
+    S = sm["name"]
+    sw = work / safe(st["name"]) / safe(S)
+    sw.mkdir(parents=True, exist_ok=True)
+    logf = sw / "tools.log"
+    L = scan_lengths(sm["files"])
+    res = {"set": st["name"], "sample": S, "species": sm["species"], "reads": len(L), "bases": sum(L),
+           "median_len": statistics.median(L) if L else 0, "in_form": sm["in_form"], "targets": []}
+    if not L:
+        warn(f"[{st['name']}/{S}] no reads")
+        res["error"] = "NO_READS"
+        return res
+    if not sm["sizes"]:
+        log(f"  {S}: no PCR product size in the request form — the main read-length peak is used")
+    targets = find_targets(L, sm["sizes"])
+    del L
+    collect_target_reads(sm["files"], targets, a.min_q)
+    final_refs = {}
+    for t in targets:
+        tname = t["name"]
+        chrom = f"{S}_{tname}_consensus"
+        tr = {"target": tname, "expected": t["expected"], "peak": t["peak"], "assigned": t["n_q"],
+              "of_size": t["n_size"], "flags": [], "chrom": chrom}
+        log(f"  [{S}] {tname}: read-length peak {t['peak']} bp, {t['n_size']} reads of that size, "
+            f"{t['n_q']} with mean Q ≥ {a.min_q:g}" + (f" (consensus from {len(t['reads'])})" if t["n_q"] > len(t["reads"]) else ""))
+        if len(t["reads"]) < 3:
+            tr["flags"].append(("NO_TARGET_READS", f"{t['n_q']} reads of ~{t['peak']} bp with mean Q ≥ {a.min_q:g} — no consensus."))
+            res["targets"].append(tr)
+            continue
+        base = safe(f"{S}_{tname}")
+        cons, used = build_consensus(t["reads"], base, sw, a.threads, logf)
+        if a.medaka != "off" and cons:
+            cons = medaka_polish(cons, base, t["reads"], sw, a.threads, logf, model)
+        # one orientation for every sample: the reference's when it has one, else the set's first consensus
+        # of this target
+        pr = pick_reference(cons, refs, pins.get(_norm(S), ""), sw, logf) if refs else None
+        if pr and pr[4] == "-":
+            cons = rc(cons)
+        elif not pr:
+            key = (st["name"], tname)
+            if key in anchors and strand_vs(anchors[key], cons, sw, logf) == "-":
+                cons = rc(cons)
+            anchors.setdefault(key, cons)
+        tr.update(consensus=cons, used=used)
+        # sequence groups: near-identical clusters (≥ distinct_id, length within 2 %) are one group
+        groups, n_clu = sequence_groups(t["reads"], base, sw, a.threads, logf, a.group_id,
+                                        a.group_min_frac, a.group_min_reads)
+        gl = []
+        if len(groups) > 1:
+            for gi, (gr, size) in enumerate(groups, 1):
+                gc, _u = build_consensus(gr, f"{base}_G{gi}", sw, a.threads, logf, rounds=3)
+                if gl and strand_vs(gl[0]["consensus"], gc, sw, logf) == "-":
+                    gc = rc(gc)
+                same = None
+                for g in gl:
+                    ide = identity(g["consensus"], gc, sw, logf)
+                    ld = abs(len(gc) - len(g["consensus"])) / max(1, len(g["consensus"]))
+                    if ide >= a.distinct_id and ld <= 0.02:
+                        same = g
+                        break
+                if same:
+                    same["reads"] += size
+                    same["merged"] = same.get("merged", 1) + 1
+                else:
+                    gl.append({"group": f"G{len(gl) + 1}", "reads": size, "consensus": gc,
+                               "identity": 100.0 if not gl else round(identity(gl[0]["consensus"], gc, sw, logf), 2)})
+            for g in gl:
+                g["fraction"] = round(100 * g["reads"] / max(1, n_clu), 1)
+                g["distinct"] = True
+        tr["groups"] = gl if len(gl) > 1 else []
+        res["targets"].append(tr)
+        final_refs[chrom] = cons
+    # depth + per-position: ALL raw reads (the files as received) on every target consensus of the sample
+    if final_refs:
+        rf = sw / f"{safe(S)}_targets.fa"
+        write_fasta(rf, list(final_refs.items()))
+        piles = align(rf, sm["files"], final_refs, a.threads, logf) or {}
+        if not piles:
+            warn(f"[{S}] remapping the reads failed — see {logf}")
+        for tr in res["targets"]:
+            P = piles.get(tr["chrom"])
+            if not P:
+                continue
+            ds = depth_stats(P, th["depth"])
+            tr["depth"] = {k: v for k, v in ds.items() if k != "_depths"}
+            tr["mapped_reads"], tr["mapq20"] = P.reads, P.mapq20
+            tr["per_position"] = per_position(P, tr["chrom"])
+            # always (the population call uses them); written out in consensus / both mode
+            tr["high"], tr["minor"] = call_variants(P, tr["chrom"], th)
+            tr["mid_af"] = sum(1 for r in tr["high"] if 0.2 <= r["ALT_AF"] <= 0.8)
+        del piles
+    # reference mode: the reads on the reference region the consensus aligns to
+    if a.variant_mode in ("reference", "both"):
+        for tr in res["targets"]:
+            if not tr.get("consensus"):
+                continue
+            pr = pick_reference(tr["consensus"], refs, pins.get(_norm(S), ""), sw, logf) if refs else None
+            if not pr:
+                tr["flags"].append(("REFERENCE_NOT_MATCHED", "The consensus aligned to no reference given."
+                                    if refs else "Reference mode, but no reference was given."))
+                continue
+            rname, rseq, off, ide, strand, rlen = pr
+            loc = f"{rname}:{off + 1}-{off + len(rseq)}"
+            rfa = sw / f"{safe(S)}_{safe(tr['target'])}_ref.fa"
+            write_fasta(rfa, [(loc, rseq)])
+            tr["reference"] = {"name": rname, "region": loc, "offset": off, "identity": ide, "strand": strand,
+                               "length": len(rseq), "ref_length": rlen}
+            piles = align(rfa, sm["files"], {loc: rseq}, a.threads, logf)
+            if not piles:
+                warn(f"[{S}] reads on reference {rname}: minimap2 failed")
+                continue
+            P = piles[loc]
+            hi, mi = call_variants(P, rname, th, offset=off)
+            tr["ref_mut"] = [dict(r, CALL="Mutation (sample's sequence, ALT_AF ≥ 50 %)") for r in hi if r["ALT_AF"] >= 0.5]
+            tr["ref_minor"] = [dict(r, CALL="Minor / mixed (ALT_AF < 50 %)") for r in hi if r["ALT_AF"] < 0.5] + \
+                [dict(r, CALL="Low support") for r in mi]
+            dsr = depth_stats(P, th["depth"])
+            tr["reference"]["mean_depth"] = dsr["Mean_depth"]
+            tr["reference"]["breadth_1x"] = dsr["Breadth_1x_percent"]
+    # QC / population
+    for tr in res["targets"]:
+        if not tr.get("consensus"):
+            tr.update(population="—", status="NOT PASS", qc="REVIEW")
+            continue
+        d = tr.get("depth") or {}
+        mean = d.get("Mean_depth", 0)
+        tr["status"] = d.get("100x_Status", "NOT PASS")
+        if mean < th["depth"]:
+            tr["flags"].append(("DEPTH_BELOW_100X", f"Target mean depth {mean:.2f}x is below the {th['depth']:g}x threshold."))
+        if tr["assigned"] < 20:
+            tr["flags"].append(("LOW_ASSIGNED_READ_SUPPORT", f"{tr['assigned']} target-size reads built the consensus."))
+        try:
+            lo, hi = [float(x) for x in str(tr["expected"]).split("-")] if "-" in str(tr["expected"]) \
+                else (float(tr["expected"]), float(tr["expected"]))
+            mid = (lo + hi) / 2
+            dev = abs(len(tr["consensus"]) - mid) / mid * 100
+            if dev > 15 and not (lo <= len(tr["consensus"]) <= hi):
+                tr["flags"].append(("SIZE_DEVIATION_REVIEW", f"Expected target={tr['expected']}; consensus="
+                                    f"{len(tr['consensus'])} bp; absolute deviation={dev:.1f}%."))
+        except ValueError:
+            pass
+        if mean >= th["depth"] and d.get("Breadth_100x_percent", 100) < 80:
+            tr["flags"].append(("COVERAGE_UNEVEN_REVIEW", f"Only {d.get('Breadth_100x_percent')}% of positions ≥ {th['depth']:g}x."))
+        if len(tr.get("groups") or []) >= 2:
+            tr["population"] = "Multiple distinct sequence groups"
+        elif tr.get("mid_af", 0) >= 1:
+            tr["population"] = "Possible mixed population - review"
+            tr["flags"].append(("POPULATION_REVIEW", f"{tr['mid_af']} high-confidence allele(s) at 20-80 % in one "
+                                "sequence group: a mixture or a heterozygous position; distinct populations were "
+                                "not resolved."))
+        else:
+            tr["population"] = "Single sequence group"
+        tr["qc"] = "REVIEW" if tr["flags"] else "CLEAR"
+    return res
+
+
+# ── delivery (V10.4 layout) ──────────────────────────────────────────────────
+README = """LONG-LENGTH PCR SEQUENCING (Oxford Nanopore) - RESULT GUIDE
+=========================================================
+NextGen-Amplicon {ver} · {date}
+
+FOLDERS
+  LongPCR_Final_Summary_{thr}x.xlsx  all sets: Summary, QC_Review, Definitions
+  <Set>/<Set>_Summary.xlsx           one set
+  <Set>/<Sample>/
+     <Sample>_fastQ.fastq.gz        the reads as received
+     <Sample>_Fasta.fasta           final target consensus (one record per PCR target)
+     <Sample>_Depth.xlsx            depth summary and A/T/C/G/DEL/INS per position
+     <Sample>_variants.xlsx         alleles against the sample's own consensus (consensus mode)
+     <Sample>_mutations_vs_reference.xlsx / .vcf   mutations against the reference (reference mode)
+     <Sample>_Sequence_Groups.xlsx / .fasta        when more than one sequence group was found
+
+KEY POINTS
+  100x_Status: PASS when the target's mean depth (all raw reads remapped) >= {thr}x.
+  Variants: SNP, INS and DEL. High-confidence: depth >= {md}x, ALT >= {ma} reads, ALT_AF >= {af};
+  indels also on both strands, ALT_AF >= {iaf} and not in a homopolymer run >= {hp}.
+  Minor alleles are sensitive and include Nanopore sequencing noise.
+  Consensus mode: REF is the sample's consensus base (within-sample variation, mixtures).
+  Reference mode: REF is the reference / wild type; 'Mutations' are differences with ALT_AF >= 50 %.
+Every workbook ends with a Definitions sheet.
+"""
+
+
+def write_sample_files(tgt: Path, st: dict, sm: dict, res: dict, a, th: dict) -> None:
+    S = res["sample"]
+    tgt.mkdir(parents=True, exist_ok=True)
+    # reads as received (one file, gzipped)
+    dst = tgt / f"{safe(S)}_fastQ.fastq.gz"
+    if len(sm["files"]) == 1 and str(sm["files"][0]).endswith(".gz"):
+        shutil.copyfile(sm["files"][0], dst)          # as received
+    else:
+        with gzip.open(dst, "wb", compresslevel=5) as out_fh:
+            for f in sm["files"]:
+                with (gzip.open(f, "rb") if str(f).endswith(".gz") else open(f, "rb")) as fh:
+                    shutil.copyfileobj(fh, out_fh, 8 << 20)
+    good = [t for t in res["targets"] if t.get("consensus")]
+    if good:
+        write_fasta(tgt / f"{safe(S)}_Fasta.fasta", [(t["chrom"], t["consensus"]) for t in good], 70)
+        dsum = [[t["chrom"]] + [t["depth"].get(k, "") for k in ("Length_bp", "Mean_depth", "Median_depth", "Min_depth",
+                                                                "Max_depth", "Breadth_1x_percent", "Breadth_10x_percent",
+                                                                "Breadth_100x_percent", "100x_Status")]
+                for t in good if t.get("depth")]
+        per = [r for t in good for r in t.get("per_position", [])]
+        write_xlsx(tgt / f"{safe(S)}_Depth.xlsx", [
+            ("Depth_Summary", ["Target", "Length_bp", "Mean_depth", "Median_depth", "Min_depth", "Max_depth",
+                               "Breadth_1x_percent", "Breadth_10x_percent", f"Breadth_{th['depth']:g}x_percent",
+                               "100x_Status"], dsum),
+            ("Depth_Per_Position", ["SeqID", "pos", "A", "T", "C", "G", "DEL", "INS_after", "depth", "allele", "ratio"], per),
+            ("Definitions", ["Item", "Definition"], defs_depth(th))])
+        if a.variant_mode in ("consensus", "both"):
+            hi = [[r.get(k, "") for k in VAR_HEAD] for t in good for r in t.get("high", [])]
+            mi = [[r.get(k, "") for k in MINOR_HEAD] for t in good for r in t.get("minor", [])]
+            write_xlsx(tgt / f"{safe(S)}_variants.xlsx", [("HighConf_Alleles", VAR_HEAD, hi),
+                                                          ("Minor_Alleles", MINOR_HEAD, mi),
+                                                          ("Definitions", ["Item", "Definition"], defs_variants(th))])
+        if a.variant_mode in ("reference", "both"):
+            rt = [t for t in good if t.get("reference")]
+            if rt:
+                head = ["TARGET", "CALL"] + VAR_HEAD
+                mut = [[t["target"], r["CALL"]] + [r.get(k, "") for k in VAR_HEAD] for t in rt for r in t.get("ref_mut", [])]
+                mnr = [[t["target"], r["CALL"]] + [r.get(k, "") for k in VAR_HEAD] for t in rt for r in t.get("ref_minor", [])]
+                cov = [[t["target"], t["reference"]["name"], t["reference"]["region"], t["reference"]["strand"],
+                        t["reference"]["identity"], t["reference"].get("mean_depth", ""),
+                        t["reference"].get("breadth_1x", ""), len(t.get("ref_mut", []))] for t in rt]
+                write_xlsx(tgt / f"{safe(S)}_mutations_vs_reference.xlsx", [
+                    ("Mutations", head, mut), ("Minor_vs_reference", head, mnr),
+                    ("Reference", ["Target", "Reference", "Region", "Strand", "Identity_percent", "Mean_depth",
+                                   "Breadth_1x_percent", "Mutations"], cov),
+                    ("Definitions", ["Item", "Definition"], defs_variants(th))])
+                for t in rt:
+                    write_vcf(tgt / f"{safe(S)}_{safe(t['target'])}_vs_reference.vcf",
+                              [r for r in t.get("ref_mut", []) + t.get("ref_minor", []) if r["CALL"] != "Low support"],
+                              t["reference"]["name"], t["reference"].get("ref_length") or
+                              t["reference"]["offset"] + t["reference"]["length"], S)
+        multi = [t for t in good if t.get("population", "").startswith(("Multiple", "Possible"))]
+        if multi:
+            rows = []
+            for t in multi:
+                for g in t.get("groups") or []:
+                    rows.append([t["target"], g["group"], "Distinct" if g.get("distinct") else "Near-identical to G1",
+                                 len(g["consensus"]), g["reads"], g.get("fraction", ""), g.get("identity", ""),
+                                 t["population"]])
+                if not t.get("groups"):
+                    rows.append([t["target"], "—", "", len(t["consensus"]), t["assigned"], 100, "",
+                                 f"{t['population']} ({t.get('mid_af', 0)} high-confidence allele(s) at 20-80 %)"])
+            write_xlsx(tgt / f"{safe(S)}_Sequence_Groups.xlsx", [
+                ("Sequence_Groups", ["Target", "Sequence_Group", "Group_Status", "Consensus_Length_bp", "Read_Support",
+                                     "Read_Fraction_percent", "Identity_to_G1_percent", "Interpretation"], rows),
+                ("Definitions", ["Item", "Definition"],
+                 [["Sequence_Group", "A sequence population within one PCR target (not another target)."],
+                  ["Group_Status", "Distinct: < identity threshold or ≥ 2 % length difference to G1."],
+                  ["Read_Fraction_percent", "Share of the clustered target reads in the group."]])])
+            dist = [(f"{t['chrom']}_{g['group']}", g["consensus"]) for t in multi for g in t.get("groups") or []
+                    if g.get("distinct")]
+            if len(dist) >= 2:
+                write_fasta(tgt / f"{safe(S)}_Sequence_Groups.fasta", dist, 70)
+
+
+def summary_rows(results: list, a) -> tuple:
+    rows, qc = [], []
+    ref = a.variant_mode in ("reference", "both")
+    for r in results:
+        if not r.get("targets"):
+            why = r.get("error") or "NO_READS"
+            det = "No reads in the FASTQ." if why == "NO_READS" else f"The analysis failed: {why}"
+            row = [r["set"], r["sample"], "—", "", 0, 0, 0, "NOT PASS", "—", "REVIEW", det]
+            rows.append(row + (["", "", ""] if ref else []))
+            qc.append([r["set"], r["sample"], "—", "NOT PASS", "NO_READS" if why == "NO_READS" else "ERROR", det])
+            continue
+        for t in r["targets"]:
+            d = t.get("depth") or {}
+            note = "; ".join(x[1] for x in t["flags"]) or "No additional QC concern detected."
+            row = [r["set"], r["sample"], t["target"], t["expected"], len(t.get("consensus") or ""),
+                   d.get("Mean_depth", 0), d.get("Breadth_100x_percent", 0), t.get("status", "NOT PASS"),
+                   t.get("population", "—"), t.get("qc", "REVIEW"), note]
+            if ref:
+                rf = t.get("reference") or {}
+                row += [rf.get("name", ""), rf.get("identity", ""), len(t.get("ref_mut", [])) if rf else ""]
+            rows.append(row)
+            for fl, det in t["flags"]:
+                qc.append([r["set"], r["sample"], t["target"], t.get("status", "NOT PASS"), fl, det])
+    head = ["Set", "Sample", "Target", "Expected_Target_bp", "Consensus_Length_bp", "Mean_depth_x",
+            "Breadth_100x_percent", "100x_Status", "Population_Status", "QC_Status", "QC_Note"]
+    if ref:
+        head += ["Reference", "Identity_to_reference_percent", "Mutations_vs_reference"]
+    return head, rows, qc
+
+
+def write_summary(p: Path, results: list, a, th: dict):
+    head, rows, qc = summary_rows(results, a)
+    write_xlsx(p, [("Summary", head, rows),
+                   ("QC_Review", ["Set", "Sample", "Target", "100x_Status", "QC_Flag", "Detail"], qc),
+                   ("Definitions", ["Item", "Definition"], defs_summary(th))])
+
+
+def html_report(results: list, a, th: dict, job: str) -> str:
+    e = html.escape
+    head, rows, qc = summary_rows(results, a)
+    css = ("body{font-family:Sarabun,Arial,sans-serif;font-size:10pt;color:#1d2433;margin:18mm}"
+           "h1{font-size:17pt;color:#0f5f63}h2{font-size:13pt;color:#0f5f63;border-bottom:1px solid #cfe0e1}"
+           "table{border-collapse:collapse;width:100%;margin:6px 0 12px;font-size:8.6pt}"
+           "th,td{border:1px solid #cfd8dc;padding:3px 5px;text-align:left}th{background:#e8f1f2}"
+           ".pass{color:#0a7d34;font-weight:700}.fail{color:#b42318;font-weight:700}.m{color:#5b6475}")
+    o = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{e(job)}</title><style>{css}</style></head><body>",
+         f"<h1>Long-read PCR sequencing report</h1><p class='m'>{e(job)} · NextGen-Amplicon {VERSION} · "
+         f"{datetime.now():%d %B %Y}</p>",
+         "<h2>1. Methods</h2><p>Oxford Nanopore reads of each sample were grouped by PCR target from the read-length "
+         "peak near the wet-lab product size; the target consensus was built from the best-quality read at the peak "
+         "and refined by pileup majority (minimap2)"
+         + (", then polished with medaka" if a.medaka != "off" else "") + ". All raw reads were remapped to the "
+         f"consensus for depth; {th['depth']:g}x status is the mean depth. Sequence groups: vsearch clusters "
+         f"({a.group_id:.2f} identity) with ≥ {a.group_min_frac:.0%} of the reads. Variants (SNP, INS, DEL) were "
+         f"counted from the alignments: high-confidence at depth ≥ {th['min_depth']}x, ALT ≥ {th['min_alt']} reads, "
+         f"ALT_AF ≥ {th['min_af']:.0%}; indels also on both strands, ALT_AF ≥ {th['indel_min_af']:.0%} and outside "
+         f"homopolymer runs ≥ {th['hp_max']}."
+         + {"consensus": " Variants are reported against each sample's own consensus.",
+            "reference": " Mutations are reported against the reference sequence(s) given.",
+            "both": " Variants are reported against each sample's own consensus and mutations against the "
+                    "reference sequence(s) given."}[a.variant_mode] + "</p>",
+         "<h2>2. Summary</h2><table><tr>" + "".join(f"<th>{e(h)}</th>" for h in head) + "</tr>"]
+    for r in rows:
+        cells = []
+        for h, v in zip(head, r):
+            v = f"{v:,.1f}" if isinstance(v, float) else v
+            cls = " class='pass'" if v == "PASS" else " class='fail'" if v == "NOT PASS" else ""
+            cells.append(f"<td{cls}>{e(str(v))}</td>")
+        o.append("<tr>" + "".join(cells) + "</tr>")
+    o.append("</table>")
+    if qc:
+        o.append("<h2>3. QC review</h2><table><tr><th>Set</th><th>Sample</th><th>Target</th><th>Status</th>"
+                 "<th>Flag</th><th>Detail</th></tr>" + "".join(
+                     "<tr>" + "".join(f"<td>{e(str(x))}</td>" for x in q) + "</tr>" for q in qc) + "</table>")
+    sec = 4
+    if a.variant_mode in ("reference", "both"):
+        o.append(f"<h2>{sec}. Mutations against the reference</h2>")
+        sec += 1
+        any_ = False
+        for r in results:
+            for t in r["targets"]:
+                if not t.get("reference"):
+                    continue
+                any_ = True
+                rf = t["reference"]
+                o.append(f"<p><b>{e(r['sample'])}</b> · {e(t['target'])} — {e(rf['region'])} "
+                         f"({rf['identity']} % identity, strand {e(rf['strand'])}): {len(t.get('ref_mut', []))} mutation(s)</p>")
+                if t.get("ref_mut"):
+                    o.append("<table><tr><th>POS</th><th>TYPE</th><th>REF</th><th>ALT</th><th>DEPTH</th><th>ALT_AF</th>"
+                             "<th>FWD/REV</th></tr>" + "".join(
+                                 f"<tr><td>{m['POS']}</td><td>{m['TYPE']}</td><td>{e(m['REF'][:30])}</td><td>{e(m['ALT'][:30])}</td>"
+                                 f"<td>{m['DEPTH']}</td><td>{m['ALT_AF']:.3f}</td><td>{m['ALT_FWD']}/{m['ALT_REV']}</td></tr>"
+                                 for m in t["ref_mut"][:200]) + "</table>")
+        if not any_:
+            o.append("<p>No consensus aligned to a reference.</p>")
+    if a.variant_mode in ("consensus", "both"):
+        o.append(f"<h2>{sec}. High-confidence alleles against each consensus</h2><table><tr><th>Sample</th><th>Target</th>"
+                 "<th>SNP</th><th>INS</th><th>DEL</th><th>Minor alleles</th></tr>")
+        for r in results:
+            for t in r["targets"]:
+                c = t.get("n_types") or Counter(x["TYPE"] for x in t.get("high", []))
+                nm = t.get("n_minor", len(t.get("minor", [])))
+                o.append(f"<tr><td>{e(r['sample'])}</td><td>{e(t['target'])}</td><td>{c.get('SNP', 0)}</td>"
+                         f"<td>{c.get('INS', 0)}</td><td>{c.get('DEL', 0)}</td><td>{nm}</td></tr>")
+        o.append("</table>")
+    o.append("<p class='m'>REF in consensus mode is the sample's own consensus base, not an external wild type. "
+             "Minor alleles include Nanopore noise; indels in homopolymer runs are flagged.</p></body></html>")
+    return "".join(o)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="ONT Long-PCR target sequencing")
+    ap.add_argument("--input", required=True)
+    ap.add_argument("--output", required=True)
+    ap.add_argument("--work_dir", default="")
+    ap.add_argument("--job_name", default="LongPCR")
+    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--depth_threshold", type=float, default=100)
+    ap.add_argument("--min_q", type=float, default=10)
+    ap.add_argument("--variant_mode", default="consensus", choices=["consensus", "reference", "both"])
+    ap.add_argument("--references", default="", help="accessions: 'ACC, ACC' or 'Sample=ACC; …'; a reference FASTA "
+                    "in the upload (file name with 'ref') is used too")
+    ap.add_argument("--medaka", default="auto", choices=["auto", "on", "off"])
+    ap.add_argument("--min_depth", type=int, default=20)
+    ap.add_argument("--min_alt", type=int, default=5)
+    ap.add_argument("--min_af", type=float, default=0.10)
+    ap.add_argument("--indel_min_af", type=float, default=0.20)
+    ap.add_argument("--hp_max", type=int, default=5)
+    ap.add_argument("--minor_alt", type=int, default=2)
+    ap.add_argument("--minor_min_af", type=float, default=0.01, help="minor alleles: ALT_AF floor (noise)")
+    ap.add_argument("--min_strand", type=float, default=0.15,
+                    help="high-confidence alleles: the smaller strand's share of the ALT reads")
+    ap.add_argument("--group_id", type=float, default=0.96)
+    ap.add_argument("--group_min_frac", type=float, default=0.10)
+    ap.add_argument("--group_min_reads", type=int, default=20)
+    ap.add_argument("--distinct_id", type=float, default=99.0)
+    ap.add_argument("--ref_cache", default=str(Path.home() / ".ngamp_lpcr_refs"))
+    ap.add_argument("--app_version", default="")
+    a = ap.parse_args(argv)
+    t0 = time.time()
+    inp, out = Path(a.input), Path(a.output)
+    work = Path(a.work_dir) if a.work_dir else inp / "_lpcr_work"
+    out.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    th = {"depth": a.depth_threshold, "min_depth": a.min_depth, "min_alt": a.min_alt, "min_af": a.min_af,
+          "indel_min_af": a.indel_min_af, "hp_max": a.hp_max, "minor_alt": a.minor_alt,
+          "minor_min_af": a.minor_min_af, "min_strand": a.min_strand}
+    log("=" * 70)
+    log(f"  NextGen-Amplicon ONT Long-PCR target sequencing {VERSION} (app {a.app_version})")
+    log("=" * 70)
+    progress(2, "Reading the request forms and the reads")
+    for t in ("minimap2",):
+        if not tool(t):
+            log(f"ERROR: {t} not found — install the WGS tools (setup_wgs.sh)")
+            return 2
+    if not tool("vsearch"):
+        warn("vsearch not found — sequence groups are not resolved")
+    sets = discover(inp, a.job_name)
+    if not sets:
+        log("ERROR: no FASTQ files in the upload")
+        return 2
+    for st in sets:
+        log(f"  set {st['name']}: {len(st['samples'])} sample(s)"
+            + (f", request form {st['form']}" if st["form"] else " — no request form (sizes from the reads)"))
+    refs, pins = ([], {})
+    if a.variant_mode in ("reference", "both"):
+        refs, pins = load_references(a.references, inp, Path(a.ref_cache))
+        log(f"  references: {', '.join(n for n, _s in refs) or 'none'}")
+        if not refs:
+            warn("reference mode, but no reference sequence could be read — give accessions or a FASTA "
+                 "whose file name contains 'ref'")
+    model = ""
+    if a.medaka != "off":
+        first = next((sm["files"] for st in sets for sm in st["samples"]), [])
+        model = basecall_model(first)
+        if not tool("medaka_consensus"):
+            if a.medaka == "on":
+                warn("medaka not installed — consensus without medaka polishing")
+            a.medaka = "off"
+        else:
+            log(f"  medaka polishing: model {model_for_medaka(model) or 'default'} (reads: {model or 'unknown'})")
+    results, anchors = [], {}
+    (out / "logs").mkdir(exist_ok=True)
+    n_all = sum(len(st["samples"]) for st in sets) or 1
+    k = 0
+    delivery = out / "Final_Report_All_Sets"
+    shutil.rmtree(delivery, ignore_errors=True)
+    for st in sets:
+        for sm in st["samples"]:
+            k += 1
+            progress(5 + 85 * (k - 1) / n_all, f"[{st['name']}/{sm['name']}] consensus, depth and variants")
+            log(f"── {st['name']} / {sm['name']} ({', '.join(f.name for f in sm['files'])}) "
+                f"— expected {sm['raw_size'] or 'not given'}")
+            try:
+                res = process_sample(st, sm, a, work, out, refs, pins, th, model, anchors)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                warn(f"[{st['name']}/{sm['name']}] failed: {e}")
+                res = {"set": st["name"], "sample": sm["name"], "targets": [], "error": str(e)}
+            results.append(res)
+            try:
+                write_sample_files(delivery / safe(st["name"]) / safe(sm["name"]), st, sm, res, a, th)
+            except Exception as e:
+                warn(f"[{sm['name']}] writing its files failed: {e}")
+            for tr in res.get("targets", []):                  # keep the run light: counts only
+                tr["n_types"] = dict(Counter(x["TYPE"] for x in tr.get("high", [])))
+                tr["n_minor"] = len(tr.get("minor", []))
+                for big in ("per_position", "high", "minor"):
+                    tr.pop(big, None)
+            sw = work / safe(st["name"]) / safe(sm["name"])
+            if (sw / "tools.log").exists():
+                shutil.copy(sw / "tools.log", out / "logs" / f"{safe(st['name'])}_{safe(sm['name'])}.log")
+            shutil.rmtree(sw, ignore_errors=True)
+    progress(92, "Summary workbooks, report and delivery folder")
+    for st in sets:
+        rs = [r for r in results if r["set"] == st["name"]]
+        write_summary(delivery / safe(st["name"]) / f"{safe(st['name'])}_Summary.xlsx", rs, a, th)
+    thr = f"{a.depth_threshold:g}"
+    write_summary(delivery / f"LongPCR_Final_Summary_{thr}x.xlsx", results, a, th)
+    rd = README.format(ver=VERSION, date=datetime.now().strftime("%Y-%m-%d"), thr=thr, md=a.min_depth,
+                       ma=a.min_alt, af=f"{a.min_af:.0%}", iaf=f"{a.indel_min_af:.0%}", hp=a.hp_max)
+    (delivery / "README.txt").write_text(rd)
+    for st in sets:
+        (delivery / safe(st["name"]) / "README.txt").write_text(rd)
+    (delivery / "REPORT_VERSION.txt").write_text(
+        f"NextGen-Amplicon {a.app_version} · {VERSION}\nvariant mode: {a.variant_mode}\n"
+        f"depth threshold: {thr}x\nmedaka: {a.medaka} {model_for_medaka(model)}\n")
+    rep = html_report(results, a, th, a.job_name)
+    try:
+        import u2bio
+        rep = u2bio.brand(rep, "LONG-READ PCR SEQUENCING REPORT", a.job_name)
+    except Exception:
+        pass
+    (out / "longpcr_report.html").write_text(rep)
+    shutil.copy(out / "longpcr_report.html", delivery / "LongPCR_Report.html")
+    try:
+        from weasyprint import HTML as _WH
+        _WH(string=rep, base_url=str(out)).write_pdf(str(delivery / "LongPCR_Report.pdf"))
+    except Exception as e:
+        log(f"  (PDF report not written: {e})")
+    with open(delivery / "DELIVERY_CONTENTS.tsv", "w", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t")
+        w.writerow(["Set", "Sample", "File", "Relative_Path", "Size_bytes"])
+        for p in sorted(delivery.rglob("*")):
+            if p.is_file() and p.name != "DELIVERY_CONTENTS.tsv":
+                rel = p.relative_to(delivery).parts
+                w.writerow([rel[0] if len(rel) > 1 else "", rel[1] if len(rel) > 2 else "", p.name,
+                            "/".join(rel), p.stat().st_size])
+    # app-side summary (job page)
+    head, rows, qc = summary_rows(results, a)
+    (out / "longpcr_results.json").write_text(json.dumps({
+        "version": VERSION, "variant_mode": a.variant_mode, "depth_threshold": a.depth_threshold,
+        "head": head, "rows": rows, "qc": qc, "warnings": WARNINGS,
+        "sets": [{"name": s["name"], "form": s["form"], "samples": [m["name"] for m in s["samples"]]} for s in sets],
+        "references": [n for n, _s in refs], "medaka": a.medaka,
+        "seconds": round(time.time() - t0)}, indent=1, default=str))
+    log(f"\nDone in {time.time() - t0:.0f} s — {len(rows)} target(s), "
+        f"{sum(1 for r in rows if r[7] == 'PASS')} PASS; delivery: {delivery}")
+    progress(100, "Done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

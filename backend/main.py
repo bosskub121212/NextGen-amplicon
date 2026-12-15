@@ -1,6 +1,6 @@
 from fastapi import FastAPI, UploadFile, File, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from pydantic import BaseModel
 from concurrent.futures import ThreadPoolExecutor
 import subprocess, os, sys, uuid, json, threading, time, shutil, re
@@ -353,6 +353,18 @@ class RunParams(BaseModel):
     sanger_min_q:         int   = 20        # mean quality after trimming
     sanger_species_identity: float = 0      # 0 = locus default (16S 98.65, ITS 98.41, else 99)
     sanger_samples:       list  = []        # the sample table edited in the app [{key, sample, locus, F, R}]
+    # --- ONT long-PCR target sequencing, marker "ONT-LPCR" → longpcr_pipeline.py (v2.69) ---
+    lpcr_variant_mode:    str   = "consensus"  # consensus (own consensus) | reference (wild type) | both
+    lpcr_references:      str   = ""        # accessions 'ACC, ACC' or 'Sample=ACC; …' (+ a *ref*.fasta in the upload)
+    lpcr_depth:           float = 100       # x — PASS when the target's mean depth reaches it
+    lpcr_min_q:           float = 10        # mean read quality of the target reads
+    lpcr_medaka:          str   = "auto"    # auto | on | off — medaka polishing of the consensus
+    lpcr_min_depth:       int   = 20        # high-confidence alleles: depth
+    lpcr_min_alt:         int   = 5         #   ALT reads
+    lpcr_min_af:          float = 10        #   ALT_AF (%)
+    lpcr_indel_min_af:    float = 20        #   ALT_AF of insertions / deletions (%)
+    lpcr_hp_max:          int   = 5         #   indels in homopolymer runs this long are flagged, not called
+    lpcr_group_id:        float = 0.96      # vsearch identity for sequence groups
     # --- Population genomics (SNP), marker "POPGEN" → popgen_pipeline.py ---
     pg_reference:       str   = ""        # FASTA path, a name in databases/popgen_refs/, or NCBI accession GCA_/GCF_
     pg_library:         str   = "wgs"       # wgs | ddrad (RAD-seq / GBS: no duplicate marking)
@@ -674,6 +686,16 @@ def upload_from_path(body: PathImportBody):
         return _sanger_from_path(src, files)
     found = sorted(fa if kind == "assembly" or (kind == "auto" and not fq) else fq,
                    key=lambda f: str(f))
+    if kind == "longpcr":                       # v2.69: reads + the request forms + a reference FASTA
+        _edge = re.compile(r"(^|/)(QcReads|AssemblyBasedAnalysis|JBrowse|HTML_Report|Final_Report_All_Sets)(/|$)")
+        found = sorted((f for f in files if not _edge.search(str(f.parent.relative_to(src)))
+                        and not f.name.endswith("_fastQ.fastq.gz")
+                        and (f.name.lower().endswith(FASTQ_EXTS)
+                             or (f.name.lower().endswith(".xlsx") and not f.name.startswith("~$"))
+                             or (f.name.lower().endswith(ASM_EXTS) and re.search(r"ref|wild|wt", f.name, re.I)))),
+                       key=lambda f: str(f))
+        if not any(f.name.lower().endswith(FASTQ_EXTS) for f in found):
+            found = []
     if not found:
         return JSONResponse(status_code=400, content={
             "error": "no_fastq", "message": (f"No assembly FASTA files (.fasta / .fa / .fna) under {src}"
@@ -969,7 +991,7 @@ def prep_reorient(job_id: str, body: PrepBody):
 # ═══════════════════════════════════════════════════════════════════════════
 
 DADA2_TAXONOMY_MARKERS_EXCLUDED = ("ONT-16S", "ONT16S", "ONT", "PACBIO",
-                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN", "SANGER")
+                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN", "SANGER", "ONT-LPCR")
 
 
 _BLAST_LIMITS = ("fish", "vertebrates", "all")
@@ -1121,7 +1143,9 @@ async def run_analysis(job_id: str, params: RunParams):
                     status_code=403,
                     content={"error": "license_required", "details": lic}
                 )
-            if lic["status"] == "active" and not is_pipeline_allowed(params.marker):
+            # ONT Long-PCR (v2.69) comes with the ONT 16S licence (keys have no bit for it)
+            _lic_marker = {"ONT-LPCR": "ONT-16S"}.get((params.marker or "").upper(), params.marker)
+            if lic["status"] == "active" and not is_pipeline_allowed(_lic_marker):
                 return JSONResponse(
                     status_code=403,
                     content={
@@ -1163,7 +1187,8 @@ async def run_analysis(job_id: str, params: RunParams):
         params.taxDatabase = {"ITS": "UNITE", "ITS1": "UNITE", "ITS2": "UNITE", "COX1": "MIDORI2",
                               "ONT-16S": "Emu database", "ONT16S": "Emu database",
                               "ONT": "Emu database", "ONT-WGS": "WGS databases",
-                              "POPGEN": "Reference genome", "SANGER": "NCBI BLAST"}.get(
+                              "POPGEN": "Reference genome", "SANGER": "NCBI BLAST",
+                              "ONT-LPCR": "—"}.get(
                                   (params.marker or "").upper(), params.taxDatabase)
 
     # Snapshot the exact settings this run was submitted with, so it can be
@@ -1622,6 +1647,35 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             _sf.write_text(json.dumps(params.sanger_samples, ensure_ascii=False, indent=1))
             cmd += ["--samples", str(_sf)]
 
+    elif marker == "ONT-LPCR":
+        # ── ONT long-PCR target sequencing — longpcr_pipeline.py (v2.69) ─────────
+        _pipe_kind = "longpcr"
+        try:
+            _appv = json.loads((BASE_DIR.parent / "version.json").read_text())["version"]
+        except Exception:
+            _appv = ""
+        _lm = (params.lpcr_variant_mode or "consensus").lower()
+        cmd = [
+            sys.executable, str(R_SCRIPTS_DIR.parent / "longpcr_pipeline.py"),
+            "--input", input_dir, "--output", output_dir,
+            "--work_dir", str(Path(input_dir) / "_lpcr_work"),
+            "--threads", str(params.nThreads), "--app_version", _appv,
+            "--job_name", params.job_name or job_id,
+            "--variant_mode", _lm if _lm in ("consensus", "reference", "both") else "consensus",
+            "--depth_threshold", str(max(1.0, float(params.lpcr_depth or 100))),
+            "--min_q", str(max(0.0, min(40.0, float(10 if params.lpcr_min_q is None else params.lpcr_min_q)))),
+            "--medaka", params.lpcr_medaka if params.lpcr_medaka in ("auto", "on", "off") else "auto",
+            "--min_depth", str(max(1, int(20 if params.lpcr_min_depth is None else params.lpcr_min_depth))),
+            "--min_alt", str(max(1, int(5 if params.lpcr_min_alt is None else params.lpcr_min_alt))),
+            "--min_af", str(max(0.0, min(1.0, float(10 if params.lpcr_min_af is None else params.lpcr_min_af) / 100))),
+            "--indel_min_af", str(max(0.0, min(1.0, float(20 if params.lpcr_indel_min_af is None
+                                                           else params.lpcr_indel_min_af) / 100))),
+            "--hp_max", str(max(2, int(5 if params.lpcr_hp_max is None else params.lpcr_hp_max))),
+            "--group_id", str(max(0.80, min(0.999, float(params.lpcr_group_id or 0.96)))),
+        ]
+        if (params.lpcr_references or "").strip():
+            cmd += ["--references", params.lpcr_references.strip()]
+
     elif marker == "POPGEN":
         # ── Population genomics (SNP), reference-based — popgen_pipeline.py ─────
         # BAMs, per-sample reads and the calling parts stay on the upload side (_popgen_work), so the
@@ -1888,7 +1942,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
     # ── Read quality before the run (read_qc.py, a few seconds) ──────────────
     # Kept with the result so the report can show what the raw reads looked like
     # and whether truncLen matched them. Never stops a run.
-    if marker not in ("ONT-WGS", "POPGEN", "SANGER"):
+    if marker not in ("ONT-WGS", "POPGEN", "SANGER", "ONT-LPCR"):
         try:
             import read_qc
             with jobs_lock:
@@ -4465,6 +4519,69 @@ def sanger_sample_pdf(job_id: str, sid: str):
         return JSONResponse(status_code=501, content={"error": "weasyprint is not installed in the backend environment"})
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"PDF failed: {e}"})
+
+
+# -- ONT long-PCR (v2.69): summary, report, delivery zip --------------------------
+@app.get("/results/{job_id}/longpcr")
+def longpcr_results(job_id: str):
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return JSONResponse(status_code=400, content={"error": "bad job id"})
+    out = _job_out(job_id)
+    f = out / "longpcr_results.json"
+    if not f.exists():
+        return JSONResponse(status_code=404, content={"error": "no long-PCR result in this job"})
+    d = json.loads(f.read_text())
+    dl = out / "Final_Report_All_Sets"
+    d["files"] = sorted(str(p.relative_to(dl)) for p in dl.rglob("*") if p.is_file()) if dl.is_dir() else []
+    return d
+
+
+@app.get("/results/{job_id}/longpcr_report")
+def longpcr_report(job_id: str):
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return JSONResponse(status_code=400, content={"error": "bad job id"})
+    f = _job_out(job_id) / "longpcr_report.html"
+    if not f.exists():
+        return JSONResponse(status_code=404, content={"error": "no long-PCR report"})
+    return HTMLResponse(f.read_text())
+
+
+@app.get("/results/{job_id}/longpcr_file")
+def longpcr_file(job_id: str, path: str):
+    """One file of the delivery folder (Final_Report_All_Sets/<path>)."""
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return JSONResponse(status_code=400, content={"error": "bad job id"})
+    base = (_job_out(job_id) / "Final_Report_All_Sets").resolve()
+    p = (base / path).resolve()
+    if base not in p.parents or not p.is_file():
+        return JSONResponse(status_code=404, content={"error": "file not found"})
+    return FileResponse(p, filename=p.name)
+
+
+@app.get("/results/{job_id}/longpcr_package")
+def longpcr_package(job_id: str):
+    """The customer delivery: Final_Report_All_Sets as one zip (built once, rebuilt when it changed)."""
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return JSONResponse(status_code=400, content={"error": "bad job id"})
+    out = _job_out(job_id)
+    src = out / "Final_Report_All_Sets"
+    if not src.is_dir():
+        return JSONResponse(status_code=404, content={"error": "no delivery folder in this job"})
+    import zipfile as _zf
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "_", (jobs.get(job_id) or {}).get("job_name") or job_id)
+    z = out / "packages" / f"{name}_LongPCR_Final_Report.zip"
+    newest = max((p.stat().st_mtime for p in src.rglob("*") if p.is_file()), default=0)
+    with _ZIP_LOCKS.setdefault(job_id + "~lpcr", threading.Lock()):
+        if not z.exists() or z.stat().st_mtime < newest:
+            z.parent.mkdir(parents=True, exist_ok=True)
+            tmp = z.with_suffix(".part")
+            with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as zf:
+                for p in sorted(src.rglob("*")):
+                    if p.is_file():
+                        zf.write(p, f"Final_Report_All_Sets/{p.relative_to(src)}",
+                                 compress_type=_zf.ZIP_STORED if p.suffix == ".gz" else _zf.ZIP_DEFLATED)
+            tmp.replace(z)
+    return FileResponse(z, filename=z.name, media_type="application/zip")
 
 
 # Sanger delivery package: built once in a background thread (a customer PDF per sample takes a

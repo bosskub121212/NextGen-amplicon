@@ -53,6 +53,7 @@ R_PKGS = {
     "qiime2_vsearch": ["phyloseq", "vegan"],
     "ont_wgs": [],
     "popgen": [],
+    "longpcr": [],
 }
 CLI_TOOLS = {
     "dada2":  ["cutadapt"],
@@ -62,6 +63,7 @@ CLI_TOOLS = {
     "emu":    ["emu", "minimap2", "chopper", "cutadapt", "vsearch"],
     "qiime2_vsearch": ["vsearch", "cutadapt", "chopper"],
     "popgen": [],
+    "longpcr": ["minimap2", "vsearch", "medaka"],
 }
 
 

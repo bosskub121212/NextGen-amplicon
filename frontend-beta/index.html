@@ -356,6 +356,12 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .rep .lab{font-size:11.5px;color:var(--fg-2);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .rep .segs{display:flex;gap:6px;flex-wrap:wrap}
 .rep .segs .btn.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+/* v2.69: a chosen option must look chosen — filled, with a tick (the tree-scope choice looked unchanged) */
+.segs.pick{display:flex;gap:6px;flex-wrap:wrap}
+.segs.pick .btn.on{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 0 0 3px var(--accent-soft)}
+.segs.pick .btn.on::before{content:"✓ ";font-weight:800}
+.jumpbar{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;margin:-6px 0 12px}
+.jumpbar .btn{font-size:12.5px;padding:5px 10px}
 .rep .runs{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:5px}
 .rep .runs label{display:flex;align-items:center;gap:9px;padding:7px 10px;font-size:13px;
   border-bottom:1px solid var(--line);cursor:pointer}
@@ -1153,7 +1159,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       {key:"PacBio",   label:"PacBio CCS 16S", marker:"PacBio",
        desc:"Full-length 16S from PacBio HiFi circular consensus reads — species-level resolution across V1–V9."},
       {key:"ONT-16S",  label:"ONT 16S",        marker:"ONT-16S",
-       desc:"Full-length 16S from Oxford Nanopore reads, quantified with Emu against its own database."}
+       desc:"Full-length 16S from Oxford Nanopore reads, quantified with Emu against its own database."},
+      {key:"ONT-LPCR", label:"ONT Long-PCR (target)", marker:"ONT-LPCR",
+       desc:"Long PCR products (500 bp – 15 kb) sequenced on Oxford Nanopore, one FASTQ per sample: target consensus, depth and 100x status, sequence groups, and SNP / insertion / deletion — against each sample's own consensus, a reference (wild type), or both. Delivery in the lab's Long-PCR layout."}
     ]},
     {grp:"Whole genome", items:[
       {key:"ONT-WGS",  label:"WGS isolate (bacteria / fungi)", marker:"ONT-WGS",
@@ -1396,6 +1404,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       var lj = STATE.jobs.filter(function(j){ return j.job_id === view.id; })[0];
       if(lj && lj.marker === "ONT-WGS") return renderWgsResults(view.id);
       if(lj && String(lj.marker || "").toUpperCase() === "SANGER") return renderSangerResults(view.id);
+      if(lj && String(lj.marker || "").toUpperCase() === "ONT-LPCR") return renderLpcrResults(view.id);
       return renderResults(view.id);
     }
     if(view.name === "charts")   return renderCharts(view.id);
@@ -1582,6 +1591,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         var L = v[0], mid = (v[1] || {}).machine_id || "—";
         if(L){ STATE.license = L; STATE.unlocked = {};
                (L.pipelines || []).forEach(function(n){ STATE.unlocked[n] = 1; });
+               if(STATE.unlocked["ONT-16S"]) STATE.unlocked["ONT-LPCR"] = 1;   /* Long-PCR comes with ONT 16S */
                renderLicenceBox(); renderNavPipes(); }
         document.getElementById("stLicHint").textContent = L ? (L.status || "") : "unavailable";
         document.getElementById("stLic").innerHTML = (L
@@ -2313,8 +2323,16 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       var isWgs = M.marker === "ONT-WGS";
       var isPg  = String(M.marker || "").toUpperCase() === "POPGEN";
       var isSg  = String(M.marker || "").toUpperCase() === "SANGER";
+      var isLp  = String(M.marker || "").toUpperCase() === "ONT-LPCR";
       var ej    = encodeURIComponent(jid);
-      if(acts && isPg) acts.innerHTML = M.st === "completed"
+      if(acts && isLp && M.st === "completed") acts.innerHTML =
+          (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
+          + '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>'
+          + '<a class="btn" href="/results/' + ej + '/longpcr_report" target="_blank" rel="noopener">Report</a>'
+          + '<a class="btn" href="/results/' + ej + '/longpcr_package" title="Final_Report_All_Sets: every set and sample, summaries, README">Download results (.zip)</a>'
+          + '<a class="btn" href="/download/' + ej + '" title="Every file of the job, as the pipeline wrote it">Everything (.zip)</a>'
+          + '<button class="btn pri" id="resBtn">View results</button>';
+      else if(acts && isPg) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + '<a class="btn" href="/popgen/' + ej + '/report.html" target="_blank" title="Opens in a new tab">HTML report</a>'
             + '<button class="btn" id="ampPdf" title="PDF or editable Word file, with your own title">Report (PDF / Word)</button>'
@@ -2637,6 +2655,17 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(p.sanger_samples && p.sanger_samples.length)
         row("Samples", p.sanger_samples.length + " sample × locus");
       row("CPU threads",         p.nThreads);
+    } else if(String(p.marker || "").toUpperCase() === "ONT-LPCR"){
+      row("Variants against",    {consensus: "each sample's own consensus", reference: "the reference / wild type",
+                                  both: "own consensus + reference"}[p.lpcr_variant_mode] || p.lpcr_variant_mode);
+      row("Reference",           p.lpcr_references);
+      row("Depth threshold",     (p.lpcr_depth || 100) + "x (mean depth)");
+      row("Target reads",        "mean Q ≥ " + (p.lpcr_min_q == null ? 10 : p.lpcr_min_q) + " · medaka " + (p.lpcr_medaka || "auto")
+                                 + " · groups at " + (p.lpcr_group_id || 0.96));
+      row("High-confidence alleles", "depth ≥ " + (p.lpcr_min_depth || 20) + "x, ALT ≥ " + (p.lpcr_min_alt || 5) + ", ALT_AF ≥ "
+                                 + (p.lpcr_min_af == null ? 10 : p.lpcr_min_af) + " % (indels ≥ " + (p.lpcr_indel_min_af == null ? 20 : p.lpcr_indel_min_af)
+                                 + " %, both strands, homopolymer < " + (p.lpcr_hp_max || 5) + ")");
+      row("CPU threads",         p.nThreads);
     } else if(p.marker === "ONT-16S" || p.marker === "ONT16S" || p.marker === "ONT"){
     /* Emu runs: only what emu_pipeline.py actually takes — the DADA2 fields
        (truncLen, maxEE, pooling, bootstrap…) carry defaults but are never used */
@@ -2695,7 +2724,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     row("Manual sample map",   (p.sampleFileMap && Object.keys(p.sampleFileMap).length) ? "yes" : "no");
     row("Reads re-oriented",   D.reoriented ? "yes" : "");
     }
-    if(p.marker !== "ONT-WGS" && p.marker !== "SANGER"){     /* amplicon-only rows */
+    if(p.marker !== "ONT-WGS" && p.marker !== "SANGER" && p.marker !== "ONT-LPCR"){     /* amplicon-only rows */
       var csv = function(v){ return Array.isArray(v) ? v.join(", ") : (v || ""); };
       row("Negative controls",   csv(p.controlSamples));
       row("Mock community",      csv(p.mockSamples) ? csv(p.mockSamples) + " · " + (p.mockStandard || "") : "");
@@ -6776,6 +6805,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(!STATE.unlocked[key]) return renderLocked(it);
     if(key === "ONT-WGS") return renderWgsForm(it);
     if(key === "Sanger") return renderSangerForm(it);
+    if(key === "ONT-LPCR") return renderLpcrForm(it);
     return renderForm(it);
   }
 
@@ -10188,6 +10218,205 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       .then(show).catch(function(e){ done("Failed — " + (e.message || e)); });
   }
 
+  /* ── ONT Long-PCR target sequencing (v2.69) ─────────────────────────────── */
+  var LP = null;
+  function lpcrSpec(){
+    return [
+      {n:1, title:"Target reads and consensus", why:"Reads of each PCR target are taken from the read-length peak near the product size of the request form (several sizes = several targets). The consensus starts from the best read at the peak and is refined by pileup majority; medaka can polish it. All raw reads are remapped for depth.",
+       fields:[
+         ["lpcr_depth", "Depth threshold (x)", "num", "100", "PASS = target mean depth ≥ this"],
+         ["lpcr_min_q", "Minimum mean read quality", "num", "10", "Q of the target reads used for the consensus"],
+         ["lpcr_medaka", "medaka polishing", "select", "auto", [["auto", "auto — when medaka is installed"], ["on", "on"], ["off", "off (pileup consensus only)"]]],
+         ["lpcr_group_id", "Sequence-group clustering identity", "num", "0.96", "vsearch; groups ≥ 10 % of the reads get their own consensus"]
+       ]},
+      {n:2, title:"Variants (SNP, insertion, deletion)", why:"Counted from the read alignments. Indels must be seen on both strands and are flagged, not called, in homopolymer runs — where Nanopore makes most of its indel errors. Minor alleles (ALT ≥ 2 reads) are listed separately.",
+       fields:[
+         ["lpcr_min_depth", "High-confidence: depth ≥", "int", "20", "x"],
+         ["lpcr_min_alt", "High-confidence: ALT reads ≥", "int", "5", ""],
+         ["lpcr_min_af", "High-confidence: ALT_AF ≥ (%)", "num", "10", "SNP"],
+         ["lpcr_indel_min_af", "Insertion / deletion: ALT_AF ≥ (%)", "num", "20", ""],
+         ["lpcr_hp_max", "Flag indels in homopolymers ≥", "int", "5", "bases"]
+       ]},
+      {n:3, title:"Resources", why:"",
+       fields:[["nThreads", "CPU threads", "int", "8", "minimap2, vsearch, medaka"]]}
+    ];
+  }
+
+  function renderLpcrForm(it){
+    LP = {jobId:null, files:[], busy:false, err:"", picked:[]};
+    work.innerHTML =
+        '<div class="crumb">New job · ' + esc(it.label) + '</div>'
+      + '<h2 class="ttl">New ' + esc(it.label) + ' job</h2>'
+      + '<p class="sub">Long PCR products sequenced on Oxford Nanopore — one FASTQ (.fastq.gz) per sample. Put the request form '
+      + '(.xlsx, sheet <i>Sample Info</i>: Sample Name and PCR product size) next to the reads: sample names and target sizes '
+      + 'are read from it, and each order (NPxxxxx) becomes one set. Several order folders can go in one job.</p>'
+      + '<div class="panel"><div class="sechdr"><h3>Input</h3><span class="hint">FASTQ, request forms, a reference FASTA, or zips of them</span></div>'
+        + '<div class="grid2" style="padding-bottom:0"><div class="f"><label for="jn">Job name</label>'
+        + '<input type="text" id="jn" placeholder="e.g. NP25022 or U2BI-200"></div></div>'
+        + '<div class="up"><div class="drop"><div class="t">Folder on this computer</div>'
+          + '<div class="s">The order folder(s): FASTQ, the request form(s) and a reference FASTA (file name with ref / wt). Files are linked, not copied.</div>'
+          + '<div class="pathrow"><input type="text" class="mono" id="lpPath" placeholder="C:\\Claude\\1.ResultNextgenApp\\Long_PCR\\input_sample"></div>'
+          + '<div class="row"><button class="btn pri" id="lpUse">Use this folder</button><span class="s" id="lpPathState"></span></div></div>'
+        + '<div class="drop"><div class="t">Or upload</div><div class="s">.fastq.gz files, the request form (.xlsx), a reference .fasta, or a .zip of them.</div>'
+          + '<div class="row"><input type="file" id="lpIn" multiple accept=".gz,.fastq,.fq,.xlsx,.fasta,.fa,.zip" hidden>'
+          + '<button class="btn pri" id="lpPick">Choose files</button><button class="btn" id="lpUp" disabled>Upload</button></div>'
+          + '<div class="s" id="lpUpState">Nothing chosen yet</div></div></div>'
+        + '<div class="pre" id="lpPre"></div></div>'
+      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Mutation points</h3><span class="hint">what the variants are reported against</span></div>'
+        + '<div class="grid2"><div class="f"><label for="lpMode">Report variants against</label><select id="lpMode">'
+          + '<option value="consensus">the sample\'s own consensus — within-sample variation / mixtures (as the lab\'s V10)</option>'
+          + '<option value="reference">a reference / wild type — mutations in reference coordinates (+ VCF)</option>'
+          + '<option value="both">both</option></select>'
+          + '<span class="note">SNP, insertion and deletion in every mode.</span></div>'
+        + '<div class="f wide"><label for="lpRef">Reference (reference mode)</label>'
+          + '<textarea id="lpRef" rows="2" class="mono" placeholder="MN908947.3   — or per sample:  L55=MN908947.3; L75=AB000001.1"></textarea>'
+          + '<span class="note">NCBI accessions, and/or a FASTA in the input whose file name contains ref / wt. Each target consensus is aligned to the references and the best one is used; '
+          + 'only the region the product covers is analysed.</span></div></div></div>'
+      + '<div class="panel adv"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="lpBody">'
+        + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
+        + 'Pipeline settings<span class="hint">every value is recorded with the run</span></button>'
+        + '<div class="advbody" id="lpBody">' + lpcrSpec().map(function(st){ return stepCard(st, [], it.key); }).join("") + '</div></div>'
+      + '<div id="runErr"></div><div class="runbar"><span class="msg" id="runMsg"></span><span class="sp"></span>'
+        + '<button class="btn pri" id="runBtn" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l14 8-14 8z"/></svg>Start analysis</button></div>';
+    var ab = document.getElementById("advBtn"), abody = document.getElementById("lpBody");
+    ab.addEventListener("click", function(){
+      var open = ab.getAttribute("aria-expanded") === "true";
+      ab.setAttribute("aria-expanded", String(!open)); abody.hidden = open;
+    });
+    var inp = document.getElementById("lpIn");
+    document.getElementById("lpPick").addEventListener("click", function(){ inp.click(); });
+    inp.addEventListener("change", function(){
+      LP.picked = Array.prototype.slice.call(inp.files); inp.value = "";
+      document.getElementById("lpUpState").textContent = LP.picked.length + " file(s) chosen — not uploaded yet";
+      document.getElementById("lpUp").disabled = !LP.picked.length;
+    });
+    document.getElementById("lpUp").addEventListener("click", lpUpload);
+    document.getElementById("lpUse").addEventListener("click", lpUseFolder);
+    document.getElementById("lpPath").addEventListener("keydown", function(ev){ if(ev.key === "Enter") lpUseFolder(); });
+    document.getElementById("lpMode").addEventListener("change", lpPreflight);
+    document.getElementById("lpRef").addEventListener("input", lpPreflight);
+    document.getElementById("runBtn").addEventListener("click", lpRun);
+    lpPreflight();
+    mountStepper("lpBody");
+  }
+
+  function lpAccept(j){
+    LP.jobId = j.job_id; LP.files = j.files || [];
+    var jn = document.getElementById("jn");
+    if(jn && !jn.value.trim() && j.source) jn.value = String(j.source).split(/[\\/]/).filter(Boolean).pop() || "";
+    lpPreflight();
+  }
+  function lpUseFolder(){
+    var path = (document.getElementById("lpPath").value || "").trim(), st = document.getElementById("lpPathState");
+    if(!path || LP.busy) return;
+    LP.busy = true; LP.err = ""; st.textContent = "Reading the folder…";
+    fetch("/upload/from_path", {method:"POST", headers:{"Content-Type":"application/json"},
+                                body: JSON.stringify({path: path, input_type: "longpcr"})})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(j){ lpAccept(j); st.textContent = "linked · " + (j.total_mb || 0) + " MB"; })
+      .catch(function(e){ LP.err = "Folder not usable — " + (e.message || e); st.textContent = ""; })
+      .then(function(){ LP.busy = false; lpPreflight(); });
+  }
+  function lpUpload(){
+    if(!LP.picked.length || LP.busy) return;
+    LP.busy = true; LP.err = "";
+    var st = document.getElementById("lpUpState");
+    st.textContent = "Uploading…";
+    var fd = new FormData();
+    LP.picked.forEach(function(f){ fd.append("files", f, f.name); });
+    fetch("/upload", {method:"POST", body: fd})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(j){ lpAccept(j); st.textContent = "Uploaded · " + (j.files || []).length + " files"; })
+      .catch(function(e){ LP.err = "Upload failed — " + (e.message || e); st.textContent = "Upload failed"; })
+      .then(function(){ LP.busy = false; lpPreflight(); });
+  }
+  function lpPreflight(){
+    var fq = LP.files.filter(function(f){ return /\.(fastq|fq)(\.gz)?$/i.test(f); });
+    var xl = LP.files.filter(function(f){ return /\.xlsx$/i.test(f); });
+    var rf = LP.files.filter(function(f){ return /\.(fasta|fa|fna|fas)(\.gz)?$/i.test(f) && /ref|wild|wt/i.test(f); });
+    var mode = (document.getElementById("lpMode") || {}).value || "consensus";
+    var refTxt = ((document.getElementById("lpRef") || {}).value || "").trim();
+    var needRef = mode !== "consensus" && !refTxt && !rf.length;
+    var pre = document.getElementById("lpPre");
+    if(pre) pre.innerHTML = pf(LP.jobId ? fq.length > 0 : null, fq.length + " FASTQ file(s)", "No FASTQ in the input", "No reads yet")
+      + pf(LP.jobId ? xl.length > 0 : null, xl.length + " request form(s) — sample names and target sizes", "No request form: one target per sample, from the read lengths", "Request form — nothing yet")
+      + (mode !== "consensus" ? pf(!needRef, (rf.length ? rf.length + " reference FASTA" : "") + (rf.length && refTxt ? " + " : "") + (refTxt ? "accessions" : ""), "Reference mode needs an accession or a *ref*.fasta") : "");
+    var why = !LP.jobId ? "Choose the folder, or upload the reads." : !fq.length ? "No FASTQ file in the input." : needRef ? "Give a reference (accession or FASTA) for reference mode." : "";
+    var run = document.getElementById("runBtn"), msg = document.getElementById("runMsg");
+    if(run) run.disabled = !!why || LP.busy;
+    if(msg) msg.innerHTML = why ? esc(why) : "Ready — " + fq.length + " FASTQ into job <span class=\"mono\">" + esc(LP.jobId) + "</span>.";
+    var err = document.getElementById("runErr");
+    if(err) err.innerHTML = LP.err ? '<div class="note bad"><b>' + esc(LP.err) + '</b></div>' : "";
+  }
+  function lpRun(){
+    if(LP.busy || !LP.jobId) return;
+    var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "ONT-LPCR", sequencerType: "ont",
+             lpcr_variant_mode: document.getElementById("lpMode").value,
+             lpcr_references: (document.getElementById("lpRef").value || "").trim()};
+    Array.prototype.forEach.call(document.querySelectorAll("#lpBody [data-k]"), function(el){
+      var k = el.dataset.k, v = el.value;
+      if(k.charAt(0) === "_") return;
+      if(el.dataset.bool)                  p[k] = (v === "true");
+      else if(el.dataset.kind === "int" || el.dataset.kind === "num"){
+        var n = el.dataset.kind === "int" ? parseInt(v, 10) : parseFloat(v);
+        if(isFinite(n)) p[k] = n;          /* an emptied box keeps the default instead of posting null */
+      }
+      else                                 p[k] = v;
+    });
+    LP.busy = true; LP.err = "";
+    document.getElementById("runBtn").disabled = true;
+    document.getElementById("runMsg").textContent = "Starting…";
+    var jobId = LP.jobId;
+    fetch("/run/" + encodeURIComponent(jobId), {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(p)})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(){ LP.busy = false; return refreshJobs().then(function(){ go({name:"job", id:jobId}); }); })
+      .catch(function(e){ LP.busy = false; LP.err = "The backend refused this run — " + (e.message || e); lpPreflight(); });
+  }
+
+  function renderLpcrResults(id){
+    var listed = STATE.jobs.filter(function(j){ return j.job_id === id; })[0] || {job_id:id};
+    var enc = encodeURIComponent(id);
+    work.innerHTML = '<div class="dhdr"><button class="back" id="backBtn">'
+        + '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 6l-6 6 6 6"/></svg>'
+        + 'Back to the job</button></div>'
+      + '<div class="tophead"><div class="thl"><h2 class="ttl">' + esc(listed.job_name || id) + ' — Long-PCR target sequencing</h2>'
+      + '<p class="sub">One row per sample × PCR target. The delivery folder (Final_Report_All_Sets) holds every set and sample in the lab\'s layout.</p></div><div class="thr">'
+        + '<a class="btn" href="/results/' + enc + '/longpcr_report" target="_blank" rel="noopener">Report (new tab)</a>'
+        + '<a class="btn pri" href="/results/' + enc + '/longpcr_package">Download results (.zip)</a>'
+        + '<a class="btn" href="/download/' + enc + '">Everything (.zip)</a>'
+      + '</div></div><div id="lpTab"><div class="panel"><div class="skel">Loading…</div></div></div>';
+    document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
+    api("/results/" + enc + "/longpcr").then(function(D){
+      var box = document.getElementById("lpTab");
+      if(!box) return;
+      var st = D.head.indexOf("100x_Status");
+      var tr = D.rows.map(function(r){
+        return "<tr>" + r.map(function(v, i){
+          var t = typeof v === "number" && v % 1 ? v.toFixed(1) : String(v);
+          var cls = i === st ? (v === "PASS" ? ' style="color:var(--good,#0a7d34);font-weight:700"' : ' style="color:var(--bad,#b42318);font-weight:700"') : "";
+          return "<td" + cls + ">" + esc(t) + "</td>"; }).join("") + "</tr>"; }).join("");
+      var qc = (D.qc || []).map(function(r){ return "<tr>" + r.map(function(v){ return "<td>" + esc(String(v)) + "</td>"; }).join("") + "</tr>"; }).join("");
+      var files = (D.files || []).map(function(f){
+        return '<li><a href="/results/' + enc + '/longpcr_file?path=' + encodeURIComponent(f) + '">' + esc(f) + '</a></li>'; }).join("");
+      box.innerHTML = '<div class="panel"><div class="sechdr"><h3>Summary</h3><span class="hint">variants against: '
+          + esc(D.variant_mode) + ' · threshold ' + esc(String(D.depth_threshold)) + 'x · ' + D.rows.length + ' target(s)</span></div>'
+        + '<div style="overflow:auto"><table class="dtab"><thead><tr>' + D.head.map(function(h){ return "<th>" + esc(h) + "</th>"; }).join("")
+        + '</tr></thead><tbody>' + tr + '</tbody></table></div></div>'
+        + (qc ? '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>QC review</h3></div><div style="overflow:auto"><table class="dtab"><thead><tr>'
+          + ["Set", "Sample", "Target", "100x_Status", "QC_Flag", "Detail"].map(function(h){ return "<th>" + h + "</th>"; }).join("")
+          + '</tr></thead><tbody>' + qc + '</tbody></table></div></div>' : "")
+        + ((D.warnings || []).length ? '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Warnings</h3></div><ul style="padding:8px 30px">'
+          + D.warnings.map(function(w){ return "<li>" + esc(w) + "</li>"; }).join("") + '</ul></div>' : "")
+        + '<div class="panel" style="padding:0;overflow:hidden;margin-top:12px"><iframe src="/results/' + enc + '/longpcr_report" title="Long-PCR report" '
+        + 'style="width:100%;height:70vh;border:0;background:#fff;display:block"></iframe></div>'
+        + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Delivery files</h3><span class="hint">Final_Report_All_Sets — ' + (D.files || []).length + ' files</span></div>'
+        + '<ul class="mono" style="padding:8px 30px;max-height:320px;overflow:auto;font-size:12px">' + files + '</ul></div>';
+    }).catch(function(e){
+      var box = document.getElementById("lpTab");
+      if(box) box.innerHTML = '<div class="note bad">No long-PCR result — ' + esc(e.message || String(e)) + '</div>';
+    });
+  }
+
   function renderSangerResults(id){
     var listed = STATE.jobs.filter(function(j){ return j.job_id === id; })[0] || {job_id:id};
     var enc = encodeURIComponent(id);
@@ -10249,6 +10478,11 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '<button class="btn pri" id="wgDl">Download results</button>'
         + '<a class="btn" href="/download/' + enc + '">Everything (.zip)</a>'
       + '</div></div>'
+      /* v2.69: the sections below the report are far down the page — jump straight to them */
+      + '<div class="jumpbar"><span class="hint" style="align-self:center">Go to:</span>'
+        + [["wgTy", "dDDH from TYGS (DSMZ)"], ["wgRt", "Read-based taxonomy"], ["wgEx", "Typing trees, CARD and genome map"],
+           ["wgFiles", "Files"]].map(function(x){
+            return '<button class="btn" data-jump="' + x[0] + '">' + x[1] + ' ↓</button>'; }).join("") + '</div>'
       + '<div id="wgRepBox"></div><div id="wgDlBox"></div>'
       + '<div class="panel" style="padding:8px 12px;margin-bottom:8px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">'
         + '<label class="hint">Report of <select id="wgSmp"><option value="">every sample</option></select></label>'
@@ -10263,6 +10497,13 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '<div id="wgFiles"><div class="panel" style="margin-top:14px"><div class="skel">Listing files…</div></div></div>';
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
     document.getElementById("wgDl").addEventListener("click", function(){ openDownloadDialog(id, "wgDlBox"); });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-jump]"), function(b){
+      b.addEventListener("click", function(){
+        var el = document.getElementById(b.dataset.jump);
+        if(!el || !el.innerHTML.trim()){ b.disabled = true; b.title = "not part of this run"; return; }
+        el.scrollIntoView({behavior:"smooth", block:"start"});
+      });
+    });
     var wsel = document.getElementById("wgSmp"), wmap = document.getElementById("wgMap");
     function wgView(){
       var q = "?genome_map=" + encodeURIComponent(wmap.value) + (wsel.value ? "&sample=" + encodeURIComponent(wsel.value) : "");
@@ -10409,7 +10650,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0">' + keys.map(function(k){
             return '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-wgx="' + esc(k) + '"'
               + (pick && pick[k] ? " checked" : "") + (busy ? " disabled" : "") + '>' + esc(tools[k]) + '</label>'; }).join("") + '</div>'
-        + (treesOn ? '<div class="lab" style="margin:4px 0">MLST / core-gene tree</div><div class="segs" id="wgxScope">'
+        + (treesOn ? '<div class="lab" style="margin:4px 0">MLST / core-gene tree</div><div class="segs pick" id="wgxScope">'
             + [["sample", "One tree per sample"], ["together", "Ticked samples together in one tree"]].map(function(o){
                 return '<button class="btn' + (scope === o[0] ? " on" : "") + '" data-wgx-scope="' + o[0] + '"' + (busy ? " disabled" : "") + '>' + o[1] + '</button>'; }).join("")
             + '</div><div class="hint" style="margin:4px 0 8px">' + (scope === "together"
@@ -11946,6 +12187,11 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       ["Trees · CARD",   /CARD|MLST tree|Core-gene|COG|CGView|typing trees/i],
       ["Report",           /Writing tables|Building report|Rebuilding|^Complete$|^Done$/i]
     ],
+    "ONT-LPCR": [
+      ["Input",            /request forms|Reading/i],
+      ["Consensus · variants", /consensus, depth and variants/i],
+      ["Report",           /Summary workbooks|^Done$/i]
+    ],
     "SANGER": [
       ["Chromatograms",    /Reading the chromatograms|QC and merge/i],
       ["BLAST",            /BLAST/i],
@@ -12076,7 +12322,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.68.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.69.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
@@ -12345,6 +12591,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     STATE.license = L;
     var names = Array.isArray(L.pipelines) ? L.pipelines : [];
     names.forEach(function(n){ STATE.unlocked[n] = 1; });
+    if(STATE.unlocked["ONT-16S"]) STATE.unlocked["ONT-LPCR"] = 1;     /* Long-PCR comes with ONT 16S */
   }).catch(function(){
     STATE.license = null;
   }).then(function(){
