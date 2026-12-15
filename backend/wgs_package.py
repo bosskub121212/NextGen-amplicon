@@ -116,6 +116,46 @@ def _copy_tree(src: Path, dst: Path) -> None:
             _put(f, dst / f.relative_to(src))
 
 
+def contig_class_map(res: dict, sd: Path) -> tuple[dict, dict]:
+    """({contig: class}, {contig: BUSCO genes}) for the contig table and the G+C × depth plot."""
+    import wgs_qc_extra as WQ
+    bc = {}
+    if (sd / "busco").is_dir():
+        ft = next(iter(sorted((sd / "busco").rglob("full_table_busco_format.tsv"))), None) or \
+            next(iter(sorted((sd / "busco").rglob("full_table.tsv"))), None)
+        if ft:
+            bc = WQ.busco_contigs(ft)
+    mito = set((res.get("organelle") or {}).get("contigs") or []) | \
+        {c["contig"] for c in res.get("contigs") or [] if str(c.get("type", "")).startswith("mitochondrial")}
+    return WQ.contig_classes(res.get("contigs") or [], bc, mito), bc
+
+
+def write_methods(result_dir: Path, res: dict, dest: Path) -> list[list]:
+    """Software, versions, settings and databases of the run (summary.json) as a table; returns its rows."""
+    try:
+        sm = json.loads((Path(result_dir) / "summary.json").read_text())
+    except Exception:
+        sm = {}
+    rows = [["Software", k, str(v)] for k, v in sorted((sm.get("tool_versions") or {}).items())]
+    rows += [["Setting", k, str(v)] for k, v in (sm.get("settings") or {}).items() if v not in (None, "", False)]
+    rows += [["Database", k, str(v)] for k, v in (sm.get("databases") or {}).items() if v]
+    for k, lab in (("busco", "BUSCO lineage"), ("its", "ITS database"), ("lsu", "D1/D2 database")):
+        v = res.get(k) or {}
+        if v.get("lineage") or v.get("db"):
+            rows.append(["Database", lab, str(v.get("lineage") or v.get("db"))])
+    gn = res.get("genes") or {}
+    if gn.get("model"):
+        rows.append(["Setting", "AUGUSTUS gene model", gn["model"]])
+    sm_ = res.get("self_mapping") or {}
+    if sm_.get("preset"):
+        rows.append(["Setting", "reads → assembly (minimap2 -x)", sm_["preset"]])
+    rows.append(["Run", "pipeline version", str(sm.get("pipeline_version", ""))])
+    rows.append(["Run", "app version", str(sm.get("app_version", ""))])
+    rows.append(["Run", "date", str(sm.get("timestamp", ""))])
+    _tsv(dest, ["Kind", "Item", "Version / value"], rows)
+    return rows
+
+
 def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None = None) -> dict:
     """The sample's eight-folder package; returns {"dir", "folders", "files", "missing"}."""
     result_dir, out_dir = Path(result_dir), Path(out_dir)
@@ -186,7 +226,37 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
         _copy_tree(sd / "other_assembler", F["2.Assembly"] / "Other_assembler")
     if res.get("contigs"):
         keys = ["contig", "length", "gc", "depth", "circular", "type"]
-        _tsv(F["2.Assembly"] / "contigs.tsv", keys, [[c.get(k, "") for k in keys] for c in res["contigs"]])
+        if fungi:                      # v2.67: classes (BUSCO genes, mitochondrion, repeats) for fungi only
+            cls, bc = contig_class_map(res, sd)
+            _tsv(F["2.Assembly"] / "contigs.tsv", keys + ["class", "busco_genes"],
+                 [[c.get(k, "") for k in keys] + [cls.get(c["contig"], ""), bc.get(c["contig"], 0)]
+                  for c in res["contigs"]])
+        else:
+            _tsv(F["2.Assembly"] / "contigs.tsv", keys, [[c.get(k, "") for k in keys] for c in res["contigs"]])
+    # v2.67: reads mapped back to the assembly; the mitochondrial genome apart (fungi)
+    sm = res.get("self_mapping") or {}
+    if sm:
+        _tsv(F["2.Assembly"] / "read_mapping_to_assembly.tsv", ["Metric", "Value"],
+             [[k, sm.get(v, "")] for k, v in (
+                 ("Reads (primary)", "reads_total"), ("Reads mapped", "reads_mapped"), ("Mapped (%)", "mapped_pct"),
+                 ("Properly paired (%)", "properly_paired_pct"), ("Insert size, mean (bp)", "insert_mean"),
+                 ("Insert size, SD (bp)", "insert_sd"), ("Insert size, peak (bp)", "insert_peak"),
+                 ("Read length, mean (bp)", "read_length_mean"), ("Mismatch / error rate", "error_rate"),
+                 ("minimap2 preset", "preset")) if sm.get(v) not in (None, "")])
+        if (sd / "self_mapping").is_dir():
+            for f in sorted((sd / "self_mapping").glob("*.txt")):
+                _put(f, F["2.Assembly"] / "Read_mapping" / f.name)
+    org = res.get("organelle") or {}
+    if org.get("contigs") and take(f"{S}_mitochondrion.fasta", "2.Assembly", f"Mitochondrion/{S}_mitochondrion.fasta"):
+        _tsv(F["2.Assembly"] / "Mitochondrion" / "mitochondrion_summary.tsv", ["Metric", "Value"],
+             [["Contigs", ", ".join(org["contigs"])], ["Length (bp)", org.get("length", "")],
+              ["G+C (%)", org.get("gc", "")], ["Mean read depth (x)", org.get("mean_depth", "")],
+              ["Nuclear median depth (x)", org.get("nuclear_median_depth", "")],
+              ["Share of read bases (%)", org.get("read_share_pct", "")],
+              ["G+C of the reads, measured (%)", org.get("reads_gc", "")],
+              ["G+C of the reads, expected from the assembly (%)", org.get("expected_read_gc", "")],
+              ["G+C of the reads, expected without the mitochondrion (%)", org.get("expected_read_gc_nuclear", "")],
+              ["G+C of the assembly (%)", org.get("assembly_gc", "")]])
     # 3. completeness (bacteria: CheckM2; fungi: BUSCO genes with compleasm)
     take("checkm2/quality_report.tsv", "3.Completeness", "checkm2_quality_report.tsv")
     bu = res.get("busco") or {}
@@ -196,6 +266,19 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
                  ("Complete, single copy", "single"), ("Complete, duplicated", "duplicated"),
                  ("Fragmented", "fragmented"), ("Incomplete", "incomplete"), ("Missing", "missing"))]
              + [["Lineage", bu.get("lineage", ""), bu.get("n", "")]])
+        sets = res.get("busco_sets") or []
+        if sets:
+            _tsv(F["3.Completeness"] / "busco_all_sets.tsv",
+                 ["Lineage", "Input", "Complete (%)", "Single (%)", "Duplicated (%)", "Fragmented (%)", "Missing (%)",
+                  "BUSCO genes"],
+                 [[b.get("lineage", ""), "proteins (AUGUSTUS)" if b.get("mode") == "proteins" else "assembly",
+                   b.get("complete", ""), b.get("single", ""), b.get("duplicated", ""), b.get("fragmented", ""),
+                   b.get("missing", ""), b.get("n", "")] for b in sets])
+            for d in sorted(sd.glob("busco_*")):
+                if d.is_dir():
+                    hit = next(iter(sorted(d.rglob("summary.txt"))), None)
+                    if hit:
+                        _put(hit, F["3.Completeness"] / f"compleasm_summary_{d.name[len('busco_'):]}.txt")
         for f, dest in (("summary.txt", "compleasm_summary.txt"),
                         ("full_table_busco_format.tsv", "compleasm_full_table_busco_format.tsv"),
                         ("full_table.tsv", "compleasm_full_table.tsv")):
@@ -232,6 +315,17 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     if rows:
         _tsv(F["4.Taxonomy"] / "ITS" / "its_blast_hits.tsv",
              ["its_copy", "rank", "accession", "species", "strain", "identity", "query_coverage",
+              "alignment_length", "evalue", "type_material"], rows)
+    # fungi: D1/D2 of the 28S and its BLAST hits (v2.67)
+    take(f"{S}_D1D2.fasta", "4.Taxonomy", f"D1D2/{S}_D1D2.fasta")
+    lsu = res.get("lsu") or {}
+    rows = [[c.get("id", ""), i + 1, h.get("accession", ""), h.get("species", ""), h.get("strain", ""),
+             h.get("pident", ""), h.get("query_coverage", ""), h.get("alignment_length", ""), h.get("evalue", ""),
+             h.get("type_material", "")]
+            for c in lsu.get("copies") or [] for i, h in enumerate(c.get("hits") or [])]
+    if rows:
+        _tsv(F["4.Taxonomy"] / "D1D2" / "d1d2_blast_hits.tsv",
+             ["d1d2_copy", "rank", "accession", "species", "strain", "identity", "query_coverage",
               "alignment_length", "evalue", "type_material"], rows)
     for f in sorted((sd / "taxonomy").glob("*_tree.nwk")) + sorted((sd / "taxonomy").glob("*_alignment.fasta")):
         _put(f, F["4.Taxonomy"] / "Phylogeny" / f.name)
@@ -286,6 +380,10 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     if (sd / "mapping").is_dir():
         _copy_tree(sd / "mapping", F["8.readsMappingToRef"])
 
+    try:                                           # v2.67: versions, settings, databases of every step
+        write_methods(result_dir, res, root / "Methods_software_versions_settings.tsv")
+    except Exception:
+        pass
     files, missing = [], {}
     for f in folders:
         got = sorted(str(p.relative_to(root)) for p in F[f].rglob("*") if p.is_file())

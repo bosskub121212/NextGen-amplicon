@@ -179,6 +179,10 @@ def main():
         check("customer report: Nx / cumulative length and G+C x depth figures of the assembly",
               "Figure 2.1 Nx and cumulative length" in ch2 and "Figure 2.2 Each contig by G+C" in ch2
               and ch2.count("<polyline") >= 2 and "<circle" in ch2)
+        check("customer report: ANI bar chart with the 95–96 % boundary, and why so few genomes were compared",
+              "Figure 5.1 skani ANI of Y1" in ch2 and 'stroke-dasharray="4 3"' in ch2
+              and "Only 1 type-material genome of the genus could be compared" in ch2
+              and (Path(man2["dir"]) / "5.ANI").is_dir())
         check("customer report: warns of duplicated BUSCO genes / assembly not in the type genome (heterozygous or mixed)",
               "27.1 % of the BUSCO genes are present twice" in ch2 and "only 63 % of the assembly aligns" in ch2
               and "heterozygous diploid or hybrid" in ch2)
@@ -186,6 +190,116 @@ def main():
         check("synonyms (NCBI Taxonomy) in the report and identification.tsv",
               "(syn. <i>Saccharomyces italicus</i>)" in ch2 and "Synonyms (NCBI Taxonomy)" in idt
               and "Saccharomyces italicus" in idt, idt)
+        # ── v2.67: reads back to the assembly, mitochondrion, D1/D2, BUSCO sets, methods ─────────────────
+        import wgs_qc_extra as WQ
+        fs = WQ.parse_flagstat("14570584 + 0 in total (QC-passed reads + QC-failed reads)\n14570584 + 0 primary\n"
+                               "0 + 0 secondary\n14421006 + 0 mapped (98.97% : N/A)\n14421006 + 0 primary mapped (98.97% : N/A)\n"
+                               "14570584 + 0 paired in sequencing\n14102341 + 0 properly paired (96.79% : N/A)\n")
+        ss = WQ.parse_samtools_stats("SN\tinsert size average:\t352.4\nSN\tinsert size standard deviation:\t88.1\n"
+                                     "SN\taverage length:\t138\nSN\terror rate:\t2.345e-03\nIS\t300\t10\t10\t0\t0\n"
+                                     "IS\t340\t900\t900\t0\t0\nIS\t400\t200\t200\t0\t0\n")
+        check("reads back to the assembly: mapping rate, properly paired, insert size mean / SD / peak",
+              fs["mapped_pct"] == 98.97 and fs["properly_paired_pct"] == 96.79 and ss["insert_mean"] == 352.4
+              and ss["insert_sd"] == 88.1 and ss["insert_peak"] == 340 and ss["error_rate"] == 0.0023, (fs, ss))
+        ye = [{"contig": f"n{i}", "length": 150000, "gc": 62.8, "depth": 33} for i in range(150)] + [
+            {"contig": "m1", "length": 16951, "gc": 32.15, "depth": 4308}, {"contig": "m2", "length": 7818, "gc": 30.85,
+                                                                           "depth": 4349},
+            {"contig": "r1", "length": 92587, "gc": 56.84, "depth": 487}]
+        og = WQ.organelle(ye, 58.4)
+        check("mitochondrion: A+T-rich, many-copy contigs found; the reads' lower G+C explained (YE-1-like)",
+              og["contigs"] == ["m1", "m2"] and 30 < og["gc"] < 33 and abs(og["expected_read_gc"] - 58.4) < 2.5
+              and og["expected_read_gc_nuclear"] > 62 and og["read_share_pct"] > 5, og)
+        cl = WQ.contig_classes(ye + [{"contig": "x1", "length": 9000, "gc": 41.0, "depth": 30}], {"n0": 3}, {"m1", "m2"})
+        check("contig classes for the blob-style plot (BUSCO, mitochondrial, high-copy, off G+C)",
+              cl["n0"] == "nuclear (BUSCO genes)" and cl["n1"] == "nuclear" and cl["m1"] == "mitochondrial"
+              and cl["r1"] == "high-copy repeat" and cl["x1"] == "off G+C", cl)
+        ftab = tmp / "ft.tsv"
+        ftab.write_text("Gene\tStatus\tSequence\tGene Start\tGene End\n1at4751\tSingle\tc7\t1\t9\n"
+                        "2at4751\tDuplicated\tc7\t1\t9\n2at4751\tDuplicated\tc9\t1\t9\n3at4751\tMissing\t\t\t\n")
+        check("BUSCO genes per contig (compleasm full table)", WQ.busco_contigs(ftab) == {"c7": 2, "c9": 1},
+              WQ.busco_contigs(ftab))
+        seq28 = "ACGT" * 400
+        d12 = WF.extract_d1d2([{"name": "28S_rRNA", "contig": "c1", "start": 101, "end": 1500, "strand": "+"},
+                               {"name": "28S_rRNA", "contig": "c2", "start": 1, "end": 1400, "strand": "-"}],
+                              {"c1": "N" * 100 + seq28, "c2": seq28}, "Y1")
+        check("D1/D2: the 5' end of each 28S (650 bp), both strands, identical copies once",
+              len(d12) == 1 and len(d12[0][1]) == 650 and d12[0][0].startswith("Y1_D1D2_1 c1:101-750(+)"), d12)
+        d5 = WF.extract_d1d2([{"name": "28S_rRNA", "contig": "c3", "start": 1, "end": 900, "strand": "+"},
+                              {"name": "28S_rRNA", "contig": "c4", "start": 50, "end": 1600, "strand": "-"}],
+                             {"c3": seq28[:1000], "c4": seq28}, "Y1")
+        check("D1/D2: a 28S cut at its 5' end by the contig edge (either strand) is skipped, not an inner piece",
+              d5 == [], d5)
+        bac = [{"contig": "chr", "length": 4_800_000, "gc": 50.5, "depth": 60},
+               {"contig": "p1", "length": 4000, "gc": 44.0, "depth": 900},
+               {"contig": "p2", "length": 3000, "gc": 43.0, "depth": 700},
+               {"contig": "p3", "length": 2000, "gc": 42.0, "depth": 500}]
+        med, _gc = WQ.nuclear_stats(bac)
+        cb = WQ.contig_classes(bac, {}, set())
+        check("depth median weighted by length: one big chromosome + small high-copy contigs → the chromosome's depth",
+              med == 60 and cb["chr"] == "nuclear", (med, cb))
+        _ft, _rn = WF.H.find_tool, WF.H.run
+        try:
+            def _fake_run(tool, argv, logf, **kw):
+                o = Path(argv[argv.index("-o") + 1])
+                (o / "summary.txt").write_text("## lineage: basidiomycota_odb12\nS:90.00%, 1600\nD:1.00%, 18\n"
+                                               "F:2.00%, 35\nI:0.00%, 0\nM:7.00%, 120\nN:1773\n")
+                return 0
+            WF.H.find_tool, WF.H.run = (lambda n: "compleasm"), _fake_run
+            faa = tmp / "p.faa"
+            faa.write_text(">a\nMK\n")
+            pr = WF.run_compleasm_protein(faa, tmp / "bp", "basidiomycota", 2, tmp / "lib", tmp / "bp.log")
+        finally:
+            WF.H.find_tool, WF.H.run = _ft, _rn
+        check("compleasm protein: the lineage label read from summary.txt ('## lineage:')",
+              pr.get("lineage") == "basidiomycota_odb12" and pr.get("mode") == "proteins", pr)
+        psrc = (ROOT / "backend" / "ont_wgs_pipeline.py").read_text()
+        check("self-mapping cache: keyed on the read QC too, and only a successful count is kept",
+              '"selfmap-2", qsig' in psrc and 'if smr.get("mapped_pct") is not None:' in psrc
+              and "samtools sort" not in (ROOT / "backend" / "wgs_qc_extra.py").read_text())
+        check("BUSCO lineage of the phylum from NCBI Taxonomy (offline: none)",
+              WF.PHYLUM_LINEAGES["Basidiomycota"] == "basidiomycota")
+        r3 = json.loads((sd / "result.json").read_text())
+        r3.update({"self_mapping": dict(fs, **ss, preset="sr"), "organelle": WQ.organelle(r3["contigs"], 39.0),
+                   "lsu": {"db": "NCBI LSU (web)", "copies": [{"id": "Y1_D1D2_1", "length": 650, "hits": [
+                       {"accession": "NG_042629.1", "species": "Saccharomyces cerevisiae", "strain": "CBS 1171",
+                        "pident": 100.0, "query_coverage": 100, "type_material": True}]}]},
+                   "busco_sets": [dict(r3["busco"], mode="genome", lineage="fungi_odb12"),
+                                  {"lineage": "ascomycota_odb12", "mode": "genome", "complete": 97.1, "single": 96.0,
+                                   "duplicated": 1.1, "fragmented": 1.0, "missing": 1.9, "n": 1700},
+                                  {"lineage": "fungi_odb12", "mode": "proteins", "complete": 92.0, "single": 91.0,
+                                   "duplicated": 1.0, "fragmented": 3.0, "missing": 5.0, "n": 1122}]})
+        r3["organelle"]["contigs"] = ["c1"]
+        (sd / "result.json").write_text(json.dumps(r3))
+        (sd / f"{S}_mitochondrion.fasta").write_text(">c1\nACGT\n")
+        (sd / f"{S}_D1D2.fasta").write_text(">Y1_D1D2_1\nACGT\n")
+        man3 = WP.build_package(res_dir, S, tmp / "pkg3")
+        ch3 = WC.build_html(res_dir, S, Path(man3["dir"]))
+        f3 = set(man3["files"])
+        root3 = Path(man3["dir"])
+        check("package: read mapping table, mitochondrion FASTA + summary, D1/D2 FASTA + hits, BUSCO sets, methods",
+              "2.Assembly/read_mapping_to_assembly.tsv" in f3 and f"2.Assembly/Mitochondrion/{S}_mitochondrion.fasta" in f3
+              and "2.Assembly/Mitochondrion/mitochondrion_summary.tsv" in f3 and f"4.Taxonomy/D1D2/{S}_D1D2.fasta" in f3
+              and "4.Taxonomy/D1D2/d1d2_blast_hits.tsv" in f3 and "3.Completeness/busco_all_sets.tsv" in f3
+              and (root3 / "Methods_software_versions_settings.tsv").exists()
+              and "class" in (root3 / "2.Assembly" / "contigs.tsv").read_text().splitlines()[0], sorted(f3))
+        check("report: reads mapped back (rate, insert size), mitochondrion and the reads' G+C, D1/D2 table, BUSCO "
+              "sets incl. proteome, methods table",
+              "Reads mapped back to the assembly" in ch3 and "98.97 %" in ch3 and "352 ± 88 bp" in ch3
+              and "Mitochondrial genome and the G+C of the reads" in ch3 and "D1/D2 domains of the 28S" in ch3
+              and "NG_042629.1" in ch3 and "proteins (AUGUSTUS)" in ch3 and "ascomycota_odb12" in ch3
+              and "Methods: software, versions, settings and databases" in ch3 and "Kurtzman CP" in ch3, ch3[-600:])
+        rb = json.loads((sd / "result.json").read_text())
+        (sd / "result.json").write_text(json.dumps(dict(rb, kingdom="bacteria")))
+        man4 = WP.build_package(res_dir, S, tmp / "pkg4")
+        (sd / "result.json").write_text(json.dumps(rb))
+        check("bacteria: contigs.tsv without the fungal class columns",
+              "class" not in (Path(man4["dir"]) / "2.Assembly" / "contigs.tsv").read_text().splitlines()[0])
+        src = (ROOT / "backend" / "ont_wgs_pipeline.py").read_text()
+        check("pipeline: D1/D2 after the ITS, reads back to the assembly after QUAST, mitochondrion apart, the "
+              "phylum's BUSCO set and compleasm protein on the AUGUSTUS proteins",
+              all(x in src for x in ("WF.extract_d1d2(feats, seqs_by_contig, S)", "WQ.self_mapping(map_reads, map_reads2",
+                                     "WQ.organelle(contigs, rgc)", "WF.phylum_lineage(genus)",
+                                     "WF.run_compleasm_protein(faa")))
         check("taxsyn: synonyms parsed from NCBI's XML — newest first, no subspecies of another species",
               taxsyn.parse_taxon_xml("<TaxaSet><Taxon><ScientificName>Hansenula anomala</ScientificName><OtherNames>"
                                      "<Synonym>Pichia anomala (E.C. Hansen) Kurtzman, 1984</Synonym>"

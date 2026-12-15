@@ -72,6 +72,7 @@ REFS = {
     "blast": "Camacho C, Coulouris G, Avagyan V, et al. (2009). BLAST+: architecture and applications. BMC Bioinformatics 10:421.",
     "its_refseq": "Schoch CL, Robbertse B, Robert V, et al. (2014). Finding needles in haystacks: linking scientific names, reference specimens and molecular data for Fungi. Database 2014:bau061.",
     "schoch2012": "Schoch CL, Seifert KA, Huhndorf S, et al. (2012). Nuclear ribosomal internal transcribed spacer (ITS) region as a universal DNA barcode marker for Fungi. PNAS 109:6241–6246.",
+    "kurtzman1998": "Kurtzman CP, Robnett CJ. (1998). Identification and phylogeny of ascomycetous yeasts from analysis of nuclear large subunit (26S) ribosomal DNA partial sequences. Antonie van Leeuwenhoek 73:331–371.",
     "vu2019": "Vu D, Groenewald M, de Vries M, et al. (2019). Large-scale generation and analysis of filamentous fungal DNA barcodes boosts coverage for kingdom fungi and reveals thresholds for fungal species and higher taxon delimitation. Studies in Mycology 92:135–154.",
     "gbdp": "Meier-Kolthoff JP, Auch AF, Klenk HP, Göker M. (2013). Genome sequence-based species delimitation with confidence intervals and improved distance functions. BMC Bioinformatics 14:60.",
 }
@@ -278,7 +279,7 @@ def svg_cumulative(lengths, w=320, h=230) -> str:
     return "".join(o)
 
 
-def svg_gc_depth(contigs, w=640, h=260) -> str:
+def svg_gc_depth(contigs, w=640, h=260, classes: dict | None = None) -> str:
     """Contigs by G+C and read depth (circle area ~ length): one genome is one cloud; a second cloud is a second
     organism (other G+C) or duplicated haplotypes / plasmids (same G+C, other depth)."""
     cs = [c for c in contigs if c.get("length") and c.get("gc") not in (None, "") and c.get("depth") not in (None, "")]
@@ -295,12 +296,27 @@ def svg_gc_depth(contigs, w=640, h=260) -> str:
     _axes(o, pl, pt, W, H, [(k / ((g1 - g0) / 5), f"{g0 + 5 * k}") for k in range(int((g1 - g0) / 5) + 1)],
           [(k / 4, f"{dmax * k / 4:g}") for k in range(5)], "G+C (%)", "Read depth (x)", w, h)
     big = max(int(c["length"]) for c in cs)
+    import wgs_qc_extra as WQ
+    classes = classes or {}
     for c in sorted(cs, key=lambda c: -int(c["length"])):
         x = pl + W * (float(c["gc"]) - g0) / (g1 - g0)
         y = pt + H - H * min(1.0, float(c["depth"]) / dmax)
         r = 1.2 + 9 * math.sqrt(int(c["length"]) / big)
-        o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" fill="{ACC}" fill-opacity=".35" stroke="{ACC}" '
+        col = WQ.CLASS_COLOURS.get(classes.get(c.get("contig", "")), ACC)
+        o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" fill="{col}" fill-opacity=".4" stroke="{col}" '
                  f'stroke-width=".4"/>')
+    if classes:                                   # legend: the classes present, with their share of the assembly
+        bylen = {}
+        for c in cs:
+            k = classes.get(c.get("contig", ""))
+            if k:
+                bylen[k] = bylen.get(k, 0) + int(c["length"])
+        tot = sum(bylen.values()) or 1
+        lx, ly = pl + 8, pt + 10
+        for i, k in enumerate(k for k in WQ.CLASS_COLOURS if k in bylen):
+            o.append(f'<rect x="{lx}" y="{ly + i * 13 - 7}" width="9" height="9" fill="{WQ.CLASS_COLOURS[k]}" '
+                     f'fill-opacity=".7"/><text x="{lx + 13}" y="{ly + i * 13 + 1}" fill="{INK}" font-size="8.5">'
+                     f'{esc(k)} — {bylen[k] / 1e6:.2f} Mb ({100 * bylen[k] / tot:.1f} %)</text>')
     o.append("</svg>")
     return "".join(o)
 
@@ -495,6 +511,8 @@ def s_assembly(S, res, root, used) -> str:
                       "t narrow"))
         o.append('<p class="cap">Table 1. Assembly statistics (computed by the app in the way QUAST reports them).</p>')
     o.append(_assembly_figures(S, res, fa, root))
+    if (res.get("self_mapping") or {}).get("mapped_pct") is not None:
+        used.update({"minimap2", "samtools"})
     return "".join(o) + results("2.Assembly")
 
 
@@ -517,7 +535,12 @@ def _assembly_figures(S, res, fa, root) -> str:
                 lengths.append(cur)
         except OSError:
             return ""
-    nx, cu, gd = svg_nx(lengths), svg_cumulative(lengths), svg_gc_depth(cs)
+    classes = {}
+    ct = root / "2.Assembly" / "contigs.tsv"
+    for r in _read_tsv(ct):
+        if r.get("class"):
+            classes[r["contig"]] = r["class"]
+    nx, cu, gd = svg_nx(lengths), svg_cumulative(lengths), svg_gc_depth(cs, classes=classes)
     for sv, n in ((nx, "Nx_plot.png"), (cu, "cumulative_length_plot.png"), (gd, "gc_depth_plot.png")):
         save_png(sv, root / "2.Assembly" / "Figures" / n)
     o = []
@@ -525,10 +548,63 @@ def _assembly_figures(S, res, fa, root) -> str:
         o.append(f'<div class="fig fig2">{nx}{cu}</div><p class="cap">Figure 2.1 Nx and cumulative length of the '
                  f'{len(lengths):,} contigs (as QUAST draws them): a few long contigs give a high, flat Nx curve.</p>')
     if gd:
-        o.append(_fig(gd, "Figure 2.2 Each contig by G+C content and read depth (circle area ~ length). One genome is "
-                          "one cloud; a second cloud at another G+C is a second organism, at the same G+C but another "
-                          "depth duplicated haplotypes, repeats or plasmids."))
+        o.append(_fig(gd, "Figure 2.2 Each contig by G+C content and read depth (circle area ~ length)" + (
+            ", coloured by what it is: nuclear contigs carrying BUSCO genes, other nuclear contigs, the mitochondrial "
+            "genome, high-copy repeats (≥ 5× the median depth), low coverage (< 0.3×) and contigs ≥ 8 points off the "
+            "nuclear G+C without BUSCO genes — what a contaminant looks like" if classes else "")
+            + ". One genome is one cloud; a second cloud at another G+C is a second organism, at the same G+C but "
+              "another depth duplicated haplotypes, repeats or plasmids."))
+    o.append(_self_mapping_html(res))
+    o.append(_organelle_html(S, res))
     return "".join(o)
+
+
+def _self_mapping_html(res) -> str:
+    sm = res.get("self_mapping") or {}
+    if not sm or sm.get("mapped_pct") is None:
+        return ""
+    rows = [[k, v] for k, v in (
+        ("Reads mapped back to the assembly", f"{_i(sm.get('reads_mapped'))} of {_i(sm.get('reads_total'))} "
+                                              f"({_f(sm.get('mapped_pct'))} %)"),
+        ("Properly paired", f"{_f(sm.get('properly_paired_pct'))} %" if sm.get("properly_paired_pct") is not None else ""),
+        ("Insert size (mean ± SD)", f"{_f(sm.get('insert_mean'), 0)} ± {_f(sm.get('insert_sd'), 0)} bp"
+                                    if sm.get("insert_mean") else ""),
+        ("Insert size (peak)", f"{_i(sm.get('insert_peak'))} bp" if sm.get("insert_peak") else ""),
+        ("Mean mapped read length", f"{_f(sm.get('read_length_mean'), 0)} bp" if sm.get("read_length_mean") else ""),
+        ("Mismatch rate", f"{100 * float(sm['error_rate']):.2f} %" if sm.get("error_rate") is not None else "")) if v]
+    return ("<h3>Reads mapped back to the assembly</h3>"
+            "<p>The trimmed reads were mapped to the assembly with minimap2 (-x " + esc(sm.get("preset", "")) + ") and "
+            "counted with samtools flagstat / stats: how much of the sequencing data the assembly explains, and the "
+            "insert size of the library as the read pairs lie on the genome.</p>"
+            + _tbl(["Metric", "Value"], [[esc(a), esc(b)] for a, b in rows], "t narrow")
+            + "<p class='cap'>Table 2. Reads mapped back to the assembly (2.Assembly/read_mapping_to_assembly.tsv).</p>")
+
+
+def _organelle_html(S, res) -> str:
+    org = res.get("organelle") or {}
+    if not org or res.get("kingdom") != "fungi":
+        return ""
+    o = ["<h3>Mitochondrial genome and the G+C of the reads</h3>"]
+    if org.get("contigs"):
+        o.append(f"<p>{len(org['contigs'])} contig(s) ({', '.join(esc(c) for c in org['contigs'][:6])}; "
+                 f"{_i(org.get('length'))} bp) have a G+C of {_f(org.get('gc'))} % — far below the nuclear "
+                 f"{_f(org.get('assembly_gc'))} % — and a read depth of {_f(org.get('mean_depth'), 0)}x, "
+                 f"{_f((org.get('mean_depth') or 0) / max(1, org.get('nuclear_median_depth') or 1), 0)} times the nuclear "
+                 f"{_f(org.get('nuclear_median_depth'), 0)}x: the mitochondrial genome (fungal mtDNA is A+T-rich and "
+                 f"present in many copies per cell). They are delivered apart in 2.Assembly/Mitochondrion/ and make up "
+                 f"{_f(org.get('read_share_pct'))} % of the read bases.</p>")
+    rg, ea, en = org.get("reads_gc"), org.get("expected_read_gc"), org.get("expected_read_gc_nuclear")
+    if rg is not None and ea is not None:
+        o.append(f"<p>The reads have {_f(rg)} % G+C, the assembly {_f(org.get('assembly_gc'))} %. Weighting every contig "
+                 f"by its length and read depth gives the G+C the reads should have: {_f(ea)} % with the mitochondrial "
+                 f"contigs" + (f", {_f(en)} % without them" if en is not None and org.get("contigs") else "") + ". "
+                 + ("The difference between reads and assembly is explained by the high-copy, A+T-rich mitochondrial "
+                    "DNA, not by contamination." if org.get("contigs") and abs(ea - rg) < abs(org.get("assembly_gc", ea) - rg)
+                    else "Reads and assembly agree within what sequencing bias explains."
+                    if abs(ea - rg) <= 2 else
+                    "The reads remain richer in A+T than the assembly explains: unassembled sequence (repeats, organelle "
+                    "or contaminating DNA) — see Figure 2.2 and the read mapping rate.") + "</p>")
+    return "".join(o) if len(o) > 1 else ""
 
 
 def s_completeness(S, res, root, used) -> str:
@@ -561,6 +637,16 @@ def s_completeness_fungi(S, res, root, used) -> str:
                    if bu.get(v) is not None], "t narrow"))
     o.append("<p class='m'>Complete (S + D) ≥ 95 % is a near-complete genome. More than ~10 % duplicated points to a "
              "mixed culture, a diploid or hybrid genome assembled as two haplotypes, or a genome duplication.</p>")
+    sets = res.get("busco_sets") or []
+    if len(sets) > 1:
+        o.append("<p>Completeness on every BUSCO set run — the whole kingdom and the isolate's own phylum, on the "
+                 "assembly (compleasm: miniprot + hmmsearch) and on the predicted proteins (compleasm protein):</p>")
+        o.append(_tbl(["Lineage", "Input", "Complete %", "Single %", "Duplicated %", "Fragmented %", "Missing %", "Genes"],
+                      [[esc(b.get("lineage", "")), "proteins (AUGUSTUS)" if b.get("mode") == "proteins" else "assembly",
+                        _f(b.get("complete")), _f(b.get("single")), _f(b.get("duplicated")), _f(b.get("fragmented")),
+                        _f(b.get("missing")), _i(b.get("n"))] for b in sets], "t"))
+        o.append("<p class='cap'>Table 3.2 BUSCO completeness by set (3.Completeness/busco_all_sets.tsv). odb12 is the "
+                 "current BUSCO release of these sets (odb10 is the previous one).</p>")
     w = genome_warning(res)
     if w:
         o.append(f'<div class="warn"><b>Note.</b> {w}</div>')
@@ -638,6 +724,23 @@ def s_taxonomy_fungi(S, res, sd, root, used) -> str:
         o.append("<p>No complete ITS region was found in the assembly (the rDNA array is often collapsed or broken in "
                  "an assembly); the identification rests on the genome comparison.</p>")
     o.append(results("4.Taxonomy/ITS"))
+    lsu = res.get("lsu") or {}
+    if lsu.get("copies"):
+        used.update({"blast", "kurtzman1998"})
+        o.append("<h3>D1/D2 domains of the 28S (LSU) rDNA</h3>")
+        o.append(f"<p>The 5' end of the 28S gene (D1/D2 domains, ~600 bp, the region of primers NL1 / NL4) was cut "
+                 f"from the assembly and searched with BLAST against {esc(lsu.get('db', ''))}. D1/D2 is the second "
+                 "barcode of yeasts: strains of one species differ by ≤ 1 % (≥ 99 % identity; Kurtzman & Robnett 1998).</p>")
+        c = lsu["copies"][0]
+        rows = [[esc(h.get("accession", "")), ital(h.get("species", "")) + (f" {esc(h['strain'])}" if h.get("strain") else "")
+                 + (" [T]" if h.get("type_material") else ""), _f(h.get("pident")), _f(h.get("query_coverage"), 0)]
+                for h in (c.get("hits") or [])[:10]]
+        o.append(_tbl(["Accession", "Organism", "Identity %", "Coverage %"], rows, "t tiny"))
+        o.append(f"<p class='cap'>Table 4.3 Closest D1/D2 sequences ({esc(c.get('id', ''))}, {_i(c.get('length'))} bp); "
+                 "[T] = type material.</p>")
+        o.append(results("4.Taxonomy/D1D2"))
+    elif rr.get("n28S"):
+        o.append("<p>A 28S gene was found but its D1/D2 end was not assembled in full (< 300 bp).</p>")
     # genome tree with type material
     o.append("<h3>Phylogenetic tree</h3>")
     from wgs_report import svg_tree
@@ -863,7 +966,46 @@ def s_ani(S, res, root, used) -> str:
     if "skani_ani" in have:
         notes.append("skani: sparse-chaining ANI")
     o.append("<p class='m'>" + esc(". ".join(notes)) + ". Species threshold: ANI ≥ 95–96 %.</p>")
+    key = next((k for k in ("anib", "skani_ani", "anim") if k in have), None)
+    if key:
+        lab = {"anib": "ANIb", "skani_ani": "skani ANI", "anim": "ANIm"}[key]
+        sv = svg_ani_bars([(f"{t.get('organism', '')} {t.get('strain') or ''}".strip(), t.get(key)) for t in ts], lab)
+        save_png(sv, root / "5.ANI" / "ani_type_strains.png")
+        o.append(_fig(sv, f"Figure 5.1 {esc(lab)} of {esc(S)} to each type-material genome compared; dashed lines: the "
+                          "species boundary (95–96 %)."))
+    if len(ts) < 3:
+        o.append(f"<p class='m'>Only {len(ts)} type-material genome{'s' if len(ts) != 1 else ''} of the genus could be "
+                 "compared: NCBI holds few type-material assemblies for it. The identification rests on this "
+                 "comparison and the marker gene (16S / ITS).</p>")
     return "".join(o) + results("5.ANI")
+
+
+def svg_ani_bars(rows, lab="ANI", w=640) -> str:
+    """Horizontal bars, one per genome, with the species boundary at 95 and 96 %."""
+    rows = [(n, float(v)) for n, v in rows if v not in (None, "")]
+    if not rows:
+        return ""
+    lo = min(90.0, math.floor(min(v for _, v in rows) / 5) * 5)
+    pl, pr, pt, pb, bh = 230, 40, 24, 34, 18
+    W, H = w - pl - pr, bh * len(rows) + 8
+    h = pt + H + pb
+    o = _svg_open(w, h, f"{lab} to type-material genomes")
+    span = 100 - lo
+    X = lambda v: pl + W * (min(100.0, max(lo, v)) - lo) / span
+    _axes(o, pl, pt, W, H, [((v - lo) / span, f"{v:g}") for v in range(int(lo), 101, 5 if span > 20 else 2)], [],
+          f"{lab} (%)", "", w, h)
+    for i, (n, v) in enumerate(rows):
+        y = pt + 4 + i * bh
+        col = ACC if v >= 95 else "#c0c4cc"
+        o.append(f'<rect x="{pl}" y="{y}" width="{X(v) - pl:.1f}" height="{bh - 5}" fill="{col}"/>'
+                 f'<text x="{pl - 6}" y="{y + bh - 8}" text-anchor="end" font-style="italic" fill="{INK}">'
+                 f'{esc(n[:42])}</text><text x="{X(v) + 4:.1f}" y="{y + bh - 8}" fill="{INK}">{v:.2f}</text>')
+    for t in (95, 96):
+        if t > lo:
+            o.append(f'<line x1="{X(t):.1f}" y1="{pt}" x2="{X(t):.1f}" y2="{pt + H}" stroke="#d62728" '
+                     f'stroke-dasharray="4 3"/>')
+    o.append("</svg>")
+    return "".join(o)
 
 
 def s_annotation(S, res, sd, root, used) -> str:
@@ -1093,6 +1235,29 @@ table.t th { background: #f2f2f2; } table.tiny { font-size: 7.6pt; } table.narro
 """
 
 
+def s_methods(S, res, result_dir, root) -> str:
+    """Software, versions, settings and databases of every step (also Methods_software_versions_settings.tsv)."""
+    try:
+        rows = WP.write_methods(result_dir, res, Path(root) / "Methods_software_versions_settings.tsv")
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    sw = [r for r in rows if r[0] == "Software"]
+    db = [r for r in rows if r[0] == "Database"]
+    st = [r for r in rows if r[0] in ("Setting", "Run")]
+    o = ['<h2>Methods: software, versions, settings and databases</h2>',
+         "<p>Every program and database the analysis used, with its version and the settings of the run "
+         "(Methods_software_versions_settings.tsv).</p>"]
+    if sw:
+        o.append(_tbl(["Software", "Version"], [[esc(a), esc(b)] for _, a, b in sw], "t tiny"))
+    if db:
+        o.append(_tbl(["Database", "Version / file"], [[esc(a), esc(b)] for _, a, b in db], "t tiny"))
+    if st:
+        o.append(_tbl(["Setting", "Value"], [[esc(a), esc(b)] for _, a, b in st], "t tiny"))
+    return "".join(o)
+
+
 def build_html(result_dir: Path, sample: str, root: Path, tygs: dict | None = None) -> str:
     _ROOT[0] = root
     sd = Path(result_dir) / "samples" / sample
@@ -1117,6 +1282,7 @@ def build_html(result_dir: Path, sample: str, root: Path, tygs: dict | None = No
                 s_completeness(sample, res, root, used), s_taxonomy(sample, res, sd, root, used, tygs),
                 s_ani(sample, res, root, used), s_annotation(sample, res, sd, root, used), s_amr(sample, res, root, used),
                 s_mapping(sample, res, root, used)]
+    body.append(s_methods(sample, res, result_dir, root))
     order = list(REFS)
     refs = [REFS[k] for k in order if k in used]
     body.append('<h2>Reference</h2><ol class="m">' + "".join(f"<li>{esc(r)}</li>" for r in refs) + "</ol>")

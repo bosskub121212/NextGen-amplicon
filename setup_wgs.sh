@@ -534,12 +534,28 @@ if [[ $DO_DBS == 1 ]]; then
     fi
   fi
   [[ -s "$ITSD/ITS_RefSeq_Fungi.nsq" || -s "$ITSD/ITS_RefSeq_Fungi.ndb" ]] && register its_refseq "$ITSD/ITS_RefSeq_Fungi"
+  # NCBI LSU (28S) rRNA of eukaryotes — the D1/D2 barcode of fungal isolates offline (v2.67; else web BLAST)
+  LSUD="$WGS_DB/lsu"
+  if [[ -s "$LSUD/LSU_eukaryote_rRNA.nsq" || -s "$LSUD/LSU_eukaryote_rRNA.ndb" ]]; then
+    ok "NCBI LSU (28S) rRNA present"
+  else
+    mkdir -p "$LSUD"
+    if fetch "https://ftp.ncbi.nlm.nih.gov/blast/db/LSU_eukaryote_rRNA.tar.gz" "$LSUD/LSU_eukaryote_rRNA.tar.gz" \
+       && tar -xzf "$LSUD/LSU_eukaryote_rRNA.tar.gz" -C "$LSUD"; then
+      rm -f "$LSUD/LSU_eukaryote_rRNA.tar.gz"; ok "NCBI LSU (28S) rRNA ready"
+    else
+      warn "NCBI LSU (28S) download failed — the D1/D2 goes to NCBI web BLAST instead"
+    fi
+  fi
+  [[ -s "$LSUD/LSU_eukaryote_rRNA.nsq" || -s "$LSUD/LSU_eukaryote_rRNA.ndb" ]] && register lsu_eukaryote "$LSUD/LSU_eukaryote_rRNA"
   # BUSCO fungi set for compleasm (narrower lineages download on first use)
   if has ngamp-fungi compleasm; then
     mkdir -p "$WGS_DB/busco_lineages"
-    if ls -d "$WGS_DB"/busco_lineages/fungi_odb* >/dev/null 2>&1; then ok "BUSCO fungi set present"
-    else "$(env_bin ngamp-fungi compleasm)" download fungi -L "$WGS_DB/busco_lineages" >/dev/null 2>&1 \
-         && ok "BUSCO fungi set ready" || warn "BUSCO fungi set download failed — compleasm fetches it at run time"; fi
+    for lin in fungi ascomycota basidiomycota; do        # the kingdom and the two big phyla (v2.67)
+      if ls -d "$WGS_DB"/busco_lineages/${lin}_odb* >/dev/null 2>&1; then ok "BUSCO $lin set present"
+      else "$(env_bin ngamp-fungi compleasm)" download $lin -L "$WGS_DB/busco_lineages" >/dev/null 2>&1 \
+           && ok "BUSCO $lin set ready" || warn "BUSCO $lin set download failed — compleasm fetches it at run time"; fi
+    done
   fi
   # COG / CDD resources for COGclassifier (≈ 600 MB; the pipeline would fetch them on first use —
   # downloaded here, by classifying one protein, so an offline machine has them)

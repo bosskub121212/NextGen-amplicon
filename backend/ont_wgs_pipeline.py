@@ -77,8 +77,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wgs_taxonomy as WT  # noqa: E402
 import wgs_extras as WX  # noqa: E402
 import wgs_fungi as WF  # noqa: E402
+import wgs_qc_extra as WQ  # noqa: E402
 import wgs_assemblers as WA  # noqa: E402
-WF.bind(sys.modules[__name__])          # wgs_fungi uses this module's find_tool / run / warn
+WF.bind(sys.modules[__name__])
+WQ.bind(sys.modules[__name__])          # wgs_fungi uses this module's find_tool / run / warn
 
 __version__ = "1.3.0"
 
@@ -1864,6 +1866,21 @@ def fungal_identification(S, asm, seqs_by_contig, res, args, dbp, sdir, wdir, lo
         warn(f"[{S}] no ITS region found in the assembly (rDNA not assembled) — species from the genome "
              "comparison only")
     res["its"] = {k: v for k, v in itsr.items() if k != "best"}
+    # D1/D2 of the 28S: the second fungal barcode (v2.67)
+    d1d2 = WF.extract_d1d2(feats, seqs_by_contig, S)
+    if d1d2:
+        write_fasta(sdir / f"{S}_D1D2.fasta", d1d2)
+        P(0.76, "Identifying the D1/D2 (28S) rDNA (BLAST)")
+        lsu = WF.classify_lsu(d1d2, dbp, _wgs_db_root(args), wdir / "lsu", args.threads)
+        res["lsu"] = {k: v for k, v in lsu.items() if k != "best"}
+        lb = (lsu.get("best") or {})
+        if lb.get("top"):
+            res["lsu"]["call"] = (lb.get("identification") or {}).get("call", "")
+            res["lsu"]["level"] = (lb.get("identification") or {}).get("level", "")
+            res["lsu"]["top"] = {k: lb["top"].get(k) for k in ("accession", "species", "strain", "pident",
+                                                                "query_coverage", "type_material", "title")}
+    else:
+        res["lsu"] = {}
     best = itsr.get("best") or {}
     top, idn = best.get("top") or {}, best.get("identification") or {}
     if top:
@@ -2650,6 +2667,46 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         q_asms.append((sdir / oth["fasta"], f"{S}_{oth['label']}"))
     res["quast"] = _quast_step(S, q_asms, q_ref, map_ref if q_ref else None, wdir, sdir, args, logs)
 
+    # ── 7e. reads back to the own assembly: mapping rate, insert size (v2.67) ──
+    if not asm_input and not args.skip_mapping:
+        ssig = _sig(["selfmap-2", qsig, file_md5(asm), str(map_reads), str(map_reads2), preset])
+        cached = wdir / "self_mapping.json"
+        smr = None
+        if cached.exists():
+            try:
+                c0 = json.loads(cached.read_text())
+                smr = c0.get("res") if c0.get("sig") == ssig else None
+            except Exception:
+                smr = None
+        if smr is None:
+            P(0.875, "Mapping the reads back to the assembly (mapping rate, insert size)")
+            smr = WQ.self_mapping(map_reads, map_reads2, asm, preset, sdir / "self_mapping",
+                                  wdir / "selfmap_tmp", args.threads, logs / "self_mapping.log")
+            if smr.get("mapped_pct") is not None:              # a failed count is tried again next run
+                cached.write_text(json.dumps({"sig": ssig, "res": smr}))
+        elif (wdir / "selfmap_tmp").is_dir():
+            (sdir / "self_mapping").mkdir(parents=True, exist_ok=True)
+            for f in (wdir / "selfmap_tmp").glob("*.txt"):
+                shutil.copy(f, sdir / "self_mapping" / f"reads_vs_assembly_{f.stem}.txt")
+        smr = res["self_mapping"] = smr or {}
+        if smr.get("mapped_pct") is not None and smr["mapped_pct"] < 90:
+            warn(f"[{S}] only {smr['mapped_pct']:.1f}% of the reads map back to the assembly — reads the assembly "
+                 "does not explain (contamination, organelle or unassembled repeats)")
+    # fungi: the mitochondrial genome apart, and the reads' G+C explained (v2.67)
+    if fungi:
+        rgc = ((res.get("short_qc") or {}).get("before") or {}).get("gc") or (res.get("reads_raw") or {}).get("gc")
+        org = WQ.organelle(contigs, rgc)
+        res["organelle"] = org
+        if org["contigs"]:
+            ids = set(org["contigs"])
+            for c in contigs:
+                if c["contig"] in ids:
+                    c["type"] = "mitochondrial (putative)"
+            write_fasta(sdir / f"{S}_mitochondrion.fasta",
+                        [(n, sq) for n, sq in read_fasta(asm) if n.split()[0] in ids])
+            log(f"  [{S}] mitochondrial genome (putative): {len(ids)} contig(s), {org['length']:,} bp, "
+                f"G+C {org['gc']} %, {org['read_share_pct']} % of the read bases")
+
     # ── 5b. CheckM2 (bacteria) / BUSCO with compleasm (fungi) ─────────────────
     if fungi and not args.skip_checkm2:
         P(0.88, f"Completeness (BUSCO {args.busco_lineage}, compleasm)")
@@ -2657,6 +2714,18 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         res["busco"] = WF.run_compleasm(asm, sdir / "busco", args.busco_lineage, args.threads,
                                         _wgs_db_root(args) / "busco_lineages", logs / "compleasm.log")
         bu = res["busco"]
+        if bu:
+            bu["mode"] = "genome"
+        # the phylum's own BUSCO set too (e.g. basidiomycota for a Vanrija), v2.67
+        res["busco_sets"] = [bu] if bu else []
+        plin = WF.phylum_lineage(genus) if genus else ""
+        if plin and plin != re.sub(r"_odb\d+$", "", args.busco_lineage or ""):
+            P(0.885, f"Completeness (BUSCO {plin}, compleasm)")
+            b2 = WF.run_compleasm(asm, sdir / f"busco_{plin}", plin, args.threads,
+                                  _wgs_db_root(args) / "busco_lineages", logs / "compleasm.log")
+            if b2:
+                b2["mode"] = "genome"
+                res["busco_sets"].append(b2)
         if bu.get("complete") is not None and bu["complete"] < 90:
             warn(f"[{S}] BUSCO completeness {bu['complete']:.1f}% (<90 %) — the assembly misses part of the genome")
         if bu.get("duplicated") is not None and bu["duplicated"] > 10:
@@ -2685,6 +2754,15 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
         res["genes"] = WF.run_augustus(asm, sdir / "genes", model, args.threads, logs / "augustus.log", S)
         if res["genes"]:
             res["genes"]["model_reason"] = why
+            # the proteome's completeness on the same BUSCO sets (compleasm protein), v2.67
+            faa = Path((res["genes"].get("files") or {}).get("faa", ""))
+            for b in list(res.get("busco_sets") or []):
+                lin = re.sub(r"_odb\d+$", "", b.get("lineage", "")) or "fungi"
+                P(0.93, f"Proteome completeness (BUSCO {lin}, compleasm protein)")
+                bp = WF.run_compleasm_protein(faa, sdir / f"busco_proteins_{lin}", lin, args.threads,
+                                              _wgs_db_root(args) / "busco_lineages", logs / "compleasm_protein.log")
+                if bp:
+                    res["busco_sets"].append(bp)
     elif fungi:
         res["bakta"], res["genes"] = {}, {}
     elif not args.skip_annotation:

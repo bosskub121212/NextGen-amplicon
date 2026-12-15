@@ -134,3 +134,58 @@ def text(name: str, prefer=(), limit: int = 2) -> str:
     """'Hansenula anomala (syn. Wickerhamomyces anomalus, Pichia anomala)' — plain text."""
     cur, oth = label(name, prefer, limit)
     return cur + (f" (syn. {', '.join(oth)})" if oth else "")
+
+
+# ── lineage (rank → name) of a taxon: picks the BUSCO lineage of a fungus (phylum) ─────────────
+LIN_CACHE = Path(__file__).with_name("databases") / "taxonomy_lineages.json"
+_LMEM: dict = {}
+
+
+def parse_lineage_xml(xml: str) -> dict:
+    root = ET.fromstring(xml)
+    t = root.find("Taxon")
+    if t is None:
+        return {}
+    out = {}
+    lx = t.find("LineageEx")
+    for el in (lx if lx is not None else []):
+        r, n = (el.findtext("Rank") or "").strip(), (el.findtext("ScientificName") or "").strip()
+        if r and r not in ("no rank", "clade") and n:
+            out[r] = n
+    r, n = (t.findtext("Rank") or "").strip(), (t.findtext("ScientificName") or "").strip()
+    if r and n:
+        out[r] = n
+    return out
+
+
+def lineage(name: str, timeout: float = 8.0) -> dict:
+    """{'kingdom': 'Fungi', 'phylum': 'Basidiomycota', …, 'genus': 'Vanrija'} for a genus or species name;
+    {} when unknown / offline (offline is not cached)."""
+    key = (name or "").strip().split(" sp.")[0].strip()
+    if not key:
+        return {}
+    with _LOCK:
+        if not _LMEM:
+            try:
+                _LMEM.update(json.loads(LIN_CACHE.read_text()))
+            except (OSError, ValueError):
+                pass
+        if key in _LMEM:
+            return _LMEM[key]
+    try:
+        q = urllib.parse.quote(f'"{key}"[All Names]')
+        ids = json.loads(_get(f"{EUTILS}esearch.fcgi?db=taxonomy&retmode=json&term={q}", timeout)) \
+            .get("esearchresult", {}).get("idlist", [])
+        got = parse_lineage_xml(_get(f"{EUTILS}efetch.fcgi?db=taxonomy&id={ids[0]}", timeout)) if len(ids) == 1 else {}
+    except Exception:
+        return {}
+    with _LOCK:
+        _LMEM[key] = got
+        try:
+            LIN_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = LIN_CACHE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(_LMEM, ensure_ascii=False, indent=1))
+            tmp.replace(LIN_CACHE)
+        except OSError:
+            pass
+    return got

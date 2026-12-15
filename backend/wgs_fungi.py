@@ -159,7 +159,103 @@ def classify_its(its: list[tuple[str, str]], dbp: dict, db_root: Path, work: Pat
     return {"db": label, "copies": copies, "best": best}
 
 
+# ── D1/D2 of the LSU (28S) rDNA: the second yeast barcode (Kurtzman & Robnett 1998) ─────────
+D1D2_LEN = 650          # NL1 … NL4: the first ~600 bp of the 28S gene
+
+
+def extract_d1d2(feats: list[dict], seqs: dict, S: str, length: int = D1D2_LEN) -> list[tuple[str, str]]:
+    """The 5' end of every 28S gene barrnap found (D1/D2 domains), as the gene reads; identical copies once.
+    A 28S cut short at its 3' end gives what is there (≥ 300 bp); one cut at its 5' end is skipped."""
+    out, seen = [], set()
+    for f in feats:
+        if not f["name"].startswith("28S"):
+            continue
+        cs = seqs.get(f["contig"], "")
+        # a 28S cut off at its 5' end by the contig edge has lost D1/D2: an inner piece is not it
+        if (f["strand"] == "+" and f["start"] <= 3) or (f["strand"] == "-" and f["end"] >= len(cs) - 2):
+            continue
+        if f["strand"] == "+":
+            lo, hi = f["start"], min(f["end"], f["start"] + length - 1)
+            sq = cs[lo - 1:hi]
+        else:
+            lo, hi = max(f["start"], f["end"] - length + 1), f["end"]
+            sq = cs[lo - 1:hi].translate(COMP)[::-1]
+        if len(sq) >= 300 and sq not in seen:
+            seen.add(sq)
+            out.append((f"{S}_D1D2_{len(out) + 1} {f['contig']}:{lo}-{hi}({f['strand']}) len={len(sq)}", sq))
+    return out
+
+
+def lsu_database(dbp: dict, db_root: Path) -> tuple[str, str]:
+    for c in (dbp.get("lsu_eukaryote", ""), str(db_root / "lsu" / "LSU_eukaryote_rRNA")):
+        if c and any(Path(c + x).exists() for x in (".nsq", ".nal", ".00.nsq", ".ndb")):
+            return f"local:{c}", "NCBI LSU (28S) rRNA of eukaryotes (RefSeq Targeted Loci), local"
+    return "web:LSU_eukaryote_rRNA", "NCBI LSU (28S) rRNA of eukaryotes (RefSeq Targeted Loci), NCBI web BLAST"
+
+
+def classify_lsu(d1d2: list[tuple[str, str]], dbp: dict, db_root: Path, work: Path, threads: int) -> dict:
+    """BLAST the D1/D2 copies; ≥ 99 % identity is the same species for yeasts (≤ 1 % substitutions,
+    Kurtzman & Robnett 1998)."""
+    import sanger_pipeline as SP
+    if not d1d2:
+        return {}
+    mode, label = lsu_database(dbp, db_root)
+    work.mkdir(parents=True, exist_ok=True)
+    fasta = "".join(f">{n.split()[0]}\n{s}\n" for n, s in d1d2)
+    P = dict(SP.DEFAULTS, MAX_BLAST_HITS=30, EVALUE=1e-20)
+    try:
+        xml = (SP.local_blast(fasta, mode[6:], P, work, threads) if mode.startswith("local:")
+               else SP.web_blast(fasta, mode[4:], P, work, max_wait=1800))
+    except Exception as e:
+        H.warn(f"D1/D2 (LSU) BLAST failed ({label}): {e}")
+        return {"db": label, "error": str(e)}
+    parsed = SP.parse_blast_xml(xml)
+    copies = []
+    for n, s in d1d2:
+        qid = n.split()[0]
+        hits = (parsed.get(qid) or {}).get("hits", [])
+        idn = SP.identify(hits, P, "LSU")
+        copies.append({"id": qid, "location": n.split(" ", 1)[1] if " " in n else "", "length": len(s),
+                       "hits": hits[:15], "identification": {k: v for k, v in idn.items() if k != "top"},
+                       "top": idn.get("top")})
+    best = max(copies, key=lambda c: ((c["top"] or {}).get("bitscore", 0)), default=None)
+    return {"db": label, "copies": copies, "best": best}
+
+
 # ── completeness: compleasm (BUSCO) ───────────────────────────────────────────
+PHYLUM_LINEAGES = {"Ascomycota": "ascomycota", "Basidiomycota": "basidiomycota", "Mucoromycota": "mucoromycota",
+                   "Microsporidia": "microsporidia", "Chytridiomycota": "chytridiomycota"}
+
+
+def phylum_lineage(genus: str) -> str:
+    """The BUSCO lineage of the genus' phylum (NCBI Taxonomy), '' when unknown / offline."""
+    try:
+        import taxsyn
+        return PHYLUM_LINEAGES.get(taxsyn.lineage(genus).get("phylum", ""), "")
+    except Exception:
+        return ""
+
+
+def run_compleasm_protein(faa: Path, out: Path, lineage: str, threads: int, lib: Path, logf: Path) -> dict:
+    """BUSCO on the predicted proteins (compleasm protein: hmmsearch) — the proteome's completeness."""
+    cm = H.find_tool("compleasm")
+    if not cm or not Path(faa).exists():
+        return {}
+    lib.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    lin = re.sub(r"_odb\d+$", "", lineage or "") or "fungi"
+    if H.run(cm, ["protein", "-p", faa, "-o", out, "-l", lin, "-t", max(1, int(threads)), "-L", lib],
+             logf, timeout=12 * 3600, quiet_ok=True) != 0:
+        H.warn(f"compleasm protein mode ({lin}) failed — see {logf.name}")
+        return {}
+    summ = next(iter(sorted(out.rglob("summary.txt"))), None)
+    if not summ:
+        return {}
+    txt = summ.read_text()
+    m = re.search(r"##\s*lineage:\s*(\S+)", txt)          # protein mode leaves no <lineage>_odbNN folder
+    res = parse_compleasm_summary(txt, m.group(1) if m else lin)
+    res["mode"] = "proteins"
+    return res
 def run_compleasm(asm: Path, out: Path, lineage: str, threads: int, lib: Path, logf: Path) -> dict:
     """BUSCO completeness with compleasm (miniprot + hmmsearch; BUSCO-compatible numbers)."""
     cm = H.find_tool("compleasm")
