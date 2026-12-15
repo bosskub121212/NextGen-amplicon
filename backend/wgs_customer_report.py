@@ -1215,16 +1215,26 @@ def s_amr(S, res, root, used) -> str:
 
 
 def s_mapping(S, res, root, used) -> str:
-    o = ['<h2>8. Reads Mapped to Reference</h2>']
     m = res.get("mapping") or {}
+    asm_mode = m.get("mode") == "assembly"          # v2.70: an assembly supplied without reads
+    o = ['<h2>8. ' + ("Assembly Mapped to Reference" if asm_mode else "Reads Mapped to Reference") + '</h2>']
     if not m:
         return "".join(o) + ("<p>Mapping to a reference genome was not performed for this sample (no closest "
                              "reference genome, or the step was skipped).</p>") + results("8.readsMappingToRef")
-    used.update({"minimap2", "samtools"})
+    used.update({"minimap2"} if asm_mode else {"minimap2", "samtools"})
+    if m.get("chosen_by") == "user":
+        o.append("<p>Reference genome chosen by the analyst.</p>")
+    if asm_mode:
+        o.append("<p>" + ("The assembled contigs" if m.get("reads_unavailable") else
+                          "No sequencing reads were supplied for this sample: the assembled contigs")
+                 + " were aligned to the reference (minimap2 asm20); coverage is the share of the reference "
+                 "covered by the assembly.</p>")
     cols = [("Reference", f"{ital(m.get('reference', ''))}"), ("Accession", esc(m.get("accession", ""))),
             ("Ref Len", _i(m.get("ref_length"))), ("Mapped Reads %", _f(m.get("reads_mapped_pct"))),
             ("Avg Fold", f"{_f(m.get('mean_depth'))}X" if m.get("mean_depth") is not None else None),
-            ("Base Coverage ≥1x %", _f(m.get("breadth_1x"))), ("≥10x %", _f(m.get("breadth_10x"))),
+            ("Reference Covered %" if asm_mode else "Base Coverage ≥1x %", _f(m.get("breadth_1x"))),
+            ("≥10x %", _f(m.get("breadth_10x"))),
+            ("Assembly Aligned %", _f(m.get("asm_query_aligned_pct")) if asm_mode else None),
             ("Absent regions", _i(m.get("absent_regions")) if m.get("absent_regions") is not None else None),
             ("SNVs", _i(m.get("snps")) if m.get("snps") is not None else None),
             ("INDELs", _i(m.get("indels")) if m.get("indels") is not None else None)]
@@ -1234,7 +1244,10 @@ def s_mapping(S, res, root, used) -> str:
     sv = svg_coverage(m)
     if sv:
         save_png(sv, root / "8.readsMappingToRef" / "coverage_plot.png")
-        o.append(_fig(sv, f"Read depth along the reference (minimap2 map-ont, {_i(m.get('bin_size'))}-bp windows)."))
+        o.append(_fig(sv, (f"Share of each {_i(m.get('bin_size'))}-bp reference window covered by the assembly "
+                           "(minimap2 asm20).") if asm_mode else
+                      f"Read depth along the reference (minimap2 {esc(m.get('preset') or 'map-ont')}, "
+                      f"{_i(m.get('bin_size'))}-bp windows)."))
     return "".join(o) + results("8.readsMappingToRef")
 
 

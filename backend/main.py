@@ -267,6 +267,7 @@ class RunParams(BaseModel):
     wgs_run_mlst_tree:    bool  = True     # 7-gene MLST tree (closest PubMLST STs, IQ-TREE)
     wgs_run_core_tree:    bool  = True     # autoMLST-style core-gene tree (BUSCO markers, IQ-TREE)
     wgs_tree_scope:       str   = "sample" # MLST / core-gene tree: sample (one each) | together (v2.68)
+    wgs_map_ref:          str   = "auto"   # mapping reference: auto | accession | FASTA | S1=ACC;S2=ACC (v2.70)
     wgs_run_cog:          bool  = True     # COG functional categories (COGclassifier) — colours the map
     wgs_run_cgview:       bool  = True     # CGView circular genome map
     # --- Functional prediction ---
@@ -1598,6 +1599,9 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--skip_short_polish"]
         cmd += ["--assembler", params.wgs_assembler if params.wgs_assembler in ("unicycler", "both") else "default"]
         cmd += ["--tree_scope", "together" if params.wgs_tree_scope == "together" else "sample"]
+        _mr = _wgs_map_ref_arg(params.wgs_map_ref)
+        if _mr:
+            cmd += ["--map_ref", _mr]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
                            ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
                            ("--skip_cgview", params.wgs_run_cgview)):
@@ -3261,6 +3265,154 @@ def wgs_readtax_start(job_id: str, req: Optional[ReadtaxRequest] = None):
     if isinstance(t, JSONResponse):
         return t
     return {"task": _task_view(t), "skipped_no_reads": gone}
+
+
+# ── Mapping to a reference genome the user picks (v2.70) ─────────────────────
+def _wgs_map_ref_one(v: str) -> str:
+    v = (v or "").strip().strip('"').strip("'")
+    if re.match(r"^[A-Za-z]:[\\/]", v) or v.startswith("\\\\"):      # a Windows path typed in the console
+        v = str(_to_wsl_path(v))
+    return v
+
+
+def _wgs_map_ref_arg(spec: str, per_sample: Optional[dict] = None) -> str:
+    """The --map_ref value: '' for auto, else JSON {"*": default, sample: ref} (any sample name or path
+    passes as it is); Windows paths converted."""
+    import wgs_remap as WR
+    default, per = WR.parse_map_ref((spec or "")[:4000])
+    for k, v in (per_sample or {}).items():
+        per[str(k)] = str(v or "")
+    plan = ({"*": _wgs_map_ref_one(default)} if default else {})
+    plan.update({k: _wgs_map_ref_one(v) or "auto" for k, v in per.items()})
+    if not plan or all((v or "auto").lower() in WR.AUTO for v in plan.values()):
+        return ""
+    return json.dumps(plan, ensure_ascii=False)
+
+
+@app.get("/wgs/ref_check")
+def wgs_ref_check(ref: str = ""):
+    """Is this a reference genome the mapping can use? Downloads it into the reference cache (the run then
+    finds it there) and returns its name and size."""
+    import wgs_remap as WR
+    import ont_wgs_pipeline as OW
+    v = _wgs_map_ref_one(ref)
+    if v.lower() in WR.AUTO:
+        return {"auto": True}
+    why = WR.check_spec(v)
+    if why:
+        return JSONResponse(status_code=400, content={"error": why})
+    r, err = WR.resolve_reference(v, _TS_CACHE, OW.fetch_ncbi_genome)
+    if not r:
+        return JSONResponse(status_code=400, content={"error": err})
+    n = L = 0
+    try:
+        for _, seq in OW.read_fasta(Path(r["path"])):
+            n += 1
+            L += len(seq)
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"error": f"not a readable FASTA: {e}"})
+    if not L:
+        return JSONResponse(status_code=400, content={"error": "the file holds no sequence"})
+    return {"accession": r["accession"], "organism": r["organism"], "strain": r.get("strain", ""),
+            "length": L, "sequences": n}
+
+
+class RemapRequest(BaseModel):
+    samples: Optional[List[str]] = None
+    reference: str = "auto"                 # for every sample: auto | accession | FASTA path
+    references: Optional[dict] = None       # per sample {sample: accession / path / "" = auto} (wins)
+
+
+@app.get("/wgs/{job_id}/remap")
+def wgs_remap_status(job_id: str):
+    """The reference each sample of a finished ONT-WGS job is mapped to, and whether its reads are still there."""
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    try:
+        res = json.loads((out / "wgs_results.json").read_text())
+    except Exception:
+        res = []
+    work = UPLOAD_DIR / job_id / "_wgs_work"
+    try:
+        last = json.loads((out / "remap_status.json").read_text())
+    except Exception:
+        last = {}
+    rows = []
+    for r in res:
+        if r.get("status") != "ok":
+            continue
+        S, m = r["sample"], r.get("mapping") or {}
+        cands, seen = [], set()
+        for t in ((r.get("typestrain") or {}).get("type_strains") or [])[:10]:
+            a = t.get("accession")
+            if a and a not in seen:
+                seen.add(a)
+                cands.append({"accession": a, "label": f"{t.get('organism', '')} {t.get('strain') or ''}".strip()
+                              + " (T)" + (f" · ANI {t['skani_ani']:.2f} %" if isinstance(t.get("skani_ani"), (int, float)) else "")})
+        ident = r.get("identification") or {}
+        a = re.sub(r"^(RS_|GB_)", "", ident.get("accession") or "")
+        if a and a not in seen and re.match(r"^GC[AF]_", a):
+            cands.append({"accession": a, "label": (ident.get("gtdb_species") or ident.get("reference") or "") + " (GTDB)"})
+        ar = r.get("mapping_auto_ref") or {}
+        if ar.get("accession") and ar["accession"] not in seen:
+            cands.insert(0, {"accession": ar["accession"], "label": f"{ar.get('organism', '')} {ar.get('strain') or ''}"
+                             .strip() + " (automatic choice)"})
+        has_reads = (work / S / "reads.filtered.fastq.gz").exists() or (work / S / "short" / "R1.trim.fastq.gz").exists()
+        rows.append({"sample": S, "reference": m.get("reference", ""), "strain": m.get("strain", ""),
+                     "accession": m.get("accession", ""), "chosen_by": m.get("chosen_by", "auto") if m else "",
+                     "mode": m.get("mode", "reads") if m else "", "reads_available": has_reads,
+                     "assembly_input": r.get("seq_mode") == "assembly",
+                     "coverage": m.get("breadth_1x"), "mean_depth": m.get("mean_depth"), "candidates": cands,
+                     "auto_ref": (r.get("mapping_auto_ref") or {}).get("accession", ""),
+                     "read_mapping_kept": bool(r.get("mapping_previous")),
+                     "last": last.get(S, "") if isinstance(last, dict) else ""})
+    t = TASKS.get(f"{job_id}~remap")
+    return {"task": _task_view(t) if t else None, "samples": rows}
+
+
+@app.post("/wgs/{job_id}/remap")
+def wgs_remap_start(job_id: str, req: Optional[RemapRequest] = None):
+    """Map finished samples again to the reference the user picks (or back to the automatic one): reads
+    when the run left them, else the assembly; no re-assembly (through the queue). The report is rebuilt."""
+    import wgs_remap as WR
+    req = req or RemapRequest()
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    known = {p.name for p in (out / "samples").iterdir() if p.is_dir()} if (out / "samples").is_dir() else set()
+    want = list(dict.fromkeys(req.samples)) if req.samples else sorted(known)
+    bad = [x for x in want if x not in known]
+    if bad or not want:
+        return JSONResponse(status_code=400, content={"error": f"not in this run: {', '.join(bad)}" if bad
+                                                      else "pick at least one sample"})
+    if (req.reference or "").strip().startswith("{"):
+        return JSONResponse(status_code=400, content={"error": "per-sample references go in 'references'"})
+    ref = _wgs_map_ref_arg(req.reference, {k: v for k, v in (req.references or {}).items() if k in want}) or "auto"
+    default, per = WR.parse_map_ref(ref)
+    for v in [default] + list(per.values()):
+        why = WR.check_spec(v)
+        if why:
+            return JSONResponse(status_code=400, content={"error": why})
+    p = (jobs.get(job_id) or {}).get("params") or {}
+    threads = int(p.get("nThreads") or 8)
+    script = Path(__file__).resolve().parent / "wgs_remap.py"
+    work = UPLOAD_DIR / job_id / "_wgs_work"
+
+    def _work(t):
+        cmd = [sys.executable, script, "--results", out, "--work_dir", work, "--threads", threads,
+               "--reference", ref, "--samples", json.dumps(want, ensure_ascii=False), "--ref_cache", _TS_CACHE]
+        if p.get("wgs_keep_bam"):
+            cmd += ["--keep_bam"]
+        rc = _run_streaming(t, cmd, out / "remap.log")
+        if rc != 0 and t["status"] == "running":
+            t.update(status="error", step_label="Failed",
+                     error="no sample could be mapped — see remap.log in the results (reference accession, "
+                           "network, or minimap2 / samtools: setup_wgs.sh)")
+    t = _submit_task(job_id, "remap", "mapping to a reference", _work, request={"samples": want, "reference": ref})
+    if isinstance(t, JSONResponse):
+        return t
+    return {"task": _task_view(t)}
 
 
 class ExtrasRequest(BaseModel):

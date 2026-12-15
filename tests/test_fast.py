@@ -354,6 +354,9 @@ def main():
     test_u2bio_fast.main()
     FAILS.extend(test_u2bio_fast.FAILS)
 
+    import test_wgs_remap_fast               # ONT-WGS: mapping to a chosen reference, assembly-only mapping (v2.70)
+    test_wgs_remap_fast.main()
+    FAILS.extend(test_wgs_remap_fast.FAILS)
     import test_longpcr_fast                 # ONT Long-PCR target sequencing (simulated reads)
     test_longpcr_fast.main()
     FAILS.extend(test_longpcr_fast.FAILS)

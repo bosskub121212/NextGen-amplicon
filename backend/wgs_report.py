@@ -352,8 +352,9 @@ def svg_coverage(m: dict, w: int = 640, h: int = 150) -> str:
         off[c] = tot
         tot += L
     tot = tot or 1
-    mean = m.get("mean_depth") or (sum(d for _, _, d in bins) / len(bins))
-    cap = max(1.0, 3 * (mean or 1))
+    asm_mode = m.get("mode") == "assembly"      # v2.70: % of each window the contigs cover
+    mean = (m.get("breadth_1x") if asm_mode else m.get("mean_depth")) or (sum(d for _, _, d in bins) / len(bins))
+    cap = 100.0 if asm_mode else max(1.0, 3 * (mean or 1))
     pl, pr, pt, pb = 34, 8, 12, 30
     W, Hh = w - pl - pr, h - pt - pb
 
@@ -387,11 +388,14 @@ def svg_coverage(m: dict, w: int = 640, h: int = 150) -> str:
         v += step
     o.append(f'<line x1="{pl}" y1="{pt + Hh}" x2="{w - pr}" y2="{pt + Hh}" stroke="{INK}" '
              f'stroke-width=".6"/>')
-    o.append(f'<text x="{pl - 3}" y="{pt + 4}" text-anchor="end" fill="{MUT}">{cap:.0f}x</text>'
+    o.append(f'<text x="{pl - 3}" y="{pt + 4}" text-anchor="end" fill="{MUT}">{cap:.0f}{"%" if asm_mode else "x"}</text>'
              f'<text x="{pl - 3}" y="{pt + Hh}" text-anchor="end" fill="{MUT}">0</text>')
-    o.append(f'<text x="{pl}" y="{pt - 3}" fill="{MUT}">read depth along the reference '
-             f'(dashed: mean {mean:.0f}x; red: ≥ 1 kb with ≤ 2x — absent from the isolate)'
-             f'</text><text x="{pl + W / 2:.0f}" y="{h - 3}" text-anchor="middle" '
+    o.append((f'<text x="{pl}" y="{pt - 3}" fill="{MUT}">share of the reference covered by the assembly '
+              f'(dashed: {mean:.0f} % overall; red: ≥ 1 kb no contig covers — absent from the isolate)'
+              if asm_mode else
+              f'<text x="{pl}" y="{pt - 3}" fill="{MUT}">read depth along the reference '
+              f'(dashed: mean {mean:.0f}x; red: ≥ 1 kb with ≤ 2x — absent from the isolate)')
+             + f'</text><text x="{pl + W / 2:.0f}" y="{h - 3}" text-anchor="middle" '
              f'fill="{MUT}">reference position (Mb)</text>')
     o.append("</svg>")
     return "".join(o)
@@ -781,14 +785,26 @@ def section_mapping(r: dict) -> str:
     m = r.get("mapping") or {}
     if not m:
         return ""
-    out = ["<h3>Mapping to the closest reference genome</h3>"]
+    asm_mode = m.get("mode") == "assembly"
+    user = m.get("chosen_by") == "user"
+    out = ["<h3>Mapping to " + ("the reference genome chosen by the user" if user else
+                                "the closest reference genome") + "</h3>"]
     ref = (f"<i>{esc(m.get('reference', ''))}</i>"
            + (f" {esc(_cs(m.get('strain')))}" if _cs(m.get("strain")) and _cs(m.get("strain"))
               not in m.get("reference", "") else "")
            + ("<sup>T</sup>" if m.get("type_strain") else "")
            + f" (<span class='mono'>{esc(m.get('accession', ''))}</span>, "
              f"{bp(m.get('ref_length'))}, {m.get('ref_contigs', '?')} sequence(s))")
-    out.append(f"<p>Reference: {ref}.</p>")
+    out.append(f"<p>Reference: {ref}"
+               + (" — chosen by the user" if user else
+                  " — picked automatically (closest type strain, else the closest GTDB genome)") + ".</p>")
+    if asm_mode:
+        out.append('<p class="dim">' + ("The reads of this run are no longer in its upload folder" if
+                                        m.get("reads_unavailable") else "No reads in this run (an assembly was supplied)")
+                   + ' — the contigs alone are aligned to the reference: coverage is the share of the reference '
+                   'the assembly covers.</p>')
+    elif m.get("ref_note"):
+        out.append(f'<p class="dim">{esc(m["ref_note"])}.</p>')
     rows = [
         ["Reads mapped", pct(m.get("reads_mapped_pct"), 1),
          "Assembly aligned to reference", pct(m.get("asm_query_aligned_pct"), 1)],
@@ -805,10 +821,25 @@ def section_mapping(r: dict) -> str:
         ["", "", "Isolate-specific regions (≥ 5 kb)",
          f"{m.get('isolate_unique_regions', '—')} ({bp(m.get('isolate_unique_bp'))})"],
     ]
-    out.append(tbl(["Reads → reference", "", "Assembly → reference", ""], rows,
-                   left=(0, 2)))
+    if asm_mode:
+        rows = [["Reference covered by assembly", pct(m.get("asm_ref_aligned_pct"), 1),
+                 "Assembly aligned to reference", pct(m.get("asm_query_aligned_pct"), 1)],
+                ["Reference regions absent (≥ 1 kb)", f"{m.get('absent_regions', '—')} ({bp(m.get('absent_bp'))})",
+                 "Identity in aligned blocks (gap-compressed)", pct(m.get("alignment_identity"), 2)],
+                ["SNPs / indels vs reference", f"{fmt(m.get('snps'))} / {fmt(m.get('indels'))} "
+                 f"({num(m.get('snps_per_100kb'), 0)} SNPs per 100 kb)",
+                 "Isolate-specific regions (≥ 5 kb)",
+                 f"{m.get('isolate_unique_regions', '—')} ({bp(m.get('isolate_unique_bp'))})"]]
+        out.append(tbl(["Assembly → reference", "", "", ""], rows, left=(0, 2)))
+    else:
+        out.append(tbl(["Reads → reference", "", "Assembly → reference", ""], rows,
+                       left=(0, 2)))
     cv = svg_coverage(m)
-    if cv:
+    if cv and asm_mode:
+        out.append(f"<figure>{cv}<figcaption>Share of each {fmt(m.get('bin_size'))}-bp reference window "
+                   f"covered by the contigs (minimap2 asm20). Gaps mark reference genes the isolate lacks "
+                   f"(or that fall between contigs).</figcaption></figure>")
+    elif cv:
         out.append(f"<figure>{cv}<figcaption>Read depth along the reference "
                    f"(minimap2 {esc(m.get('preset') or 'map-ont')}, {fmt(m.get('bin_size'))}-bp windows). Gaps mark "
                    f"reference genes the isolate lacks; peaks mark repeats or plasmid "
@@ -1573,7 +1604,16 @@ def build_html(out_dir, title: str | None = None, company: str = "",
             f"samtools{tv('samtools')} (depth, flagstat; ≥ 1 kb at ≤ 2x = absent region). "
             "The polished assembly was aligned to the same genome with minimap2 -cx asm20 "
             "--cs; SNPs and indels were counted from primary alignments and isolate-specific "
-            "regions are assembly stretches ≥ 5 kb without an alignment.</p>")
+            "regions are assembly stretches ≥ 5 kb without an alignment."
+            + (" Where no reads were available (an assembly supplied without reads, or reads no longer kept) "
+               "the contigs alone were aligned (asm20) and coverage is the share of the reference they cover "
+               "(≥ 1 kb uncovered = absent region)." if any((r.get("mapping") or {}).get("mode") == "assembly"
+                                                          for r in ok) else "")
+            + (" Where the analyst chose the reference genome (" + ", ".join(
+                f"{esc(r['sample'])}: {esc(r['mapping'].get('accession', ''))}" for r in ok
+                if (r.get("mapping") or {}).get("chosen_by") == "user") + ") it replaces the closest genome."
+               if any((r.get("mapping") or {}).get("chosen_by") == "user" for r in ok) else "")
+            + "</p>")
     ex = []
     if any("card" in r for r in ok):
         ex.append(f"CARD resistance genes: abricate{tv('abricate')} with the CARD database "

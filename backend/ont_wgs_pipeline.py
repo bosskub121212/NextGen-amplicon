@@ -28,7 +28,8 @@ with the same settings, so a failure at hour four does not cost four hours):
   7b  type strains              wgs_taxonomy.py: NCBI type-material genomes → skani
                                 screen → ANIb / ANIm / TETRA (JSpecies) → verdict;
                                 genome tree (FastME) + 16S tree (MAFFT + IQ-TREE)
-  7c  reference mapping         minimap2 reads + assembly vs the closest genome
+  7c  reference mapping         minimap2 reads + assembly vs the closest genome, or the
+                                genome chosen with --map_ref (wgs_remap.py; v2.70)
    8  MLST                      mlst (PubMLST schemes)
    9  AMR / stress / virulence  AMRFinderPlus (--plus, organism-aware point mutations)
   10  virulence factors         abricate + VFDB
@@ -40,7 +41,8 @@ with the same settings, so a failure at hour four does not cost four hours):
 
 An assembly (.fasta / .fa / .fna, optionally .gz — one genome per file) can be given
 instead of reads (--input_type assembly, or auto when the upload holds no FASTQ):
-steps 1-4, the read mapping and read-based taxonomy are then skipped.
+steps 1-4 and read-based taxonomy are then skipped, and the mapping aligns the
+assembly alone to the reference (coverage = share of the reference the contigs cover).
 
 Every tool after Flye is optional: when it is not installed, or its database is
 missing, the step is skipped with a warning that also lands in the report, and the
@@ -79,6 +81,7 @@ import wgs_extras as WX  # noqa: E402
 import wgs_fungi as WF  # noqa: E402
 import wgs_qc_extra as WQ  # noqa: E402
 import wgs_assemblers as WA  # noqa: E402
+import wgs_remap as WR  # noqa: E402
 WF.bind(sys.modules[__name__])
 WQ.bind(sys.modules[__name__])          # wgs_fungi uses this module's find_tool / run / warn
 
@@ -1347,6 +1350,9 @@ def run_sourmash(asm: Path, sdir: Path, db: str, lineages: str, threads: int,
     return hits
 
 
+MAX_GENOME_ZIP = 300_000_000      # NCBI Datasets zip; bacterial / fungal genomes are far below
+
+
 def fetch_ncbi_genome(acc: str, cache: Path, timeout: int = 180) -> Path | None:
     """Reference genome FASTA from NCBI Datasets, cached across runs."""
     acc = re.sub(r"^(RS_|GB_)", "", acc)
@@ -1361,13 +1367,18 @@ def fetch_ncbi_genome(acc: str, cache: Path, timeout: int = 180) -> Path | None:
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "NextGen-Amplicon"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = r.read()
+            data = r.read(MAX_GENOME_ZIP + 1)
+        if len(data) > MAX_GENOME_ZIP:          # a plant / animal genome typed as the reference
+            log(f"    reference {acc} is larger than {MAX_GENOME_ZIP // 1_000_000} MB — not downloaded")
+            return None
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             fna = [n for n in zf.namelist() if n.endswith((".fna", ".fasta", ".fa"))]
             if not fna:
                 return None
-            with zf.open(fna[0]) as src, gzip.open(out, "wb") as dst:
+            tmp = out.with_name(out.name + f".{os.getpid()}.tmp")   # never a half-written file in the cache
+            with zf.open(fna[0]) as src, gzip.open(tmp, "wb") as dst:
                 shutil.copyfileobj(src, dst)
+            tmp.replace(out)
         return out
     except Exception as e:
         log(f"    reference download failed for {acc}: {e}")
@@ -2037,7 +2048,7 @@ def _quast_step(S: str, asms: list, ref, ref_info, wdir: Path, sdir: Path, args,
         return None
     od = sdir / "quast"
     sig = _sig([[file_md5(p) for p, _l in asms], [l_ for _p, l_ in asms],
-                (ref_info or {}).get("accession", ""), args.min_contig])
+                (ref_info or {}).get("accession", ""), (ref_info or {}).get("fp", ""), args.min_contig])
     if not is_done(wdir, "quast", sig) or not (od / "report.tsv").exists():
         if od.exists():
             shutil.rmtree(od, ignore_errors=True)
@@ -2562,20 +2573,33 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     res["typestrain"] = ts_res
 
     # ── 7c. mapping to the closest reference genome ──────────────────────────
-    if asm_input and not args.skip_mapping:
-        log(f"  [{S}] assembly supplied without reads — read mapping skipped")
-    if mode == "short":                       # hybrid: the long reads span repeats better
+    if asm_input and not args.skip_mapping:      # v2.70: the contigs alone are aligned to the reference
+        log(f"  [{S}] assembly supplied without reads — the assembly alone is aligned to the reference")
+    if asm_input:
+        map_reads, map_reads2, preset = None, None, "asm20"
+    elif mode == "short":                     # hybrid: the long reads span repeats better
         map_reads, map_reads2, preset = (sr["r1"], sr["r2"], "sr")
     else:
         map_reads, map_reads2 = filt, None
         preset = {"pacbio-hifi": "map-hifi", "pacbio-clr": "map-pb"}.get(long_kind, "map-ont")
-    if not args.skip_mapping and not asm_input:
-        if not map_ref and gtdb_ref:
-            map_ref = {"accession": ident.get("accession", ""), "organism":
-                       ident.get("gtdb_species") or ident.get("reference", ""),
-                       "path": str(gtdb_ref), "type_strain": False}
+    if not map_ref and gtdb_ref:
+        map_ref = {"accession": ident.get("accession", ""), "organism":
+                   ident.get("gtdb_species") or ident.get("reference", ""),
+                   "path": str(gtdb_ref), "type_strain": False}
+    if map_ref and map_ref.get("accession"):     # "back to auto" on the genome report maps to this one
+        res["mapping_auto_ref"] = {k: map_ref.get(k, "") for k in ("accession", "organism", "strain", "type_strain")}
+    user_ref = WR.spec_for(getattr(args, "map_ref", ""), S)
+    if user_ref and not args.skip_mapping:      # v2.70: the reference the user chose
+        uref, uerr = WR.resolve_reference(user_ref, Path(args.ref_cache), fetch_ncbi_genome)
+        if uref:
+            map_ref = uref
+            log(f"  [{S}] reference for mapping chosen by the user: {uref['accession']} {uref['organism']}")
+        else:
+            warn(f"[{S}] reference '{user_ref}' could not be used ({uerr}) — the closest genome is used instead")
+    if not args.skip_mapping:
         if map_ref and map_ref.get("path"):
-            msig2 = _sig([qsig, msig, map_ref["accession"], args.keep_bam, WT.MAP_VERSION, preset])
+            msig2 = _sig([qsig, msig, map_ref["accession"], map_ref.get("path", ""), map_ref.get("fp", ""),
+                          map_ref.get("chosen_by", "auto"), args.keep_bam, WT.MAP_VERSION, preset])
             msig2 = _sig([msig2, file_md5(asm)])
             cached = wdir / "mapping_result.json"
             mres = None
@@ -2586,11 +2610,18 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                 except Exception:
                     mres = None
             if mres is None:
-                P(0.795, f"Mapping reads to {map_ref['accession']} ({map_ref.get('organism', '')})")
-                mres = WT.reference_mapping(map_reads, asm, map_ref, sdir / "mapping",
-                                            wdir / "mapping_tmp", args.threads,
-                                            logs / "mapping.log", args.keep_bam,
-                                            preset=preset, reads2=map_reads2)
+                P(0.795, f"Mapping {'the assembly' if asm_input else 'reads'} to {map_ref['accession']} "
+                         f"({map_ref.get('organism', '')})")
+                try:
+                    mres = WT.reference_mapping(map_reads, asm, map_ref, sdir / "mapping",
+                                                wdir / "mapping_tmp", args.threads,
+                                                logs / "mapping.log", args.keep_bam,
+                                                preset=preset, reads2=map_reads2)
+                except Exception as e:     # a broken reference file must not fail the whole sample
+                    warn(f"[{S}] mapping to {map_ref['accession']} failed: {type(e).__name__}: {e} — "
+                         "see logs/mapping.log")
+                    shutil.rmtree(sdir / "mapping", ignore_errors=True)
+                    mres = {}
                 if mres:
                     cached.write_text(json.dumps(mres, default=str))
                     cache_store(wdir / ".cache", "mapping", msig2, [sdir / "mapping"])
@@ -2888,7 +2919,7 @@ def write_tables(results: list[dict], out: Path):
         m = r.get("mapping", {})
         if m:
             maprows.append({"sample": S, **{k: m.get(k, "") for k in (
-                "reference", "strain", "accession", "type_strain", "ref_length",
+                "reference", "strain", "accession", "type_strain", "chosen_by", "mode", "ref_length",
                 "reads_mapped_pct", "mean_depth", "breadth_1x", "breadth_10x",
                 "absent_regions", "absent_bp", "asm_ref_aligned_pct", "asm_query_aligned_pct",
                 "alignment_identity", "snps", "snps_per_100kb", "indels", "indel_bp",
@@ -2993,6 +3024,9 @@ def parse_args(argv=None):
                    help="skani only — no ANIb / ANIm / TETRA")
     p.add_argument("--skip_tree", action="store_true")
     p.add_argument("--skip_mapping", action="store_true")
+    p.add_argument("--map_ref", default="auto",
+                   help="reference genome for the mapping: auto (closest type strain / GTDB genome), a "
+                        "GCF_/GCA_ or nucleotide accession, a FASTA file, or per sample S1=ACC;S2=ACC")
     p.add_argument("--skip_readtax", action="store_true")
     p.add_argument("--ts_max", type=int, default=10,
                    help="closest type strains compared in detail / shown in trees")
@@ -3204,7 +3238,7 @@ def main(argv=None) -> int:
             "min_read_len", "min_read_q", "genome_size", "asm_coverage", "read_type",
             "medaka_model", "medaka_bacteria", "medaka_max_cov", "skip_medaka",
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
-            "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
+            "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping", "map_ref",
             "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
             "skip_mlst_tree", "skip_core_tree", "tree_scope", "skip_cog", "skip_cgview",
             "short_min_len", "short_min_q", "min_contig", "skip_short_polish", "kingdom",

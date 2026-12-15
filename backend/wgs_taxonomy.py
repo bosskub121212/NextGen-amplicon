@@ -378,7 +378,8 @@ def fetch_16s_records(db: Path, accs: set[str]) -> dict[str, str]:
 def _plain_fasta(src: Path, dest: Path) -> Path:
     if dest.exists() and dest.stat().st_size > 0:
         return dest
-    with (gzip.open(src, "rt") if str(src).endswith(".gz") else open(src)) as fi, \
+    with (gzip.open(src, "rt", errors="replace") if str(src).endswith(".gz") else
+          open(src, errors="replace")) as fi, \
             open(dest, "w") as fo:
         shutil.copyfileobj(fi, fo)
     return dest
@@ -1065,16 +1066,80 @@ def gaps_of(iv, length, min_len):
     return out
 
 
-def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Path,
+def cs_ref_segments(cs: str, ts: int, te: int, min_del: int = 50) -> list:
+    """Reference stretches an alignment really covers: its span minus deletions ≥ min_del bp
+    (a gene the isolate lacks often sits inside one alignment block as a long deletion)."""
+    if not cs:
+        return [(ts, te)]
+    out, pos, start = [], ts, ts
+    for op, val in re.findall(r"([:*+\-~])([0-9a-z]+)", cs):
+        if op == ":":
+            pos += int(val)
+        elif op == "*":
+            pos += 1
+        elif op == "-":
+            if len(val) >= min_del:
+                if pos > start:
+                    out.append((start, pos))
+                start = pos + len(val)
+            pos += len(val)
+        elif op == "~":                            # intron-like: ~gt123ag
+            m = re.match(r"[a-z]{2}(\d+)", val)
+            pos += int(m.group(1)) if m else 0
+    if pos > start:
+        out.append((start, pos))
+    return out
+
+
+def assembly_coverage(r_iv: dict, ref_seqs: list, outdir: Path, min_absent: int = 1000) -> dict:
+    """Without reads: % of each reference window covered by the contigs (primary alignments) and
+    the reference stretches ≥ min_absent bp no contig covers. Same files as the read mode."""
+    ref_len = sum(L for _, L in ref_seqs)
+    win = max(1000, ref_len // 1500)
+    bins, absent, cov = [], [], 0
+    for c, L in ref_seqs:
+        iv = merge_iv(r_iv.get(c, []))
+        cov += sum(e - s for s, e in iv)
+        for g0, g1 in gaps_of(iv, L, min_absent):
+            absent.append((c, g0 + 1, g1))
+        j = 0
+        for b0 in range(0, L, win):
+            b1 = min(L, b0 + win)
+            while j < len(iv) and iv[j][1] <= b0:
+                j += 1
+            k, got = j, 0
+            while k < len(iv) and iv[k][0] < b1:
+                got += min(b1, iv[k][1]) - max(b0, iv[k][0])
+                k += 1
+            bins.append((c, b0, 100.0 * got / (b1 - b0)))
+    outdir.mkdir(parents=True, exist_ok=True)
+    with open(outdir / "reference_coverage_bins.tsv", "w") as fh:
+        fh.write("contig\tstart\tpct_covered_by_assembly\n")
+        for c, s, d in bins:
+            fh.write(f"{c}\t{s}\t{d:.1f}\n")
+    with open(outdir / "reference_absent_regions.csv", "w") as fh:
+        fh.write("reference_contig,start,end,length\n")
+        for c, s, e in absent:
+            fh.write(f"{c},{s},{e},{e - s + 1}\n")
+    return {"breadth_1x": round(100.0 * cov / ref_len, 2) if ref_len else None,
+            "absent_regions": len(absent), "absent_bp": sum(e - s + 1 for _, s, e in absent),
+            "bin_size": win, "coverage_bins": [[c, s, round(d, 1)] for c, s, d in bins],
+            "absent": [[c, s, e] for c, s, e in absent[:500]]}
+
+
+def reference_mapping(reads: Path | None, asm: Path, ref: dict, outdir: Path, work: Path,
                       threads: int, logf: Path, keep_bam: bool = False,
                       preset: str = "map-ont", reads2: Path | None = None) -> dict:
-    """preset: minimap2 -x (map-ont, map-hifi, map-pb, sr); reads2 = mate 2 of paired short reads."""
+    """preset: minimap2 -x (map-ont, map-hifi, map-pb, sr); reads2 = mate 2 of paired short reads.
+    reads=None (v2.70, an assembly supplied without reads): the assembly alone is aligned — the
+    coverage track is then the share of each reference window the contigs cover (mode "assembly")."""
     mm, st = H.find_tool("minimap2"), H.find_tool("samtools")
-    if not mm or not st:
+    if not mm or (reads and not st):            # the assembly alone needs only minimap2
         H.warn("minimap2 / samtools not installed — reference mapping skipped "
                "(run setup_wgs.sh)")
         return {}
     outdir.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(work, ignore_errors=True)     # a ref.fna left by a stopped run may be another genome
     work.mkdir(parents=True, exist_ok=True)
     refp = Path(ref["path"])
     ref_plain = _plain_fasta(refp, work / "ref.fna")
@@ -1082,12 +1147,16 @@ def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Pat
     ref_len = sum(L for _, L in ref_seqs)
     res = {"reference": ref["organism"], "accession": ref["accession"],
            "strain": ref.get("strain", ""), "type_strain": bool(ref.get("type_strain")),
-           "ref_length": ref_len, "ref_contigs": len(ref_seqs), "preset": preset}
+           "ref_length": ref_len, "ref_contigs": len(ref_seqs), "preset": preset,
+           "mode": "reads" if reads else "assembly",
+           "chosen_by": ref.get("chosen_by") or "auto"}
+    if ref.get("note"):
+        res["ref_note"] = ref["note"]
 
     # ── reads → reference ───────────────────────────────────────────────────
     bam = work / "reads_vs_ref.bam"
     t = max(1, int(threads))
-    rc = run_shell(f"minimap2 -ax {preset} -t {t} --secondary=no {_q(ref_plain)} {_q(reads)} "
+    rc = 1 if not reads else run_shell(f"minimap2 -ax {preset} -t {t} --secondary=no {_q(ref_plain)} {_q(reads)} "
                    + (f"{_q(reads2)} " if reads2 else "")
                    + f"| samtools sort -@ {min(4, t)} -m 768M -o {_q(bam)} - && "
                    f"samtools index {_q(bam)}", [st, mm], logf)
@@ -1169,7 +1238,7 @@ def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Pat
             shutil.copy(bam, outdir / "reads_vs_reference.bam")
             shutil.copy(str(bam) + ".bai", outdir / "reads_vs_reference.bam.bai")
             shutil.copy(ref_plain, outdir / f"reference_{ref['accession']}.fasta")
-    else:
+    elif reads:
         H.warn(f"read mapping to {ref['accession']} failed — see logs/mapping.log")
 
     # ── assembly → reference: SNPs / indels / synteny ───────────────────────
@@ -1177,7 +1246,7 @@ def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Pat
     if H.run(mm, ["-cx", "asm20", "--cs", "-t", t, ref_plain, asm], logf,
              stdout_to=paf) == 0 and paf.exists():
         snp = ind = ind_b = 0
-        r_iv, q_iv = defaultdict(list), defaultdict(list)
+        r_iv, q_iv, r_cov = defaultdict(list), defaultdict(list), defaultdict(list)
         qlens, blocks, matches, alnlen = {}, [], 0, 0
         for line in paf.read_text().splitlines():
             v = line.split("\t")
@@ -1191,6 +1260,7 @@ def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Pat
             matches += int(v[9])
             alnlen += int(v[10])
             cs = next((x[5:] for x in v[12:] if x.startswith("cs:Z:")), "")
+            r_cov[tn].extend(cs_ref_segments(cs, ts, te))
             a, b, c = parse_cs(cs)
             snp += a
             ind += b
@@ -1227,6 +1297,11 @@ def reference_mapping(reads: Path, asm: Path, ref: dict, outdir: Path, work: Pat
             fh.write("contig,start,end,length\n")
             for c, s, e in uniq:
                 fh.write(f"{c},{s},{e},{e - s + 1}\n")
+        if not reads:
+            res.update(assembly_coverage(r_cov, ref_seqs, outdir))
+            res["asm_ref_aligned_pct"] = res["breadth_1x"]      # long deletions inside blocks excluded
+    elif not reads:
+        H.warn(f"assembly alignment to {ref['accession']} failed — see logs/mapping.log")
     shutil.rmtree(work, ignore_errors=True)
     return res
 

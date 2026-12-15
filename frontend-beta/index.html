@@ -2634,6 +2634,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             [p.wgs_run_typestrain, p.wgs_run_anib, p.wgs_run_tree, p.wgs_run_mapping].map(onoff).join(" · ")
             + (p.wgs_run_readtax !== undefined ? " · read taxonomy " + onoff(p.wgs_run_readtax) : "")
             + (p.wgs_ts_max ? " · " + p.wgs_ts_max + " type strains" : ""));
+      if(p.wgs_map_ref && p.wgs_map_ref !== "auto") row("Mapping reference", p.wgs_map_ref);
       if(p.wgs_core_max || p.wgs_cgview_modes)
         row("Core-gene tree · genome maps", (p.wgs_core_max ? p.wgs_core_max + " genomes" : "—")
             + (p.wgs_tree_scope ? " · " + (p.wgs_tree_scope === "together" ? "all samples in one tree" : "one tree per sample") : "") + " · "
@@ -8857,13 +8858,14 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
          ["wgs_verify_ani", "Confirm ANI vs closest reference", "bool", "true", "downloads that genome from NCBI — needs internet"],
          ["wgs_db_16s",     "16S reference", "path", "", "blank = NCBI RefSeq 16S (type strains), else the Emu / SILVA database"]
        ]},
-      {n:5, title:"Type strains, trees and reference mapping", why:"What TYGS and JSpeciesWS give, computed here: ANIb / ANIm / TETRA against the closest type-strain genomes, a known-or-novel species verdict, genome and 16S trees, and reads mapped to the closest genome. Type-strain genomes are downloaded from NCBI once and cached.",
+      {n:5, title:"Type strains, trees and reference mapping", why:"What TYGS and JSpeciesWS give, computed here: ANIb / ANIm / TETRA against the closest type-strain genomes, a known-or-novel species verdict, genome and 16S trees, and reads (or an uploaded assembly) mapped to the closest genome or to one you pick. Type-strain genomes are downloaded from NCBI once and cached.",
        fields:[
          ["wgs_run_typestrain", "Compare with type strains (NCBI type material)", "bool", "true", "needs internet the first time per genus"],
          ["wgs_run_anib",       "ANIb + ANIm + TETRA (JSpecies)", "bool", "true", "off = skani ANI only (faster)"],
          ["wgs_ts_max",         "Type strains compared", "int", "10", "closest N by ANI; also the genome-tree size"],
          ["wgs_run_tree",       "Genome tree + 16S tree", "bool", "true", "FastME on ANI distances; MAFFT + IQ-TREE for 16S"],
-         ["wgs_run_mapping",    "Map reads to the closest genome", "bool", "true", "coverage, absent regions, SNPs, synteny"],
+         ["wgs_run_mapping",    "Map to a reference genome", "bool", "true", "the reads (an assembly upload: the contigs) — coverage, absent regions, SNPs, synteny"],
+         ["wgs_map_ref",        "Reference genome for mapping", "mono", "auto", "auto = the closest type strain (else the GTDB genome) · or an accession for every sample: GCF_000005845.2, NC_000913.3 · per sample: S1=GCF_…; S2=GCF_… · can be changed later on the genome report"],
          ["wgs_run_readtax",    "Read-based taxonomy (Kraken2+Bracken, Centrifuger, GOTTCHA2)", "bool", "true", "the reads, not the assembly — a contamination check; each tool skipped when not installed (setup_wgs.sh --readtax)"],
          ["wgs_keep_bam",       "Deliver the BAM file", "bool", "false", "for IGV — about the size of the reads"]
        ]},
@@ -10480,7 +10482,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '</div></div>'
       /* v2.69: the sections below the report are far down the page — jump straight to them */
       + '<div class="jumpbar"><span class="hint" style="align-self:center">Go to:</span>'
-        + [["wgTy", "dDDH from TYGS (DSMZ)"], ["wgRt", "Read-based taxonomy"], ["wgEx", "Typing trees, CARD and genome map"],
+        + [["wgTy", "dDDH from TYGS (DSMZ)"], ["wgMp", "Mapping to a reference"], ["wgRt", "Read-based taxonomy"], ["wgEx", "Typing trees, CARD and genome map"],
            ["wgFiles", "Files"]].map(function(x){
             return '<button class="btn" data-jump="' + x[0] + '">' + x[1] + ' ↓</button>'; }).join("") + '</div>'
       + '<div id="wgRepBox"></div><div id="wgDlBox"></div>'
@@ -10493,7 +10495,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '<iframe id="wgFrame" src="/results/' + enc + '/wgs_report" title="Genome report" '
         + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe>'
       + '</div>'
-      + '<div id="wgTy"></div><div id="wgRt"></div><div id="wgEx"></div>'
+      + '<div id="wgTy"></div><div id="wgMp"></div><div id="wgRt"></div><div id="wgEx"></div>'
       + '<div id="wgFiles"><div class="panel" style="margin-top:14px"><div class="skel">Listing files…</div></div></div>';
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
     document.getElementById("wgDl").addEventListener("click", function(){ openDownloadDialog(id, "wgDlBox"); });
@@ -10520,6 +10522,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(names.length > 1){ wsel.value = names[0]; wgView(); }
     }).catch(function(){});
     wgsTygsPanel(id, document.getElementById("wgTy"));
+    wgsMapPanel(id, document.getElementById("wgMp"));
     wgsReadtaxPanel(id, document.getElementById("wgRt"));
     wgsExtrasPanel(id, document.getElementById("wgEx"));
     var re = document.getElementById("wgRe");
@@ -10694,6 +10697,101 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(!busy && poll){ clearInterval(poll); poll = null; }
     }
     function load(){ api("/wgs/" + enc + "/extras").then(function(D){ paint(D); })
+                       .catch(function(e){ paint(null, e.message || String(e)); }); }
+    load();
+  }
+
+  /* v2.70 — map finished samples to the reference the user picks (or back to the automatic one):
+     GET/POST /wgs/{id}/remap. Reads when the run left them in its upload folder, else the assembly;
+     no re-assembly, the report is rebuilt. GET /wgs/ref_check names a typed accession first. */
+  function wgsMapPanel(id, box){
+    var enc = encodeURIComponent(id), poll = null, refs = null, spick = null, chk = "";
+    function paint(D, err){
+      if(!box.isConnected){ if(poll) clearInterval(poll); return; }
+      var t = D && D.task, busy = t && (t.status === "queued" || t.status === "running");
+      var S = (D && D.samples) || [];
+      if(!S.length && !t){ box.innerHTML = ""; return; }
+      if(!refs){ refs = {}; spick = {}; S.forEach(function(r){ refs[r.sample] = ""; spick[r.sample] = true; }); }
+      var rows = S.map(function(r){
+        var cur = r.accession ? '<i>' + esc(r.reference) + '</i>' + (r.strain ? " " + esc(r.strain) : "")
+                  + ' <span class="mono">' + esc(r.accession) + '</span>' : '<span class="hint">not mapped</span>';
+        var how = !r.accession ? "" : (r.chosen_by === "user" ? "chosen by you" : "auto") + " · "
+                  + (r.mode === "assembly" ? "assembly" : "reads")
+                  + (r.coverage != null ? " · " + Number(r.coverage).toFixed(1) + " % covered" : "")
+                  + (r.mean_depth != null ? " · " + Math.round(r.mean_depth) + "x" : "");
+        var dl = "mpdl_" + r.sample.replace(/[^A-Za-z0-9_-]/g, "_");
+        return '<tr><td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-mp-s="' + esc(r.sample) + '"'
+          + (spick[r.sample] ? " checked" : "") + (busy ? " disabled" : "") + '>' + esc(r.sample) + '</label></td>'
+          + '<td>' + cur + '<div class="hint">' + esc(how) + '</div></td>'
+          + '<td><input class="mono" style="width:100%;min-width:180px" list="' + dl + '" placeholder="auto" data-mp-r="' + esc(r.sample) + '" value="'
+          + esc(refs[r.sample] || "") + '"' + (busy ? " disabled" : "") + '>'
+          + '<datalist id="' + dl + '">' + (r.candidates || []).map(function(c){
+              return '<option value="' + esc(c.accession) + '">' + esc(c.label) + '</option>'; }).join("") + '</datalist>'
+          + '<div class="hint">' + (r.reads_available ? "reads available" : (r.assembly_input ? "assembly upload — the contigs are aligned"
+              : "reads no longer in the upload folder — the contigs are aligned"
+                + (r.read_mapping_kept ? "; the run's read-based mapping is kept: 'Back to the automatic reference' brings it back" : "")))
+          + (r.last && r.last !== "ok" ? '<div class="err" style="margin:4px 0 0">last try: ' + esc(r.last) + '</div>' : "")
+          + '</div></td></tr>';
+      }).join("");
+      box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="sechdr"><h3>Mapping to a reference</h3>'
+        + '<span class="hint">automatic: the closest type strain (else the GTDB genome) · or pick one yourself — no re-assembly, the report is rebuilt</span></div>'
+        + '<div style="padding:10px 14px">'
+        + (t ? '<div class="what">' + esc(t.status === "error" ? (t.error || "failed") : (t.step_label || t.status))
+             + (busy && t.progress ? " · " + t.progress + " %" : "") + '</div>' : "")
+        + '<table class="dtab"><thead><tr><th>Sample</th><th>Mapped to now</th><th>New reference (blank = auto)</th></tr></thead><tbody>'
+        + rows + '</tbody></table>'
+        + '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 4px">'
+        + '<span class="hint">For every ticked sample:</span>'
+        + '<input class="mono" id="mpAll" style="width:230px" placeholder="GCF_000005845.2 or NC_000913.3"' + (busy ? " disabled" : "") + '>'
+        + '<button class="btn" id="mpCheck"' + (busy ? " disabled" : "") + '>Check</button>'
+        + '<button class="btn" id="mpFill"' + (busy ? " disabled" : "") + '>Use for the ticked samples</button>'
+        + '<span class="hint" id="mpMsg">' + esc(chk) + '</span></div>'
+        + '<div class="hint" style="margin:2px 0 8px">a genome assembly (GCF_ / GCA_ from NCBI Datasets), a nucleotide accession (NC_ / NZ_ / CP…) or a FASTA file on the server — suggestions: the type strains and GTDB genome found for that sample</div>'
+        + '<button class="btn pri" id="mpGo"' + (busy ? " disabled" : "") + '>' + (busy ? "Queued / running…" : "Map the ticked samples") + '</button> '
+        + '<button class="btn" id="mpAuto"' + (busy ? " disabled" : "") + '>Back to the automatic reference</button>'
+        + (err ? '<div class="err">' + esc(err) + '</div>' : "")
+        + '</div></div>';
+      Array.prototype.forEach.call(box.querySelectorAll("[data-mp-s]"), function(el){
+        el.addEventListener("change", function(){ spick[el.dataset.mpS] = el.checked; });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-mp-r]"), function(el){
+        el.addEventListener("input", function(){ refs[el.dataset.mpR] = el.value.trim(); });
+      });
+      var all = document.getElementById("mpAll"), msg = document.getElementById("mpMsg");
+      document.getElementById("mpCheck").addEventListener("click", function(){
+        var v = all.value.trim(); if(!v){ msg.textContent = "type an accession first"; return; }
+        msg.textContent = "Checking (downloading from NCBI)…";
+        fetch("/wgs/ref_check?ref=" + encodeURIComponent(v)).then(function(r){ return r.json().then(function(d){
+          if(!r.ok) throw new Error(d.error || ("HTTP " + r.status)); return d; }); })
+          .then(function(d){ chk = d.auto ? "auto" : "✓ " + d.organism + (d.strain ? " " + d.strain : "") + " · "
+              + (d.length / 1e6).toFixed(2) + " Mb · " + d.sequences + " sequence(s)"; msg.textContent = chk; })
+          .catch(function(e){ chk = "✗ " + (e.message || String(e)); msg.textContent = chk; });
+      });
+      document.getElementById("mpFill").addEventListener("click", function(){
+        var v = all.value.trim();
+        S.forEach(function(r){ if(spick[r.sample]) refs[r.sample] = v; });
+        paint(D);
+      });
+      function start(auto){
+        var sams = S.map(function(r){ return r.sample; }).filter(function(n){ return spick[n]; });
+        if(!sams.length){ paint(D, "tick at least one sample"); return; }
+        var per = {};
+        if(!auto) sams.forEach(function(n){ per[n] = refs[n] || ""; });   /* "" = auto */
+        fetch("/wgs/" + enc + "/remap", {method:"POST", headers:{"Content-Type":"application/json"},
+              body: JSON.stringify({samples: sams, reference: "auto", references: per})})
+          .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || ("HTTP " + r.status)); return d; }); })
+          .then(function(){ load(); })
+          .catch(function(e){ paint(D, e.message || String(e)); });
+      }
+      document.getElementById("mpGo").addEventListener("click", function(){ start(false); });
+      document.getElementById("mpAuto").addEventListener("click", function(){ start(true); });
+      if(busy && !poll) poll = setInterval(load, 4000);
+      if(!busy && poll){
+        clearInterval(poll); poll = null;
+        var fr = document.getElementById("wgFrame"); if(fr) fr.src = fr.src;     /* the rebuilt report */
+      }
+    }
+    function load(){ api("/wgs/" + enc + "/remap").then(function(D){ paint(D); })
                        .catch(function(e){ paint(null, e.message || String(e)); }); }
     load();
   }
@@ -12322,7 +12420,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.69.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.70.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
