@@ -539,7 +539,39 @@ def t_http2(tmp: Path):
         UPD.check_update = keep
 
 
-SECTIONS = [("gate", t_gate), ("updater", t_updater), ("main", t_main), ("http", t_http), ("progress", t_progress),
+def t_remote(tmp: Path):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+    import updater as UP
+    seen = []
+
+    class _R:
+        def __init__(self, out, rc=0):
+            self.stdout, self.returncode = out, rc
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"version": "9.9.9"}'
+    _run, _open = UP.subprocess.run, UP.request.urlopen
+    try:
+        UP.request.urlopen = lambda req, timeout=8: (seen.append(req.full_url), _Resp())[1]
+        UP.subprocess.run = lambda *a, **k: _R("0123456789abcdef0123456789abcdef01234567\trefs/heads/main\n")
+        v = UP._fetch_remote_version()
+        UP.subprocess.run = lambda *a, **k: _R("", 128)
+        UP._fetch_remote_version()
+    finally:
+        UP.subprocess.run, UP.request.urlopen = _run, _open
+    check("update check: version.json read at the commit main points at (no 5-min CDN cache), else at main",
+          v.get("version") == "9.9.9" and seen[0].endswith("/0123456789abcdef0123456789abcdef01234567/version.json")
+          and seen[1].endswith("/main/version.json"), seen)
+
+
+SECTIONS = [("remote", t_remote), ("gate", t_gate), ("updater", t_updater), ("main", t_main), ("http", t_http), ("progress", t_progress),
             ("http2", t_http2), ("console", t_console)]
 
 

@@ -66,10 +66,25 @@ def _compare_versions(a, b) -> int:
     return (ta > tb) - (ta < tb)
 
 
+def _remote_head_sha(timeout: float = 8.0) -> str:
+    """The commit main points at on GitHub now (git ls-remote: never cached), '' when git or the
+    network is unavailable."""
+    try:
+        r = subprocess.run(["git", "ls-remote", REPO_URL, "refs/heads/main"], capture_output=True,
+                           text=True, timeout=timeout, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        m = re.match(r"([0-9a-f]{40})\s", r.stdout or "")
+        return m.group(1) if r.returncode == 0 and m else ""
+    except Exception:
+        return ""
+
+
 def _fetch_remote_version() -> dict:
-    """Fetch version.json from public GitHub repo — no token needed."""
-    # Use raw.githubusercontent.com for public repos (no auth required)
-    url = f"https://raw.githubusercontent.com/{REPO}/main/version.json"
+    """Fetch version.json from public GitHub repo — no token needed.
+    v2.68.1: read at the commit main points at (raw.githubusercontent.com/<repo>/<sha>/…): the
+    …/main/… address is cached by GitHub's CDN for 5 minutes, so a push did not show as an update
+    until then. Falls back to …/main/… when git ls-remote cannot answer."""
+    sha = _remote_head_sha()
+    url = f"https://raw.githubusercontent.com/{REPO}/{sha or 'main'}/version.json"
     req = Request(url, headers={
         "User-Agent": "NextGen-Amplicon-Updater/1.0",
         "Cache-Control": "no-cache",
