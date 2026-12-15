@@ -56,7 +56,31 @@ def main():
               and WF.pick_model("Saccharomyces", set())[0] == "saccharomyces_cerevisiae_S288C")
         check("AUGUSTUS model: the run's setting wins", WF.pick_model("Aspergillus", set(), "fusarium")[0] == "fusarium")
         check("AUGUSTUS model: unknown basidiomycete / filamentous fallbacks",
-              WF.pick_model("Cryptococcus", set())[1] and WF.pick_model("Zzz", set())[0] == "aspergillus_nidulans")
+              WF.pick_model("Cryptococcus", set())[1] and WF.pick_model("Zzz", set(), lineage={})[0] == "aspergillus_nidulans")
+        han = {"phylum": "Ascomycota", "subphylum": "Saccharomycotina", "class": "Saccharomycetes",
+               "order": "Phaffomycetales", "family": "Wickerhamomycetaceae"}
+        cand = dict(han, **{"class": "Pichiomycetes", "order": "Serinales"})
+        trem = {"phylum": "Basidiomycota", "subphylum": "Agaricomycotina", "class": "Tremellomycetes",
+                "order": "Trichosporonales"}
+        check("AUGUSTUS model from the genus' lineage, not Aspergillus for every unlisted genus (Hansenula anomala, "
+              "a Serinales yeast, a Tremellomycetes yeast; Vanrija from the table)",
+              WF.pick_model("Hansenula", set(), lineage=han)[0] == "saccharomyces_cerevisiae_S288C"
+              and WF.pick_model("Kodamaea", set(), lineage=cand)[0] == "pichia_stipitis"
+              and WF.pick_model("Solicoccozyma", set(), lineage=trem)[0] == "cryptococcus_neoformans_neoformans_B"
+              and WF.pick_model("Vanrija", set(), lineage={})[0] == "cryptococcus_neoformans_neoformans_B"
+              and WF.pick_model("Hansenula", set(), lineage={})[0] == "saccharomyces_cerevisiae_S288C",
+              [WF.pick_model(g, set(), lineage=l) for g, l in (("Hansenula", han), ("Kodamaea", cand))])
+        gw = WF.gene_warning({"genes": 578, "model": "aspergillus_nidulans", "chunks": 16, "chunks_failed": 0},
+                             20_360_963, [{"lineage": "fungi_odb12", "mode": "genome", "complete": 78.2},
+                                          {"lineage": "fungi_odb12", "mode": "proteins", "complete": 1.6}])
+        gok = WF.gene_warning({"genes": 8644, "model": "x", "chunks": 16, "chunks_failed": 0}, 22_761_928,
+                              [{"lineage": "fungi_odb12", "mode": "genome", "complete": 96.5},
+                               {"lineage": "fungi_odb12", "mode": "proteins", "complete": 91.1}])
+        check("gene prediction note: too few genes per Mb / proteome BUSCO far below the assembly's (W_anomalus); "
+              "none for a good run (YE-1)", "28 per Mb" in gw and "1.6 %" in gw and gok == "", (gw, gok))
+        mode, lab = WF.lsu_database({}, tmp / "nodb")
+        check("D1/D2 database: NCBI fungal 28S RefSeq (type / reference material), not LSU_eukaryote_rRNA",
+              mode == "web:28S_fungal_sequences" and "type and reference material" in lab, (mode, lab))
         cs = [{"contig": "c1", "length": 80_000, "circular": True, "gc": 17},
               {"contig": "c2", "length": 2_000_000, "circular": False, "gc": 38},
               {"contig": "c3", "length": 900_000, "circular": True, "gc": 38},
@@ -292,6 +316,21 @@ def main():
         (sd / "result.json").write_text(json.dumps(dict(rb, kingdom="bacteria")))
         man4 = WP.build_package(res_dir, S, tmp / "pkg4")
         (sd / "result.json").write_text(json.dumps(rb))
+        r5 = json.loads((sd / "result.json").read_text())
+        r5["lsu"]["top"] = {"accession": "NG_057174.1", "species": "Hansenula anomala", "strain": "NRRL Y-366",
+                            "pident": 99.66, "query_coverage": 90.6, "type_material": True}
+        r5["genes"] = dict(r5.get("genes") or {}, genes=578, model="aspergillus_nidulans", warning=gw)
+        (sd / "result.json").write_text(json.dumps(r5))
+        man5 = WP.build_package(res_dir, S, tmp / "pkg5")
+        ch5 = WC.build_html(res_dir, S, Path(man5["dir"]))
+        r5["lsu"]["top"].update(species="Wickerhamomyces sydowiorum", pident=97.79, type_material=False, strain="")
+        (sd / "result.json").write_text(json.dumps(r5))
+        ch6 = WC.build_html(res_dir, S, Path(WP.build_package(res_dir, S, tmp / "pkg6")["dir"]))
+        (sd / "result.json").write_text(json.dumps(rb))
+        check("report: D1/D2 verdict (≥ 99 % same species / no match within 1 %) and the gene-prediction note",
+              "99.66 % identical to <i>Hansenula anomala</i> NRRL Y-366 (type material)" in ch5
+              and "same species" in ch5 and "No D1/D2 sequence in the database is within 1 %" in ch6
+              and "The gene prediction looks incomplete" in ch5, ch5[-400:])
         check("bacteria: contigs.tsv without the fungal class columns",
               "class" not in (Path(man4["dir"]) / "2.Assembly" / "contigs.tsv").read_text().splitlines()[0])
         src = (ROOT / "backend" / "ont_wgs_pipeline.py").read_text()

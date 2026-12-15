@@ -534,20 +534,22 @@ if [[ $DO_DBS == 1 ]]; then
     fi
   fi
   [[ -s "$ITSD/ITS_RefSeq_Fungi.nsq" || -s "$ITSD/ITS_RefSeq_Fungi.ndb" ]] && register its_refseq "$ITSD/ITS_RefSeq_Fungi"
-  # NCBI LSU (28S) rRNA of eukaryotes — the D1/D2 barcode of fungal isolates offline (v2.67; else web BLAST)
-  LSUD="$WGS_DB/lsu"
-  if [[ -s "$LSUD/LSU_eukaryote_rRNA.nsq" || -s "$LSUD/LSU_eukaryote_rRNA.ndb" ]]; then
-    ok "NCBI LSU (28S) rRNA present"
+  # NCBI 28S (LSU) of fungal type / reference material (RefSeq Targeted Loci) — the D1/D2 barcode of
+  # fungal isolates offline (v2.67.1; else web BLAST). Replaces LSU_eukaryote_rRNA (v2.67.0: not type
+  # material; W_anomalus' best hit there was W. sydowiorum, 97.8 %) — that folder (wgs/lsu) can be deleted.
+  LSUD="$WGS_DB/lsu_fungi"
+  if [[ -s "$LSUD/28S_fungal_sequences.nsq" || -s "$LSUD/28S_fungal_sequences.ndb" ]]; then
+    ok "NCBI fungal 28S RefSeq present"
   else
     mkdir -p "$LSUD"
-    if fetch "https://ftp.ncbi.nlm.nih.gov/blast/db/LSU_eukaryote_rRNA.tar.gz" "$LSUD/LSU_eukaryote_rRNA.tar.gz" \
-       && tar -xzf "$LSUD/LSU_eukaryote_rRNA.tar.gz" -C "$LSUD"; then
-      rm -f "$LSUD/LSU_eukaryote_rRNA.tar.gz"; ok "NCBI LSU (28S) rRNA ready"
+    if fetch "https://ftp.ncbi.nlm.nih.gov/blast/db/28S_fungal_sequences.tar.gz" "$LSUD/28S_fungal_sequences.tar.gz" \
+       && tar -xzf "$LSUD/28S_fungal_sequences.tar.gz" -C "$LSUD"; then
+      rm -f "$LSUD/28S_fungal_sequences.tar.gz"; ok "NCBI fungal 28S RefSeq ready"
     else
-      warn "NCBI LSU (28S) download failed — the D1/D2 goes to NCBI web BLAST instead"
+      warn "NCBI fungal 28S download failed — the D1/D2 goes to NCBI web BLAST instead"
     fi
   fi
-  [[ -s "$LSUD/LSU_eukaryote_rRNA.nsq" || -s "$LSUD/LSU_eukaryote_rRNA.ndb" ]] && register lsu_eukaryote "$LSUD/LSU_eukaryote_rRNA"
+  [[ -s "$LSUD/28S_fungal_sequences.nsq" || -s "$LSUD/28S_fungal_sequences.ndb" ]] && register lsu_fungi "$LSUD/28S_fungal_sequences"
   # BUSCO fungi set for compleasm (narrower lineages download on first use)
   if has ngamp-fungi compleasm; then
     mkdir -p "$WGS_DB/busco_lineages"

@@ -9936,7 +9936,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
            ["web:core_nt", "NCBI core nucleotide (core_nt) — any locus"],
            ["web:rRNA_typestrains/16S_ribosomal_RNA", "NCBI 16S rRNA of type strains (bacteria / archaea)"],
            ["web:ITS_RefSeq_Fungi", "NCBI ITS RefSeq of fungal type / reference material"],
-           ["web:LSU_eukaryote_rRNA", "NCBI 28S / LSU (fungal type material)"],
+           ["web:28S_fungal_sequences", "NCBI 28S / LSU RefSeq of fungal type / reference material"],
            ["web:SSU_eukaryote_rRNA", "NCBI 18S / SSU (eukaryotes)"],
            ["local:16S_type", "Offline: NCBI 16S type material on this machine"],
            ["local:ITS_refseq", "Offline: NCBI ITS RefSeq (fungi) on this machine — setup_wgs.sh"],
@@ -12050,7 +12050,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.67.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.67.1";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

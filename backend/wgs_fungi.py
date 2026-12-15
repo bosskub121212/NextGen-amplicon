@@ -186,11 +186,18 @@ def extract_d1d2(feats: list[dict], seqs: dict, S: str, length: int = D1D2_LEN) 
     return out
 
 
+LSU_DB = "28S_fungal_sequences"
+LSU_LABEL = "NCBI 28S rRNA (LSU) of fungal type and reference material (RefSeq Targeted Loci)"
+
+
 def lsu_database(dbp: dict, db_root: Path) -> tuple[str, str]:
-    for c in (dbp.get("lsu_eukaryote", ""), str(db_root / "lsu" / "LSU_eukaryote_rRNA")):
+    """v2.67.1: NCBI's fungal 28S RefSeq (type / reference material, NG_ accessions). The older
+    LSU_eukaryote_rRNA set is not used: it is not type material, and W_anomalus' best hit there was
+    W. sydowiorum (97.8 %) where the type-material set has Hansenula anomala NG_057174 (99.7 %)."""
+    for c in (dbp.get("lsu_fungi", ""), str(db_root / "lsu_fungi" / LSU_DB)):
         if c and any(Path(c + x).exists() for x in (".nsq", ".nal", ".00.nsq", ".ndb")):
-            return f"local:{c}", "NCBI LSU (28S) rRNA of eukaryotes (RefSeq Targeted Loci), local"
-    return "web:LSU_eukaryote_rRNA", "NCBI LSU (28S) rRNA of eukaryotes (RefSeq Targeted Loci), NCBI web BLAST"
+            return f"local:{c}", f"{LSU_LABEL}, local"
+    return f"web:{LSU_DB}", f"{LSU_LABEL}, NCBI web BLAST"
 
 
 def classify_lsu(d1d2: list[tuple[str, str]], dbp: dict, db_root: Path, work: Path, threads: int) -> dict:
@@ -315,11 +322,17 @@ AUGUSTUS_MODELS = [  # genus (or genus prefix) → AUGUSTUS species model
     ("Phanerochaete", "phanerochaete_chrysosporium"), ("Schizophyllum", "schizophyllum_commune"),
     ("Pleurotus", "coprinus_cinereus"), ("Ganoderma", "phanerochaete_chrysosporium"),
     ("Rhizopus", "rhizopus_oryzae"), ("Mucor", "rhizopus_oryzae"), ("Encephalitozoon", "encephalitozoon_cuniculi_GB"),
+    # Tremellomycetes yeasts (Trichosporonales, Tremellales): Cryptococcus is the closest model (v2.67.1)
+    ("Vanrija", "cryptococcus_neoformans_neoformans_B"), ("Trichosporon", "cryptococcus_neoformans_neoformans_B"),
+    ("Cutaneotrichosporon", "cryptococcus_neoformans_neoformans_B"),
+    ("Apiotrichum", "cryptococcus_neoformans_neoformans_B"), ("Papiliotrema", "cryptococcus_neoformans_neoformans_B"),
+    ("Naganishia", "cryptococcus_neoformans_neoformans_B"),
 ]
 YEAST_GENERA = {"Saccharomyces", "Candida", "Pichia", "Kluyveromyces", "Debaryomyces", "Yarrowia",
                 "Schizosaccharomyces", "Meyerozyma", "Lodderomyces", "Nakaseomyces", "Torulaspora",
                 "Zygosaccharomyces", "Hanseniaspora", "Wickerhamomyces", "Kodamaea", "Clavispora",
-                "Issatchenkia", "Rhodotorula", "Cyberlindnera", "Starmerella", "Metschnikowia"}
+                "Issatchenkia", "Rhodotorula", "Cyberlindnera", "Starmerella", "Metschnikowia", "Hansenula",
+                "Ogataea", "Kazachstania", "Lachancea", "Millerozyma", "Barnettozyma"}
 BASIDIO_GENERA = {"Cryptococcus", "Ustilago", "Coprinopsis", "Coprinus", "Laccaria", "Phanerochaete",
                   "Schizophyllum", "Pleurotus", "Ganoderma", "Trametes", "Agaricus", "Lentinula",
                   "Rhodotorula", "Malassezia", "Trichosporon", "Puccinia"}
@@ -341,20 +354,79 @@ def augustus_models() -> set:
     return set()
 
 
-def pick_model(genus: str, models: set, wanted: str = "") -> tuple[str, str]:
-    """(model, why) — the setting, else the genus table, else a generic yeast / filamentous /
-    mushroom model by what the genus is."""
+# v2.67.1: the model by the genus' place in NCBI Taxonomy when the genus is not in the table — a yeast
+# genome predicted with the Aspergillus model gave 578 genes (W. anomalus, 20 Mb; proteome BUSCO 1.6 %).
+# (rank, name, model, why) — first match wins, narrowest ranks first.
+LINEAGE_MODELS = [
+    ("order", "Serinales", "pichia_stipitis", "CTG-clade yeast (Serinales)"),
+    ("subphylum", "Saccharomycotina", "saccharomyces_cerevisiae_S288C", "budding yeast (Saccharomycotina)"),
+    ("class", "Schizosaccharomycetes", "schizosaccharomyces_pombe", "fission yeast"),
+    ("class", "Tremellomycetes", "cryptococcus_neoformans_neoformans_B", "Tremellomycetes (closest: Cryptococcus)"),
+    ("subphylum", "Ustilaginomycotina", "ustilago_maydis", "Ustilaginomycotina (closest: Ustilago)"),
+    ("class", "Agaricomycetes", "coprinus_cinereus", "mushroom-forming basidiomycete (Agaricomycetes)"),
+    ("order", "Hypocreales", "fusarium_graminearum", "Hypocreales (closest: Fusarium)"),
+    ("order", "Sordariales", "neurospora_crassa", "Sordariales (closest: Neurospora)"),
+    ("order", "Magnaporthales", "magnaporthe_grisea", "Magnaporthales (closest: Magnaporthe)"),
+    ("class", "Leotiomycetes", "botrytis_cinerea", "Leotiomycetes (closest: Botrytis)"),
+    ("class", "Eurotiomycetes", "aspergillus_nidulans", "Eurotiomycetes (closest: Aspergillus)"),
+    ("phylum", "Mucoromycota", "rhizopus_oryzae", "Mucoromycota (closest: Rhizopus)"),
+    ("phylum", "Basidiomycota", "coprinus_cinereus", "generic basidiomycete model"),
+    ("phylum", "Ascomycota", "aspergillus_nidulans", "generic filamentous-ascomycete model"),
+]
+
+
+def _lineage(genus: str) -> dict:
+    try:
+        import taxsyn
+        return taxsyn.lineage(genus) or {}
+    except Exception:
+        return {}
+
+
+def pick_model(genus: str, models: set, wanted: str = "", lineage: dict | None = None) -> tuple[str, str]:
+    """(model, why) — the setting, else the genus table, else the genus' lineage (NCBI Taxonomy: order,
+    class, subphylum, phylum), else the yeast / basidiomycete genus lists, else a filamentous model."""
     if wanted and wanted != "auto":
         return wanted, "set for the run"
     g = (genus or "").strip()
+    ok = (lambda m: not models or m in models)
     for gg, m in AUGUSTUS_MODELS:
-        if g.startswith(gg) and (not models or m in models):
+        if g.startswith(gg) and ok(m):
             return m, f"model for {gg}" if gg == g else f"closest model ({gg})"
+    lin = lineage if lineage is not None else (_lineage(g) if g else {})
+    for rank, name, m, why in LINEAGE_MODELS:
+        if lin.get(rank) == name and ok(m):
+            return m, why
     if g in YEAST_GENERA:
         return "saccharomyces_cerevisiae_S288C", "generic yeast model"
     if g in BASIDIO_GENERA:
         return "coprinus_cinereus", "generic basidiomycete model"
     return "aspergillus_nidulans", "generic filamentous-fungus model"
+
+
+def gene_warning(genes: dict, asm_bp: int, busco_sets: list) -> str:
+    """A note when the gene prediction looks wrong for the genome: < 150 genes per Mb (fungi: ~250-500)
+    or the proteome's BUSCO ≥ 20 points below the assembly's on the same set."""
+    if not genes or not genes.get("genes"):
+        return ""
+    why = []
+    per_mb = genes["genes"] / max(asm_bp / 1e6, 0.001)
+    if asm_bp >= 2_000_000 and per_mb < 150:
+        why.append(f"{genes['genes']:,} genes in {asm_bp / 1e6:.1f} Mb ({per_mb:.0f} per Mb; fungal genomes have "
+                   "about 250–500)")
+    by = {}
+    for b in busco_sets or []:
+        by.setdefault(b.get("lineage"), {})["p" if str(b.get("mode")) == "proteins" else "g"] = b.get("complete")
+    for lin, d in by.items():
+        if d.get("g") is not None and d.get("p") is not None and d["g"] - d["p"] >= 20:
+            why.append(f"BUSCO {lin}: {d['p']:.1f} % on the proteins vs {d['g']:.1f} % on the assembly")
+            break
+    if genes.get("chunks_failed"):
+        why.append(f"AUGUSTUS failed on {genes['chunks_failed']} of {genes.get('chunks', '?')} parts of the assembly")
+    if not why:
+        return ""
+    return ("The gene prediction looks incomplete (" + "; ".join(why) + f"). The AUGUSTUS model "
+            f"{genes.get('model', '')} may not suit this genome: run again with a closer AUGUSTUS model set.")
 
 
 def run_augustus(asm: Path, out: Path, model: str, threads: int, logf: Path, S: str) -> dict:
@@ -387,6 +459,9 @@ def run_augustus(asm: Path, out: Path, model: str, threads: int, logf: Path, S: 
     if all(rc != 0 for rc, _ in done):
         H.warn(f"AUGUSTUS failed (model {model}) — see {logf.name}")
         return {}
+    failed = sum(1 for rc, _ in done if rc != 0)
+    if failed:
+        H.warn(f"AUGUSTUS failed on {failed} of {nch} parts of the assembly — their genes are missing; see {logf.name}")
     gff_out, faa = out / f"{S}_augustus.gff3", out / f"{S}_proteins.faa"
     genes, cds_len, prot = 0, [], []
     with open(gff_out, "w") as g:
@@ -420,6 +495,7 @@ def run_augustus(asm: Path, out: Path, model: str, threads: int, logf: Path, S: 
     plen = [len(p) for _, p in prot]
     exons = len(cds_len)
     return {"tool": "AUGUSTUS", "model": model, "genes": genes, "proteins": len(prot),
+            "chunks": nch, "chunks_failed": failed,
             "mean_protein_length": round(sum(plen) / len(plen), 1) if plen else 0,
             "exons_per_gene": round(exons / genes, 2) if genes else 0,
             "coding_bp": sum(cds_len),

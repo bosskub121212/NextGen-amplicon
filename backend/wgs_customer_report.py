@@ -738,6 +738,7 @@ def s_taxonomy_fungi(S, res, sd, root, used) -> str:
         o.append(_tbl(["Accession", "Organism", "Identity %", "Coverage %"], rows, "t tiny"))
         o.append(f"<p class='cap'>Table 4.3 Closest D1/D2 sequences ({esc(c.get('id', ''))}, {_i(c.get('length'))} bp); "
                  "[T] = type material.</p>")
+        o.append(_lsu_verdict(lsu))
         o.append(results("4.Taxonomy/D1D2"))
     elif rr.get("n28S"):
         o.append("<p>A 28S gene was found but its D1/D2 end was not assembled in full (< 300 bp).</p>")
@@ -764,6 +765,21 @@ def s_taxonomy_fungi(S, res, sd, root, used) -> str:
     return "".join(o)
 
 
+def _lsu_verdict(lsu: dict) -> str:
+    """One sentence on the D1/D2 result (v2.67.1): same species at ≥ 99 % identity over ≥ 80 % of the query."""
+    t = lsu.get("top") or {}
+    if not t.get("species"):
+        return ""
+    pid, cov = float(t.get("pident") or 0), float(t.get("query_coverage") or 0)
+    tm = " (type material)" if t.get("type_material") else ""
+    who = f"{ital(t['species'])}{(' ' + esc(t['strain'])) if t.get('strain') else ''}{tm}"
+    if pid >= 99 and cov >= 80:
+        return (f"<p>The D1/D2 is {pid:.2f} % identical to {who} ({esc(t.get('accession', ''))}): the same species "
+                "by the ≤ 1 % rule.</p>")
+    return (f"<p>No D1/D2 sequence in the database is within 1 % of this isolate (closest: {who}, {pid:.2f} %); the "
+            "D1/D2 does not name the species, and the identification rests on the ITS and the genome comparison.</p>")
+
+
 def s_annotation_fungi(S, res, sd, root, used) -> str:
     o = ['<h2>6. Gene prediction</h2>']
     gn = res.get("genes") or {}
@@ -777,6 +793,8 @@ def s_annotation_fungi(S, res, sd, root, used) -> str:
         ["Genes", _i(gn.get("genes"))], ["Proteins", _i(gn.get("proteins"))],
         ["Mean protein length (aa)", _f(gn.get("mean_protein_length"), 0)],
         ["Exons per gene", _f(gn.get("exons_per_gene"))], ["Coding bases", _i(gn.get("coding_bp"))]], "t narrow"))
+    if gn.get("warning"):                         # v2.67.1: wrong model / failed parts
+        o.append(f'<div class="warn"><b>Note.</b> {esc(gn["warning"])}</div>')
     faa = Path((gn.get("files") or {}).get("faa", "")) if (gn.get("files") or {}).get("faa") else sd / "genes" / f"{S}.faa"
     if not faa.exists():
         faa = next(iter(sorted((sd / "genes").glob("*.faa"))), Path("/nonexistent")) if (sd / "genes").is_dir() else faa

@@ -2763,6 +2763,12 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                                               _wgs_db_root(args) / "busco_lineages", logs / "compleasm_protein.log")
                 if bp:
                     res["busco_sets"].append(bp)
+            # v2.67.1: say so when the prediction looks wrong for this genome (model, failed parts)
+            gw = WF.gene_warning(res["genes"], int((res.get("assembly") or {}).get("total_length") or 0),
+                                 res.get("busco_sets"))
+            if gw:
+                res["genes"]["warning"] = gw
+                warn(f"[{S}] {gw}")
     elif fungi:
         res["bakta"], res["genes"] = {}, {}
     elif not args.skip_annotation:

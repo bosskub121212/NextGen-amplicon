@@ -845,7 +845,8 @@ EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 WEB_DBS = {"core_nt": "NCBI core nucleotide (core_nt)", "nt": "NCBI nucleotide (nt)",
            "rRNA_typestrains/16S_ribosomal_RNA": "16S rRNA of bacterial / archaeal type strains (NCBI)",
            "ITS_RefSeq_Fungi": "ITS from fungal type and reference material (NCBI RefSeq)",
-           "LSU_eukaryote_rRNA": "28S (LSU) rRNA of fungal type material (NCBI)",
+           "28S_fungal_sequences": "28S (LSU) rRNA of fungal type and reference material (NCBI RefSeq)",
+           "LSU_eukaryote_rRNA": "28S (LSU) rRNA of eukaryotes (NCBI; not type material)",
            "SSU_eukaryote_rRNA": "18S (SSU) rRNA of eukaryotes (NCBI)"}
 
 
