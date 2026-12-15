@@ -1653,10 +1653,12 @@ def build_html(out_dir, title: str | None = None, company: str = "",
            "absent and isolate-specific regions, assembly-vs-reference PAF") + "</li>"
         + ("<li><span class='mono'>amr_card.csv</span> — CARD hits</li>"
            if any("card" in r for r in ok) else "")
-        + ("<li><span class='mono'>mlst_tree/&lt;scheme&gt;/</span> — MLST tree (Newick), "
+        + ("<li><span class='mono'>mlst_tree/&lt;scheme&gt;/</span> (one tree per sample: "
+           "<span class='mono'>mlst_tree/per_sample/&lt;sample&gt;/&lt;scheme&gt;/</span>) — MLST tree (Newick), "
            "concatenated alleles, STs in the tree</li>"
            if any((r.get("mlst_tree") or {}).get("status") == "ok" for r in ok) else "")
-        + ("<li><span class='mono'>core_gene_tree/&lt;genus&gt;/</span> — core-gene tree "
+        + ("<li><span class='mono'>core_gene_tree/&lt;genus&gt;/</span> (one tree per sample: "
+           "<span class='mono'>core_gene_tree/per_sample/&lt;sample&gt;/</span>) — core-gene tree "
            "(Newick), concatenated protein alignment, marker and genome lists</li>"
            if any((r.get("core_tree") or {}).get("status") == "ok" for r in ok) else "")
         + ("<li><span class='mono'>samples/&lt;sample&gt;/cog/</span> — COG assignment per "

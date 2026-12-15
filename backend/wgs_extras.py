@@ -1123,11 +1123,22 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path,
 # ══════════════════════════════════════════════════════════════════════════════
 #  Driver — used by the pipeline and the command line
 # ══════════════════════════════════════════════════════════════════════════════
+TREE_SCOPES = ("sample", "together")
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^\w.-]+", "_", name or "") or "sample"
+
+
 def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, cache: Path,
                db_root: Path, logf: Path, ts_max: int = 10, progress=None, core_max: int = CORE_MAX,
-               cgview_modes=("cog", "genes")) -> dict:
+               cgview_modes=("cog", "genes"), tree_scope: str = "together") -> dict:
     """Adds res["card"], res["mlst_tree"], res["core_tree"], res["cgview"] to every
-    sample that assembled. Returns {tool: n samples done}."""
+    sample that assembled. Returns {tool: n samples done}.
+    tree_scope (v2.68): "sample" = one MLST / core-gene tree per sample (the isolate and its own
+    references); "together" = the samples given share one tree per MLST scheme / genus (pass a
+    subset of the run to put only those samples together)."""
+    tree_scope = tree_scope if tree_scope in TREE_SCOPES else "together"
     P = progress or (lambda pct, lab: None)
     ok = [r for r in results if r.get("status") == "ok"]
     done = Counter()
@@ -1152,18 +1163,24 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
         P(0, "MLST tree")
         sm = [{"sample": r["sample"], "asm": str(asm_of(r)), "mlst": r.get("mlst") or {}}
               for r in ok if asm_of(r)]
-        try:
-            mt = mlst_tree(sm, out / "mlst_tree", threads, logf)
-        except Exception as e:
-            import traceback
-            logf.parent.mkdir(parents=True, exist_ok=True)
-            with open(logf, "a") as fh:
-                fh.write(traceback.format_exc())
-            H.warn(f"MLST tree failed: {e}")
-            mt = {}
+        # per sample: each isolate alone among its closest STs; together: every isolate of a scheme in one tree
+        runs = ([([s], out / "mlst_tree" / "per_sample" / _safe(s["sample"])) for s in sm]
+                if tree_scope == "sample" else [(sm, out / "mlst_tree")])
+        mt = {}
+        for part, odir in runs:
+            if tree_scope == "sample":
+                P(0, f"[{part[0]['sample']}] MLST tree")
+            try:
+                mt.update(mlst_tree(part, odir, threads, logf))
+            except Exception as e:
+                import traceback
+                logf.parent.mkdir(parents=True, exist_ok=True)
+                with open(logf, "a") as fh:
+                    fh.write(traceback.format_exc())
+                H.warn(f"MLST tree failed: {e}")
         for r in ok:
             if r["sample"] in mt:
-                r["mlst_tree"] = mt[r["sample"]]
+                r["mlst_tree"] = dict(mt[r["sample"]], scope=tree_scope)
                 done["mlst_tree"] += mt[r["sample"]].get("status") == "ok"
     if "core_tree" in tools:
         P(0, "Core-gene tree")
@@ -1172,7 +1189,8 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
             idn = r.get("identification") or {}
             g = (idn.get("genus") or (idn.get("species") or "").split(" ")[0] or "unknown")
             g = re.sub(r"_[A-Z]+$", "", g)
-            by_genus[g].append(r)
+            # per sample: a group of one, named by the sample (its own references only)
+            by_genus[r["sample"] if tree_scope == "sample" else g].append(r)
         groups = []
         for g, rs in by_genus.items():
             refs, seen = [], set()
@@ -1212,7 +1230,8 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
                     refs.append((" ".join(x for x in (t["organism"], t.get("strain", ""), acc) if x), acc))
             groups.append({"name": g, "isolates": isolates, "refs": refs[:cap]})
         try:
-            ct = core_tree(groups, out / "core_gene_tree", cache, db_root, threads, logf)
+            ct = core_tree(groups, out / "core_gene_tree" / ("per_sample" if tree_scope == "sample" else ""),
+                           cache, db_root, threads, logf)
         except Exception as e:
             import traceback
             with open(logf, "a") as fh:
@@ -1221,7 +1240,7 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
             ct = {}
         for r in ok:
             if r["sample"] in ct:
-                r["core_tree"] = ct[r["sample"]]
+                r["core_tree"] = dict(ct[r["sample"]], scope=tree_scope)
                 done["core_tree"] += ct[r["sample"]].get("status") == "ok"
     if "cog" in tools:
         for r in ok:
@@ -1293,6 +1312,9 @@ def main(argv=None) -> int:
                     help="genomes in the core-gene tree (isolates + references; autoMLST-style 15-20)")
     ap.add_argument("--cgview_modes", default="cog,genes",
                     help="genome maps: cog (genes coloured by COG category), genes (the annotation)")
+    ap.add_argument("--tree_scope", default="sample", choices=list(TREE_SCOPES),
+                    help="MLST / core-gene tree: sample = one tree per sample; together = the --samples "
+                         "(default every sample) in one tree per scheme / genus")
     a = ap.parse_args(argv)
     import ont_wgs_pipeline as OW
     import wgs_taxonomy as WT
@@ -1324,7 +1346,8 @@ def main(argv=None) -> int:
     OW.progress(2, "Starting")
     done = run_extras(sel, out, tools, a.threads, Path(a.ref_cache), db_root, logf,
                       ts_max=a.ts_max, progress=prog, core_max=a.core_max,
-                      cgview_modes=tuple(x.strip() for x in a.cgview_modes.split(",") if x.strip()))
+                      cgview_modes=tuple(x.strip() for x in a.cgview_modes.split(",") if x.strip()),
+                      tree_scope=a.tree_scope)
     for r in sel:
         sp = out / "samples" / r["sample"] / "result.json"
         if sp.parent.is_dir():

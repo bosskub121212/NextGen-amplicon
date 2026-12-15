@@ -2617,7 +2617,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             + (p.wgs_run_readtax !== undefined ? " · read taxonomy " + onoff(p.wgs_run_readtax) : "")
             + (p.wgs_ts_max ? " · " + p.wgs_ts_max + " type strains" : ""));
       if(p.wgs_core_max || p.wgs_cgview_modes)
-        row("Core-gene tree · genome maps", (p.wgs_core_max ? p.wgs_core_max + " genomes" : "—") + " · "
+        row("Core-gene tree · genome maps", (p.wgs_core_max ? p.wgs_core_max + " genomes" : "—")
+            + (p.wgs_tree_scope ? " · " + (p.wgs_tree_scope === "together" ? "all samples in one tree" : "one tree per sample") : "") + " · "
             + String(p.wgs_cgview_modes || "cog,genes").replace("cog", "COG categories").replace("genes", "annotated genes").replace(",", " + "));
       if(p.wgs_sample_names && Object.keys(p.wgs_sample_names).length)
         row("Samples", Object.keys(p.wgs_sample_names).map(function(k){ return p.wgs_sample_names[k]; }).join(", "));
@@ -7380,7 +7381,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             return '<option value="' + esc(v) + '"' + (v === def ? " selected" : "")
               + '>' + esc(l) + '</option>'; }).join("")
         + '</select>';
-      hint = "";
+      hint = f[5] || "";                      /* optional 6th item: a hint under a select */
     } else if(kind === "bool"){
       ctl = '<select id="' + id + '" data-k="' + esc(key) + '" data-bool="1">'
         + '<option value="true"'  + (def === "true"  ? " selected" : "") + '>on</option>'
@@ -8851,6 +8852,8 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
          ["wgs_run_mlst_tree", "MLST tree (7 housekeeping genes)", "bool", "true", "the isolate among the closest STs of its PubMLST scheme — MAFFT + IQ-TREE"],
          ["wgs_run_core_tree", "Core-gene tree (autoMLST-style)", "bool", "true", "~120 single-copy housekeeping proteins (BUSCO) of the isolate, its type strains, GTDB representatives and other strains of the species — a few minutes per genus"],
          ["wgs_core_max",      "Genomes in the core-gene tree", "int", "20", "autoMLST uses 15-20: the isolate, the closest type strains, GTDB representatives, then other strains (NCBI RefSeq complete genomes)"],
+         ["wgs_tree_scope",    "MLST / core-gene tree", "select", "sample", [["sample", "one tree per sample (the isolate + its own references)"],
+           ["together", "all samples together (one tree per MLST scheme / genus)"]], "per sample = the usual customer report; to put only some samples together, use Typing trees on the finished job"],
          ["wgs_run_cog",       "COG functional categories (COGclassifier)", "bool", "true", "every protein against the COG profiles of NCBI CDD — table per category and the colours of the genome map; ~1-2 min per genome (first run downloads ~600 MB once)"],
          ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, CARD / AMR / VF hits, GC content and skew"],
          ["wgs_cgview_modes",  "Genome maps drawn", "select", "cog,genes", [["cog,genes", "both: COG categories + annotated genes"],
@@ -9410,6 +9413,9 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(!D){ box.innerHTML = '<div class="panel" style="margin-top:14px"><div style="padding:12px 14px">'
                 + (err ? '<div class="err">' + esc(err) + '</div>' : '<div class="skel">Reading the samples…</div>') + '</div></div>'; return; }
       if(!sel){ sel = {}; D.samples.forEach(function(s){ sel[s] = preset ? preset.indexOf(s) >= 0 : true; }); }
+      /* v2.68: the combined result is amplicon-only — for WGS it silently built one zip with a folder per
+         sample; WGS starts on one zip per sample (the customer layout) */
+      if(D.kind !== "amplicon" && opt.combined){ opt.combined = false; opt.split = true; }
       var t = D.task, busy = t && (t.status === "queued" || t.status === "running");
       var shown = D.samples.filter(function(s){ return !filt || s.toLowerCase().indexOf(filt.toLowerCase()) >= 0; });
       /* only samples both ticked AND shown are built: a filter never sends hidden samples */
@@ -9427,7 +9433,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + shown.map(function(s){ return '<label style="display:block;break-inside:avoid"><input type="checkbox" data-dls="' + esc(s) + '"'
             + (sel[s] ? " checked" : "") + '> ' + esc(s) + '</label>'; }).join("") + '</div>'
         + '<div style="margin:10px 0;display:flex;gap:16px;flex-wrap:wrap">'
-        + '<label title="The chosen samples together, like the BI team\'s result: one report, every table with a column per sample (ASV, taxa at every rank, alpha, beta, PCoA, PERMANOVA), figures as PNG, one Excel and one Krona"><input type="radio" name="dlMode" value="combined"' + (opt.combined ? " checked" : "") + '> <b>One combined result</b> (all chosen samples together)</label>'
+        + (D.kind !== "amplicon" ? "" : '<label title="The chosen samples together, like the BI team\'s result: one report, every table with a column per sample (ASV, taxa at every rank, alpha, beta, PCoA, PERMANOVA), figures as PNG, one Excel and one Krona"><input type="radio" name="dlMode" value="combined"' + (opt.combined ? " checked" : "") + '> <b>One combined result</b> (all chosen samples together)</label>')
         + '<label><input type="radio" name="dlMode" value="split"' + (!opt.combined && opt.split ? " checked" : "") + '> One zip per sample</label>'
         + '<label><input type="radio" name="dlMode" value="one"' + (!opt.combined && !opt.split ? " checked" : "") + '> One zip with a folder per sample</label>'
         + (D.kind === "amplicon" ? '<label><input type="checkbox" id="dlReads"' + (opt.reads ? " checked" : "") + '> include the quality-filtered reads (2.Filter / 2.Cutadapt → &lt;sample&gt;/filtered_reads)</label>' : "")
@@ -10369,7 +10375,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
   /* CARD / MLST tree / core-gene tree / CGView on a finished ONT-WGS job: GET/POST /wgs/{id}/extras.
      They need only the assemblies, so nothing is assembled again; the report is rebuilt. */
   function wgsExtrasPanel(id, box){
-    var enc = encodeURIComponent(id), poll = null, pick = null;
+    var enc = encodeURIComponent(id), poll = null, pick = null, scope = "sample", spick = null;
     function paint(D, err){
       if(!box.isConnected){ if(poll) clearInterval(poll); return; }
       if(D && D.kingdom === "fungi"){ box.innerHTML = ""; return; }   /* bacterial add-ons */
@@ -10385,8 +10391,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         if(pick.cog && "cgview" in pick) pick.cgview = true;
         if((D.samples || []).some(function(r){ return /not coloured/.test(r.cgview || ""); })) pick.cgview = true;
       }
+      var names = (D && D.samples || []).map(function(r){ return r.sample; });
+      if(!spick && D){ spick = {}; names.forEach(function(n){ spick[n] = true; }); }
+      var treesOn = pick && (pick.mlst_tree || pick.core_tree);
       var rows = (D && D.samples || []).map(function(r){
-        return "<tr><td>" + esc(r.sample) + "</td>" + keys.map(function(k){
+        return '<tr><td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-wgs-s="' + esc(r.sample) + '"'
+          + (spick && spick[r.sample] ? " checked" : "") + (busy ? " disabled" : "") + '>' + esc(r.sample) + "</label></td>" + keys.map(function(k){
           return "<td>" + (r[k] ? esc(r[k]) : '<span class="hint">—</span>') + "</td>"; }).join("") + "</tr>";
       }).join("");
       box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="sechdr"><h3>Typing trees, CARD and genome map</h3>'
@@ -10399,13 +10409,27 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0">' + keys.map(function(k){
             return '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-wgx="' + esc(k) + '"'
               + (pick && pick[k] ? " checked" : "") + (busy ? " disabled" : "") + '>' + esc(tools[k]) + '</label>'; }).join("") + '</div>'
+        + (treesOn ? '<div class="lab" style="margin:4px 0">MLST / core-gene tree</div><div class="segs" id="wgxScope">'
+            + [["sample", "One tree per sample"], ["together", "Ticked samples together in one tree"]].map(function(o){
+                return '<button class="btn' + (scope === o[0] ? " on" : "") + '" data-wgx-scope="' + o[0] + '"' + (busy ? " disabled" : "") + '>' + o[1] + '</button>'; }).join("")
+            + '</div><div class="hint" style="margin:4px 0 8px">' + (scope === "together"
+              ? "the ticked samples share one tree (per MLST scheme / genus) — tick all for one tree of the whole run"
+              : "each ticked sample gets its own tree: the isolate with its own references") + '</div>' : "")
         + '<button class="btn" id="wgExGo"' + (busy ? " disabled" : "") + '>'
-        + (busy ? "Queued / running…" : "Add the ticked analyses (all samples)") + '</button>'
+        + (busy ? "Queued / running…" : "Add the ticked analyses to the ticked samples") + '</button>'
         + (err ? '<div class="err">' + esc(err) + '</div>' : "")
         + '</div></div>';
+      Array.prototype.forEach.call(box.querySelectorAll("[data-wgs-s]"), function(el){
+        el.addEventListener("change", function(){ spick[el.dataset.wgsS] = el.checked; });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-wgx-scope]"), function(el){
+        el.addEventListener("click", function(){ scope = el.dataset.wgxScope; paint(D); });
+      });
       Array.prototype.forEach.call(box.querySelectorAll("[data-wgx]"), function(el){
         el.addEventListener("change", function(){
+          var was = pick.mlst_tree || pick.core_tree;
           pick[el.dataset.wgx] = el.checked;
+          if((pick.mlst_tree || pick.core_tree) !== was){ paint(D); return; }
           if(el.dataset.wgx === "cog" && el.checked && "cgview" in pick && !pick.cgview){
             pick.cgview = true;
             var c = box.querySelector('[data-wgx="cgview"]'); if(c) c.checked = true;
@@ -10416,9 +10440,11 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       if(go_) go_.addEventListener("click", function(){
         var want = keys.filter(function(k){ return pick && pick[k]; });
         if(!want.length){ paint(D, "tick at least one analysis"); return; }
+        var sams = names.filter(function(n){ return spick && spick[n]; });
+        if(!sams.length){ paint(D, "tick at least one sample"); return; }
         go_.disabled = true;
         fetch("/wgs/" + enc + "/extras", {method:"POST", headers:{"Content-Type":"application/json"},
-              body: JSON.stringify({tools: want})})
+              body: JSON.stringify({tools: want, samples: sams, tree_scope: scope})})
           .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || ("HTTP " + r.status)); return d; }); })
           .then(function(){ load(); })
           .catch(function(e){ paint(D, e.message || String(e)); });
@@ -12050,7 +12076,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.67.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.68.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

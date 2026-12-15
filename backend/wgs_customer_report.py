@@ -939,7 +939,7 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
             sv = svg_tree(mt["newick"], S + " ", w=640, highlight=set(mt.get("isolates") or []), plain=True)
             save_png(sv, root / "4.Taxonomy" / "MLST" / "mlst_tree.png")
             o.append(_fig(sv, f"MLST tree of the seven housekeeping genes with the closest sequence types of the "
-                              f"PubMLST profile table — {esc(mt.get('method', ''))}."))
+                              f"PubMLST profile table — {esc(mt.get('method', ''))}.{_with_others(S, mt)}"))
     else:
         o.append("<p>No MLST scheme matched this genome.</p>")
     # core-gene phylogeny (autoMLST-style, 15-20 genomes): the genome-wide multi-locus tree, shown with
@@ -952,9 +952,15 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
         o.append("<h3>Core-gene phylogeny (autoMLST-style)</h3>")
         o.append(_fig(sv, f"Core-gene (multi-locus species) tree after autoMLST from {esc(str(ct.get('n_genomes', '')))} "
                           f"genomes — the isolate, its closest type strains, the GTDB species representatives and other "
-                          f"strains of the species — {esc(ct.get('method', ''))}."))
+                          f"strains of the species — {esc(ct.get('method', ''))}.{_with_others(S, ct)}"))
         o.append(results("4.Taxonomy/Phylogeny/Core-gene tree"))
     return "".join(o) + results("4.Taxonomy/MLST")
+
+
+def _with_others(S: str, tr: dict) -> str:
+    """v2.68: a tree built with other samples of the run (tree scope 'together') names them."""
+    oth = [x for x in (tr.get("isolates") or []) if not str(x).startswith(S + " ")]
+    return (" Other isolates of this run in the same tree: " + esc(", ".join(oth)) + ".") if oth else ""
 
 
 def s_ani(S, res, root, used) -> str:

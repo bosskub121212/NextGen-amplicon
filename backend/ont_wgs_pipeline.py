@@ -3011,6 +3011,9 @@ def parse_args(argv=None):
     p.add_argument("--skip_card", action="store_true")
     p.add_argument("--skip_mlst_tree", action="store_true")
     p.add_argument("--skip_core_tree", action="store_true")
+    p.add_argument("--tree_scope", default="sample", choices=["sample", "together"],
+                   help="MLST / core-gene tree: one per sample (default), or every sample of a scheme / genus "
+                        "together")
     p.add_argument("--skip_cog", action="store_true")
     p.add_argument("--skip_cgview", action="store_true")
     p.add_argument("--app_version", default="")
@@ -3176,7 +3179,8 @@ def main(argv=None) -> int:
             WX.run_extras(results, out, extras, args.threads, Path(args.ref_cache), wgs_db,
                           work / "logs_extras.log", ts_max=args.ts_max,
                           progress=lambda _p, lab: progress(93, lab), core_max=args.core_max,
-                          cgview_modes=tuple(x.strip() for x in args.cgview_modes.split(",") if x.strip()))
+                          cgview_modes=tuple(x.strip() for x in args.cgview_modes.split(",") if x.strip()),
+                          tree_scope=args.tree_scope)
         except Exception as e:                       # never lose the run over these
             import traceback
             traceback.print_exc()
@@ -3202,7 +3206,7 @@ def main(argv=None) -> int:
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
             "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping",
             "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
-            "skip_mlst_tree", "skip_core_tree", "skip_cog", "skip_cgview",
+            "skip_mlst_tree", "skip_core_tree", "tree_scope", "skip_cog", "skip_cgview",
             "short_min_len", "short_min_q", "min_contig", "skip_short_polish", "kingdom",
             "busco_lineage", "augustus_species")},
         "input": "assembly" if asm_mode else "reads",

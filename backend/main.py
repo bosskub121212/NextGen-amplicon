@@ -266,6 +266,7 @@ class RunParams(BaseModel):
     wgs_run_card:         bool  = True     # CARD resistance genes (abricate)
     wgs_run_mlst_tree:    bool  = True     # 7-gene MLST tree (closest PubMLST STs, IQ-TREE)
     wgs_run_core_tree:    bool  = True     # autoMLST-style core-gene tree (BUSCO markers, IQ-TREE)
+    wgs_tree_scope:       str   = "sample" # MLST / core-gene tree: sample (one each) | together (v2.68)
     wgs_run_cog:          bool  = True     # COG functional categories (COGclassifier) — colours the map
     wgs_run_cgview:       bool  = True     # CGView circular genome map
     # --- Functional prediction ---
@@ -1571,6 +1572,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         if not params.wgs_short_polish:
             cmd += ["--skip_short_polish"]
         cmd += ["--assembler", params.wgs_assembler if params.wgs_assembler in ("unicycler", "both") else "default"]
+        cmd += ["--tree_scope", "together" if params.wgs_tree_scope == "together" else "sample"]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
                            ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
                            ("--skip_cgview", params.wgs_run_cgview)):
@@ -3210,6 +3212,7 @@ def wgs_readtax_start(job_id: str, req: Optional[ReadtaxRequest] = None):
 class ExtrasRequest(BaseModel):
     tools: Optional[List[str]] = None       # card, mlst_tree, core_tree, cgview (None = all)
     samples: Optional[List[str]] = None
+    tree_scope: str = "sample"              # MLST / core-gene tree: sample (one each) | together (the samples given)
 
 
 _WGS_EXTRAS = {"card": "CARD resistance genes", "mlst_tree": "MLST tree (7 genes)",
@@ -3238,6 +3241,9 @@ def wgs_extras_status(job_id: str):
         for k in ("mlst_tree", "core_tree", "cgview"):
             v = r.get(k) or {}
             st[k] = ("done" if v.get("status") == "ok" else v.get("status", "")) if v else ""
+            if k != "cgview" and st[k] == "done":        # v2.68: own tree, or shared with other samples
+                n = len(v.get("isolates") or [])
+                st[k] = f"done · together with {n - 1} other sample(s)" if n > 1 else "done · own tree"
         c = r.get("cog") or {}
         st["cog"] = ((f"{c.get('n_classified', 0):,} / {c.get('n_proteins', 0):,} proteins"
                       if c.get("status") == "ok" else c.get("status", "")) if c else "")
@@ -3277,14 +3283,15 @@ def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
         cmd = [sys.executable, script, "--results", out, "--db_paths", dbp, "--threads", threads,
                "--tools", ",".join(tools), "--samples", ",".join(want),
                "--ts_max", int(p.get("wgs_ts_max") or 10), "--core_max", int(p.get("wgs_core_max") or 20),
-               "--cgview_modes", str(p.get("wgs_cgview_modes") or "cog,genes")]
+               "--cgview_modes", str(p.get("wgs_cgview_modes") or "cog,genes"),
+               "--tree_scope", "together" if req.tree_scope == "together" else "sample"]
         rc = _run_streaming(t, cmd, out / "extras.log")
         if rc != 0 and t["status"] == "running":
             t.update(status="error", step_label="Failed",
                      error="none of the analyses could run — see extras.log in the results "
                            "(tools: setup_wgs.sh adds prodigal, hmmer, cgview to ngamp-phylo)")
     t = _submit_task(job_id, "extras", "CARD / trees / genome map", _work,
-                     request={"tools": tools, "samples": want})
+                     request={"tools": tools, "samples": want, "tree_scope": req.tree_scope})
     if isinstance(t, JSONResponse):
         return t
     return {"task": _task_view(t)}

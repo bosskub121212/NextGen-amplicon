@@ -315,6 +315,60 @@ def main():
         check("one report per sample: a zip of <sample>_report.pdf, no error file",
               (names == ["A_report.pdf"]) or (not hasattr(zr, "path") and zr.get("status_code") == 501), (names, zr))
 
+        # ── v2.68: MLST / core-gene tree per sample or together ───────────
+        tout = tmp / "scope"
+        for n in ("A", "B", "C"):
+            (tout / "samples" / n).mkdir(parents=True, exist_ok=True)
+            (tout / "samples" / n / f"{n}_assembly.fasta").write_text(">c\nACGT\n")
+        calls = {"mlst": [], "core": []}
+        _mt, _ct = WX.mlst_tree, WX.core_tree
+
+        def _fake_mlst(samples, out_dir, *a, **k):
+            calls["mlst"].append(([x["sample"] for x in samples], str(out_dir)))
+            return {x["sample"]: {"status": "ok", "isolates": [x["sample"] + " (ST1)" for x in samples]}
+                    for x in samples}
+
+        def _fake_core(groups, out_dir, *a, **k):
+            calls["core"].append(([[x[0] for x in g["isolates"]] for g in groups], str(out_dir)))
+            return {x[0]: {"status": "ok", "isolates": [y[0] + " (this isolate)" for y in g["isolates"]]}
+                    for g in groups for x in g["isolates"]}
+        try:
+            WX.mlst_tree, WX.core_tree = _fake_mlst, _fake_core
+            rs = [{"sample": n, "status": "ok", "mlst": {"scheme": "bsubtilis", "st": "1"},
+                   "identification": {"genus": "Bacillus", "species": "Bacillus subtilis"}} for n in ("A", "B", "C")]
+            WX.run_extras(rs, tout, ["mlst_tree", "core_tree"], 1, tmp / "cache", tmp / "db", tmp / "x.log",
+                          tree_scope="sample")
+            per = dict(calls)
+            calls = {"mlst": [], "core": []}
+            rs2 = [dict(r) for r in rs if r["sample"] != "B"]
+            WX.run_extras(rs2, tout, ["mlst_tree", "core_tree"], 1, tmp / "cache", tmp / "db", tmp / "x.log",
+                          tree_scope="together")
+            tog = dict(calls)
+        finally:
+            WX.mlst_tree, WX.core_tree = _mt, _ct
+        check("trees per sample: one MLST and one core-gene tree for each sample, in per_sample folders",
+              [c[0] for c in per["mlst"]] == [["A"], ["B"], ["C"]] and "per_sample" in per["mlst"][0][1]
+              and per["core"][0][0] == [["A"], ["B"], ["C"]] and per["core"][0][1].endswith("per_sample")
+              and rs[0]["mlst_tree"]["scope"] == "sample", per)
+        check("trees together: only the samples given (A, C) share one tree per scheme / genus",
+              tog["mlst"] == [(["A", "C"], str(tout / "mlst_tree"))] and tog["core"][0][0] == [["A", "C"]]
+              and rs2[0]["core_tree"]["scope"] == "together" and len(rs2[0]["core_tree"]["isolates"]) == 2, tog)
+        ax = OW.parse_args(["--input", "x", "--output", "y"])
+        check("pipeline: --tree_scope, one tree per sample by default", ax.tree_scope == "sample")
+        mp2 = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        fe2 = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+        check("main.py + console: tree scope in New job and on the Typing trees panel with ticked samples",
+              'wgs_tree_scope:       str   = "sample"' in mp2 and '"--tree_scope", "together" if req.tree_scope' in mp2
+              and "together with {n - 1} other sample(s)" in mp2 and '"wgs_tree_scope"' in fe2
+              and "data-wgx-scope" in fe2 and "tree_scope: scope" in fe2 and "samples: sams" in fe2)
+        check("Download results: 'One combined result' only for amplicon runs; WGS starts on one zip per sample",
+              '(D.kind !== "amplicon" ? "" : \'<label title="The chosen samples together' in fe2
+              and 'if(D.kind !== "amplicon" && opt.combined){ opt.combined = false; opt.split = true; }' in fe2)
+        import wgs_customer_report as WCR
+        check("customer report names the other isolates sharing a tree",
+              "B (ST1)" in WCR._with_others("A", {"isolates": ["A (ST1)", "B (ST1)"]})
+              and WCR._with_others("A", {"isolates": ["A (ST1)"]}) == "")
+
         # ── wiring ─────────────────────────────────────────────────────────
         a = OW.parse_args(["--input", "x", "--output", "y", "--input_type", "assembly",
                            "--skip_core_tree", "--skip_cog"])
