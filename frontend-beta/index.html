@@ -10474,6 +10474,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       + '<h2 class="ttl">' + esc(listed.job_name || id) + ' — genome report</h2>'
       + '<p class="sub" id="rSub">Assemblies, species vs type strains (ANIb / ANIm / TETRA, trees), reference mapping, 16S, typing, resistance, plasmids and annotation, per sample.</p>'
       + '</div><div class="thr">'
+        + '<button class="btn" id="wgRn" title="Change sample names, then Re-analyse under the new names (assemblies are kept)">Rename samples</button>'
         + '<button class="btn" id="wgRe" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
         + '<a class="btn" id="wgNew" href="/results/' + enc + '/wgs_report" target="_blank" rel="noopener">Open in new tab</a>'
         + '<button class="btn" id="wgPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
@@ -10485,7 +10486,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + [["wgTy", "dDDH from TYGS (DSMZ)"], ["wgMp", "Mapping to a reference"], ["wgRt", "Read-based taxonomy"], ["wgEx", "Typing trees, CARD and genome map"],
            ["wgFiles", "Files"]].map(function(x){
             return '<button class="btn" data-jump="' + x[0] + '">' + x[1] + ' ↓</button>'; }).join("") + '</div>'
-      + '<div id="wgRepBox"></div><div id="wgDlBox"></div>'
+      + '<div id="wgRnBox"></div><div id="wgRepBox"></div><div id="wgDlBox"></div>'
       + '<div class="panel" style="padding:8px 12px;margin-bottom:8px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">'
         + '<label class="hint">Report of <select id="wgSmp"><option value="">every sample</option></select></label>'
         + '<label class="hint">Genome map <select id="wgMap"><option value="both">COG categories + annotated genes</option>'
@@ -10527,6 +10528,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     wgsExtrasPanel(id, document.getElementById("wgEx"));
     var re = document.getElementById("wgRe");
     re.addEventListener("click", function(){ wgsReanalyse(id, re); });
+    document.getElementById("wgRn").addEventListener("click", function(){ wgsRenameBox(id, document.getElementById("wgRnBox")); });
     var pdf = document.getElementById("wgPdf");
     pdf.addEventListener("click", function(){ openReport(id, "wgRepBox"); });
 
@@ -10699,6 +10701,76 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     function load(){ api("/wgs/" + enc + "/extras").then(function(D){ paint(D); })
                        .catch(function(e){ paint(null, e.message || String(e)); }); }
     load();
+  }
+
+  /* v2.71 — rename the samples of a finished ONT-WGS job: POST /wgs/{id}/rename gives the upload's samples
+     the new names (the assemblies' work folders follow) and starts Re-analyse, so every file, table, tree
+     and report after polishing is made again under the new names. Nothing is assembled again. */
+  function wgsRenameBox(id, box){
+    var enc = encodeURIComponent(id), poll = null;
+    if(box.innerHTML){ box.innerHTML = ""; return; }          /* the button toggles the box */
+    box.innerHTML = '<div class="panel" style="margin-bottom:10px"><div class="skel">Reading the samples…</div></div>';
+    api("/wgs/" + enc + "/samples").then(function(D){
+      var S = D.samples || [];
+      box.innerHTML = '<div class="panel" style="margin-bottom:10px"><div class="sechdr"><h3>Rename samples</h3>'
+        + '<span class="hint">new names in the files, tables, trees, maps and reports of this run</span></div>'
+        + '<div style="padding:10px 14px">'
+        + '<table class="dtab"><thead><tr><th style="width:40%">Now</th><th>New name</th></tr></thead><tbody>'
+        + S.map(function(n){ return '<tr><td class="mono">' + esc(n) + '</td><td><input style="width:100%" data-rn="'
+            + esc(n) + '" value="' + esc(n) + '"></td></tr>'; }).join("")
+        + '</tbody></table>'
+        + '<div class="what" style="margin:8px 0"><b>Rename only</b> (a minute or two): the names are changed inside the results '
+        + 'already made — trees, tables, assembly / annotation files, genome maps and the report — nothing is computed again. '
+        + 'Letters, digits, <span class="mono">. _ -</span> only. Then build <b>Download results</b> again.<br>'
+        + '<b>Rename and re-analyse</b>: everything after polishing runs again under the new names (assemblies kept; '
+        + 'as long as a Re-analyse; TYGS imports and a picked mapping reference are not carried over).</div>'
+        + '<div class="what" id="wgRnSt" hidden></div>'
+        + '<button class="btn pri" id="wgRnGo">Rename only</button> '
+        + '<button class="btn" id="wgRnRe"' + (D.upload_kept ? "" : ' disabled title="the upload folder of this job is gone"') + '>Rename and re-analyse</button> '
+        + '<button class="btn" id="wgRnX">Cancel</button><div class="err" id="wgRnErr" hidden></div></div></div>';
+      document.getElementById("wgRnX").addEventListener("click", function(){ if(poll) clearInterval(poll); box.innerHTML = ""; });
+      var go_ = document.getElementById("wgRnGo"), re_ = document.getElementById("wgRnRe"),
+          er = document.getElementById("wgRnErr"), st = document.getElementById("wgRnSt");
+      function names(){
+        var o = {}, n = 0;
+        Array.prototype.forEach.call(box.querySelectorAll("[data-rn]"), function(el){
+          var v = el.value.trim();
+          if(v && v !== el.dataset.rn){ o[el.dataset.rn] = v; n++; }
+        });
+        return n ? o : null;
+      }
+      function fail(e){ go_.disabled = re_.disabled = false; er.hidden = false; er.textContent = e.message || String(e); }
+      function post(mode, nm){
+        er.hidden = true; go_.disabled = re_.disabled = true;
+        return fetch("/wgs/" + enc + "/rename", {method:"POST", headers:{"Content-Type":"application/json"},
+              body: JSON.stringify({names: nm, mode: mode})})
+          .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || d.message || ("HTTP " + r.status)); return d; }); });
+      }
+      go_.addEventListener("click", function(){
+        var nm = names(); if(!nm){ er.hidden = false; er.textContent = "no name was changed"; return; }
+        post("relabel", nm).then(function(){
+          st.hidden = false; st.textContent = "Queued…";
+          poll = setInterval(function(){
+            if(!box.isConnected){ clearInterval(poll); return; }
+            api("/wgs/" + enc + "/rename").then(function(R){
+              var t = R.task || {};
+              st.textContent = (t.status === "error" ? (t.error || "failed") : (t.step_label || t.status || "")) + (t.progress ? " · " + t.progress + " %" : "");
+              if(t.status === "done" || t.status === "completed"){ clearInterval(poll); go({name:"results", id:id}); }
+              else if(t.status === "error" || t.status === "cancelled"){ clearInterval(poll); fail(new Error(t.error || t.status)); }
+            }).catch(function(){});
+          }, 2000);
+        }).catch(fail);
+      });
+      re_.addEventListener("click", function(){
+        var nm = names(); if(!nm){ er.hidden = false; er.textContent = "no name was changed"; return; }
+        var lst = Object.keys(nm).map(function(k){ return k + " → " + nm[k]; }).join("\n");
+        if(!window.confirm("Rename and re-analyse this run?\n\n" + lst + "\n\nThe current results are replaced.")) return;
+        post("reanalyse", nm).then(function(){ return refreshJobs().then(function(){ go({name:"job", id:id}); }); }).catch(fail);
+      });
+    }).catch(function(e){
+      box.innerHTML = '<div class="panel" style="margin-bottom:10px"><div class="err" style="margin:10px 14px">'
+        + esc(e.message || String(e)) + '</div></div>';
+    });
   }
 
   /* v2.70 — map finished samples to the reference the user picks (or back to the automatic one):
@@ -12421,7 +12493,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.70.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.71.1";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

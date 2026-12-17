@@ -3415,6 +3415,239 @@ def wgs_remap_start(job_id: str, req: Optional[RemapRequest] = None):
     return {"task": _task_view(t)}
 
 
+# ── Rename the samples of a finished ONT-WGS job (v2.71) ─────────────────────
+class WgsRenameRequest(BaseModel):
+    names: dict                              # {current sample name: new name}
+    mode: str = "relabel"                    # relabel: in place, nothing computed again (v2.71.1) | reanalyse
+
+
+def _wgs_rename_plan(job_id: str, names: dict) -> dict:
+    """{"params", "pairs", "manifest", "expect"} or {"error"}. Works out the new grouping overrides (or the
+    sample_manifest.json rows) for the names asked."""
+    import ont_wgs_pipeline as OW
+    p = dict((jobs.get(job_id) or {}).get("params") or {})
+    if (p.get("marker") or "").upper() != "ONT-WGS":
+        return {"error": "only ONT-WGS jobs"}
+    inp = UPLOAD_DIR / job_id
+    if not inp.is_dir():
+        return {"error": "the upload folder of this job is gone — run it again from the files"}
+    itype = p.get("wgs_input_type") or "auto"
+    over = {str(k): str(v) for k, v in (p.get("wgs_sample_names") or {}).items()}
+    try:
+        groups = OW.load_groups(inp, dict(over), itype)
+    except Exception as e:
+        return {"error": f"the upload could not be read again: {e}"}
+    cur = [g["sample"] for g in groups]
+    want = {}
+    for old, new in (names or {}).items():
+        old, new = str(old), str(new or "").strip()
+        new = OW._clean_name(new) if new else ""
+        if not new or new == old:
+            continue
+        if old not in cur:
+            return {"error": f"'{old}' is not a sample of this job"}
+        want[old] = new
+    if not want:
+        return {"error": "no name was changed"}
+    final = [want.get(x, x) for x in cur]
+    dup = sorted({x for x in final if final.count(x) > 1})
+    if dup:
+        return {"error": f"two samples would be called {dup[0]} — pick another name"}
+    if any(len(x) > 120 for x in final):
+        return {"error": "a sample name is longer than 120 characters"}
+    man_rows = None
+    for g in groups:
+        if g["sample"] not in want:
+            continue
+        if str(g.get("key", "")).startswith("manifest|"):      # the sample↔file table from the form
+            raw = g["key"].split("|", 1)[1]
+            if man_rows is None:
+                man_rows = json.loads((inp / "sample_manifest.json").read_text())
+            for r in man_rows:
+                if str(r.get("sample", "")).strip() == raw:
+                    r["sample"] = want[g["sample"]]
+        else:
+            over[g["key"]] = want[g["sample"]]
+    p["wgs_sample_names"] = over
+    return {"params": p, "pairs": list(want.items()), "manifest": man_rows, "expect": final}
+
+
+@app.get("/wgs/{job_id}/samples")
+def wgs_samples(job_id: str):
+    """The sample names of a finished ONT-WGS job (for the Rename samples dialog)."""
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    try:
+        res = json.loads((out / "wgs_results.json").read_text())
+    except Exception:
+        res = []
+    return {"samples": [r.get("sample") for r in res if r.get("sample")],
+            "upload_kept": (UPLOAD_DIR / job_id).is_dir()}
+
+
+@app.post("/wgs/{job_id}/rename")
+async def wgs_rename(job_id: str, req: WgsRenameRequest):
+    """Give the samples of a finished ONT-WGS job new names and Re-analyse it: the assemblies are kept (their
+    work folders take the new names), every step after polishing — identification, typing, trees, CARD, maps,
+    reports — runs again under the new names."""
+    import ont_wgs_pipeline as OW
+    if job_id in _WGS_RENAMING:
+        return JSONResponse(status_code=409, content={"error": "a rename of this job is already starting"})
+    _WGS_RENAMING.add(job_id)
+    try:
+        return await _wgs_rename(job_id, req)
+    finally:
+        _WGS_RENAMING.discard(job_id)
+
+
+_WGS_RENAMING: set = set()
+
+
+def _wgs_relabel(job_id: str, out: Path, names: dict):
+    """Rename in place (wgs_rename.py, a light queued task): the result files, file names and work folders
+    take the new names; nothing is computed again. The job's grouping follows when the task succeeds, so a
+    later Re-analyse keeps the names and the assemblies."""
+    import wgs_rename as WRN
+    import ont_wgs_pipeline as OW
+    try:
+        samples = [r.get("sample") for r in json.loads((out / "wgs_results.json").read_text()) if r.get("sample")]
+    except Exception:
+        samples = []
+    pairs, why = WRN.check(samples, names)
+    if why:
+        return JSONResponse(status_code=400, content={"error": why})
+    bad = [n for _, n in pairs if OW._clean_name(n) != n]
+    if bad:
+        return JSONResponse(status_code=400, content={"error": f"'{bad[0]}' would be shortened by the upload's naming "
+                                                               "rule (a leading 'sample_') — pick another name"})
+    inp = UPLOAD_DIR / job_id
+    plan = _wgs_rename_plan(job_id, dict(pairs)) if inp.is_dir() else {"error": "upload folder gone"}
+    if "error" not in plan and sorted(plan["expect"]) != sorted(dict(pairs).get(x, x) for x in samples):
+        plan = {"error": "the upload groups into other samples than the results hold"}
+    script = Path(__file__).resolve().parent / "wgs_rename.py"
+    names_json = json.dumps(dict(pairs), ensure_ascii=False)
+
+    def _work(t):
+        cmd = [sys.executable, script, "--results", out, "--names", names_json]
+        if inp.is_dir():
+            cmd += ["--work_dir", inp / "_wgs_work", "--upload_dir", inp]
+        rc = _run_streaming(t, cmd, out / "rename.log")
+        if rc != 0:
+            if t["status"] == "running":
+                t.update(status="error", step_label="Failed", error="the rename did not finish — see rename.log in the results")
+            return
+        if "error" not in plan:                  # a later Re-analyse groups the upload under the new names
+            if plan["manifest"] is not None:
+                (inp / "sample_manifest.json").write_text(json.dumps(plan["manifest"], indent=1, ensure_ascii=False))
+            with jobs_lock:
+                if job_id in jobs:
+                    jobs[job_id].setdefault("params", {})["wgs_sample_names"] = plan["params"]["wgs_sample_names"]
+                    save_jobs()
+    t = _submit_task(job_id, "rename", "rename samples", _work, request={"names": dict(pairs)}, light=True)
+    if isinstance(t, JSONResponse):
+        return t
+    return {"ok": True, "task": _task_view(t), "renamed": [{"from": o, "to": n} for o, n in pairs],
+            "grouping_updated": "error" not in plan}
+
+
+@app.get("/wgs/{job_id}/rename")
+def wgs_rename_status(job_id: str):
+    t = TASKS.get(f"{job_id}~rename")
+    return {"task": _task_view(t) if t else None}
+
+
+async def _wgs_rename(job_id: str, req: WgsRenameRequest):
+    import ont_wgs_pipeline as OW
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    if (jobs.get(job_id) or {}).get("status") not in ("completed", "error", "cancelled"):
+        return JSONResponse(status_code=409, content={"error": "the job is not finished"})
+    busy = [t for t in list(TASKS.values()) if t.get("job_id") == job_id and t.get("status") in ("queued", "running")]
+    if busy:
+        return JSONResponse(status_code=409, content={"error": f"{busy[0].get('job_name', 'an add-on')} is still queued "
+                                                               "or running on this job — rename when it is done"})
+    if (req.mode or "relabel") != "reanalyse":
+        return _wgs_relabel(job_id, out, req.names)
+    # the run must be able to start before anything is changed (Re-analyse wipes the results first)
+    if not _integrity_ok():
+        return JSONResponse(status_code=403, content={"error": "integrity_violation",
+                                                      "message": "Application integrity check failed. Please reinstall."})
+    try:
+        from license import LICENSE_ENABLED, check_license, is_pipeline_allowed
+        if LICENSE_ENABLED:
+            lic = check_license()
+            if lic["status"] not in ("active", "dev", "disabled") or \
+                    (lic["status"] == "active" and not is_pipeline_allowed("ONT-WGS")):
+                return JSONResponse(status_code=403, content={"error": "the licence does not allow ONT-WGS runs now — "
+                                                                       "nothing was changed"})
+    except ImportError:
+        pass
+    plan = _wgs_rename_plan(job_id, req.names)
+    if "error" in plan:
+        return JSONResponse(status_code=400, content={"error": plan["error"]})
+    p, pairs = plan["params"], plan["pairs"]
+    inp = UPLOAD_DIR / job_id
+    man = inp / "sample_manifest.json"
+    man_old = man.read_text() if man.exists() else None
+
+    def _undo_manifest():
+        if man_old is not None:
+            man.write_text(man_old)
+    if plan["manifest"] is not None:
+        man.write_text(json.dumps(plan["manifest"], indent=1, ensure_ascii=False))
+    try:
+        got = [g["sample"] for g in OW.load_groups(inp, dict(p["wgs_sample_names"]), p.get("wgs_input_type") or "auto")]
+    except Exception:
+        got = []
+    if got != plan["expect"]:
+        _undo_manifest()
+        return JSONResponse(status_code=500, content={"error": "the new names did not come out of the grouping as "
+                                                                "asked — nothing was changed"})
+    # the work folders (assemblies, reads, caches) follow the names, in two steps so A↔B swaps work
+    work = inp / "_wgs_work"
+    stamp = int(time.time())
+    moved, placed = [], []
+    try:
+        for i, (o, n) in enumerate(pairs):
+            if (work / o).is_dir():
+                tmp = work / f".rename_{stamp}_{i}"
+                (work / o).rename(tmp)
+                moved.append((tmp, o, n))
+        for tmp, o, n in moved:
+            if (work / n).exists():                        # an old folder of a sample no longer in the job
+                (work / n).rename(work / f".stale_{stamp}_{n}")
+            tmp.rename(work / n)
+            placed.append((o, n))
+    except OSError as e:
+        for o, n in placed:
+            try:
+                (work / n).rename(work / f".rename_{stamp}_back_{o}")
+            except OSError:
+                pass
+        for path in list(work.glob(f".rename_{stamp}_*")):
+            o = next((o_ for t, o_, _n in moved if t == path), None) or path.name.split("_back_", 1)[-1]
+            try:
+                path.rename(work / o)
+            except OSError:
+                pass
+        _undo_manifest()
+        return JSONResponse(status_code=500, content={"error": f"work folders could not be renamed: {e}"})
+    p["marker"] = "ONT-WGS"
+    with jobs_lock:                  # a later Re-analyse (or a failed start below) keeps the new names
+        jobs[job_id]["params"] = p
+        save_jobs()
+    r = reset_job(job_id)
+    if isinstance(r, JSONResponse):
+        return r
+    shutil.rmtree(out, ignore_errors=True)      # no folder of an old name stays behind (reset only knows output_dir)
+    res = await run_analysis(job_id, RunParams(**p))
+    if isinstance(res, JSONResponse) and res.status_code >= 400:
+        return res
+    return {"ok": True, "renamed": [{"from": o, "to": n} for o, n in pairs]}
+
+
 class ExtrasRequest(BaseModel):
     tools: Optional[List[str]] = None       # card, mlst_tree, core_tree, cgview (None = all)
     samples: Optional[List[str]] = None
