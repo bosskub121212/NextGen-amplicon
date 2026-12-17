@@ -760,9 +760,10 @@ def _figure_cgview_cog(r: dict, out_dir=None) -> str:
         bits.append(f"{marks['vf']} VFDB hit(s) (orange)")
     bk = r.get("bakta") or {}
     from_bakta = bool(bk.get("summary") or bk.get("files"))
+    atool = bk.get("tool") or (r.get("annotation_tool") or "Bakta")
     if cg.get("cog_categories"):
         genes = (f"coding sequences on the forward and reverse strand "
-                 f"({'Bakta' if from_bakta else 'prodigal'}), coloured by COG category"
+                 f"({atool if from_bakta else 'prodigal'}), coloured by COG category"
                  + (" (COGclassifier)" if (r.get("cog") or {}).get("status") == "ok" else "")
                  + "; " + ("tRNA / rRNA genes; " if from_bakta else ""))
     elif cg.get("annotated") and not from_bakta:
@@ -1428,16 +1429,27 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                    "PlasmidFinder.</p>")
 
     # annotation
-    bk = r.get("bakta", {}).get("summary", {})
+    ann = r.get("bakta") or {}
+    bk = ann.get("summary", {})
+    atool = ann.get("tool") or r.get("annotation_tool") or "Bakta"
+    adir = ann.get("dir") or "bakta"
     out.append("<h3>Genome annotation</h3>")
     if bk:
         keys = [k for k in ("CDSs", "hypotheticals", "pseudogenes", "tRNAs", "tmRNAs",
                             "rRNAs", "ncRNAs", "ncRNA regions", "CRISPR arrays", "sORFs",
                             "gaps", "oriCs", "oriVs", "oriTs") if k in bk]
-        out.append(_tbl(["Feature", "Count"], [[esc(k), fmt(bk[k])] for k in keys],
-                        f"Bakta. GenBank/GFF3/protein files: samples/{esc(S)}/bakta/."))
+        sec = r.get("annotation_second") or {}
+        if sec.get("summary"):                 # --annotator both: the other tool's counts beside it
+            keys = [k for k in keys if k in bk or k in sec["summary"]]
+            out.append(_tbl(["Feature", atool, esc(sec.get("tool", ""))],
+                            [[esc(k), fmt(bk.get(k)), fmt(sec["summary"].get(k))] for k in keys],
+                            f"{atool} (used in this report) and {esc(sec.get('tool', ''))}. Files: "
+                            f"samples/{esc(S)}/{esc(adir)}/ and samples/{esc(S)}/prokka/."))
+        else:
+            out.append(_tbl(["Feature", "Count"], [[esc(k), fmt(bk[k])] for k in keys],
+                            f"{atool}. GenBank/GFF3/protein files: samples/{esc(S)}/{esc(adir)}/."))
     else:
-        out.append("<p class='dim'>Not run (Bakta or its database not installed).</p>")
+        out.append("<p class='dim'>Not run (the annotation tool or its database is not installed).</p>")
     out.append(section_cog(r))
     return "\n".join(out)
 
@@ -1628,7 +1640,10 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         f"schemes). AMR, stress and virulence genes: AMRFinderPlus{tv('amrfinder')} "
         f"with --plus. Virulence factors: abricate{tv('abricate')} with VFDB; plasmid "
         f"replicons with PlasmidFinder. Plasmid reconstruction: MOB-suite"
-        f"{tv('mob_recon')}. Annotation: Bakta{tv('bakta')}.</p>")
+        f"{tv('mob_recon')}. Annotation: " + (", ".join(
+            f"{t}{tv(t.lower())}" for t in dict.fromkeys(
+                (x.get("bakta") or {}).get("tool") or x.get("annotation_tool") or "Bakta" for x in ok)
+        ) or f"Bakta{tv('bakta')}") + ".</p>")
     if any(r.get("typestrain") for r in ok) and not fungal:
         iq = v.get("iqtree3") or v.get("iqtree2") or v.get("iqtree")
         body.append(
@@ -1740,7 +1755,7 @@ def build_html(out_dir, title: str | None = None, company: str = "",
         "<li><span class='mono'>samples/&lt;sample&gt;/&lt;sample&gt;_assembly.fasta</span>"
         + (" — the supplied genome (contigs ≥ 200 bp, renamed); " if asm_run else " — polished genome; ")
         + "<span class='mono'>_16S.fasta</span> — 16S copies; "
-        "<span class='mono'>bakta/</span> — annotation (GenBank, GFF3, proteins)"
+        "<span class='mono'>bakta/</span> or <span class='mono'>prokka/</span> — annotation (GenBank, GFF3, proteins)"
         + ("; <span class='mono'>short_read_qc/</span> — fastp report (HTML, JSON)"
            if any(r.get("short_qc") for r in ok) else "") + "</li>"
         "<li><span class='mono'>assembly_contigs.csv, species_id_gtdb.csv, "

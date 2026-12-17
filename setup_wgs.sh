@@ -7,6 +7,7 @@
 #    bash ~/r16s-app/setup_wgs.sh --tools-only    # conda environments only
 #    bash ~/r16s-app/setup_wgs.sh --dbs-only      # databases only
 #    bash ~/r16s-app/setup_wgs.sh --gtdb-small    # 0.4 GB GTDB sketch instead of 3.6 GB
+#    bash ~/r16s-app/setup_wgs.sh --prokka         # + Prokka annotation (the option EDGE uses)
 #    bash ~/r16s-app/setup_wgs.sh --skip-bakta --skip-checkm2 --skip-mobsuite
 #
 #  Read-based taxonomy (separate, run once; databases are large → put them on a big drive):
@@ -31,6 +32,7 @@
 #               pinned to python 3.13 left the solver running all night)
 #    medaka    medaka                (polishing)
 #    bakta     bakta                 (annotation)
+#    ngamp-prokka prokka             (annotation, optional: --prokka; what EDGE uses)
 #    mobsuite  mob_suite             (plasmid reconstruction)
 #    checkm2   checkm2               (completeness / contamination)
 #    ngamp-phylo blast mummer mafft iqtree fastme minimap2 samtools
@@ -73,7 +75,7 @@ fail() { echo -e "${RED}  ✗${NC}  $1"; }
 step() { echo -e "\n${BOLD}${CYAN}══ $1 ══${NC}"; }
 
 DO_TOOLS=1; DO_DBS=1; GTDB_SMALL=0; NO_GTDB=0
-SKIP_BAKTA=0; SKIP_CHECKM2=0; SKIP_MOB=0
+SKIP_BAKTA=0; SKIP_CHECKM2=0; SKIP_MOB=0; PROKKA=0
 READTAX=0; RT_DIR=""; CF_MODE=auto; NO_CF=0; NO_G2=0; KEEP_FREE_GB=20
 ARGS=("$@")
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
@@ -90,6 +92,7 @@ for ((i = 0; i < ${#ARGS[@]}; i++)); do
     --dbs-only)      DO_TOOLS=0 ;;
     --gtdb-small)    GTDB_SMALL=1 ;;
     --no-gtdb)       NO_GTDB=1 ;;
+    --prokka)        PROKKA=1 ;;
     --skip-bakta)    SKIP_BAKTA=1 ;;
     --skip-checkm2)  SKIP_CHECKM2=1 ;;
     --skip-mobsuite) SKIP_MOB=1 ;;
@@ -208,6 +211,22 @@ if [[ $DO_TOOLS == 1 ]]; then
       fi
     fi
   done
+  # Prokka (v2.73, optional: --prokka) — own env, its Perl dependencies do not mix with the rest
+  if [[ $PROKKA == 1 ]]; then
+    if has ngamp-prokka prokka; then
+      ok "ngamp-prokka: prokka present"
+    else
+      [[ -d "$CONDA_BASE/envs/ngamp-prokka" ]] && { info "rebuilding incomplete ngamp-prokka"; \
+        "${SOLVER[@]}" env remove -y -n ngamp-prokka >/dev/null 2>&1 || true; }
+      info "creating ngamp-prokka (prokka — a few minutes)"
+      "${SOLVER[@]}" create -y -n ngamp-prokka "${CH[@]}" prokka \
+        || warn "ngamp-prokka create failed — the Prokka annotation option will fall back to Bakta"
+      has ngamp-prokka prokka && ok "ngamp-prokka ready"
+    fi
+  else
+    has ngamp-prokka prokka && ok "ngamp-prokka: prokka present" \
+      || info "Prokka: not installed (Bakta is used; add it with setup_wgs.sh --prokka)"
+  fi
   # fungal isolates — own env; a failure here only skips BUSCO / gene prediction for fungi
   FG_PROBES=(compleasm augustus)
   FMISS=0

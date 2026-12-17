@@ -527,6 +527,7 @@ TOOL_ENVS = {
     "medaka_consensus": ["medaka"],
     "medaka": ["medaka"],
     "bakta": ["bakta"],
+    "prokka": ["ngamp-prokka", "prokka"],
     "mob_recon": ["mobsuite", "mob_suite"],
     "checkm2": ["checkm2"],
     # type-strain / phylogeny / mapping tools (setup_wgs.sh: ngamp-phylo)
@@ -1857,6 +1858,63 @@ def run_bakta(asm: Path, sdir: Path, sample: str, db: str, genus: str, species: 
     return {"summary": summ, "files": files}
 
 
+PROKKA_KEYS = {"CDS": "CDSs", "rRNA": "rRNAs", "tRNA": "tRNAs", "tmRNA": "tmRNAs",
+               "misc_RNA": "ncRNAs", "repeat_region": "CRISPR arrays", "gene": "genes",
+               "contigs": "contigs", "bases": "bases"}
+
+
+def run_prokka(asm: Path, sdir: Path, sample: str, genus: str, species: str, threads: int,
+               logf: Path, cache: Path | None = None) -> dict:
+    """Prokka annotation (v2.73: what EDGE uses). Same shape as run_bakta so every report,
+    genome map and COG step reads it the same way."""
+    t = find_tool("prokka")
+    if not t:
+        warn("Prokka not installed — Prokka annotation skipped (setup_wgs.sh --prokka)")
+        return {}
+    od = sdir / "prokka"
+    g = re.sub(r"_[A-Z]$", "", genus or "")
+    sp = re.sub(r"_[A-Z]$", "", (species or "").split(" ")[-1]) if species else ""
+    args = ["--outdir", od, "--prefix", sample, "--cpus", min(16, max(1, int(threads))),
+            "--kingdom", "Bacteria", "--gcode", "11", "--force", "--locustag", _locustag(sample)]
+    if g:
+        args += ["--genus", g, "--usegenus"]
+    if g and sp and sp.lower() != g.lower():
+        args += ["--species", sp]
+    key = _sig([file_md5(asm), [str(a) for a in args if a not in (threads, od)], "prokka-1"])
+    if not cache_restore(cache, "prokka", key, sdir):
+        shutil.rmtree(od, ignore_errors=True)
+        if run(t, args + [asm], logf, timeout=4 * 3600) != 0 or not (od / f"{sample}.gff").exists():
+            warn("Prokka failed — see logs/prokka.log")
+            return {}
+        cache_store(cache, "prokka", key, [od])
+    summ = {}
+    txt = od / f"{sample}.txt"
+    if txt.exists():
+        for line in txt.read_text(errors="replace").splitlines():
+            m = re.match(r"^\s*([A-Za-z_]+):\s*([\d.,]+)\s*$", line)
+            if m:
+                summ[PROKKA_KEYS.get(m.group(1), m.group(1))] = m.group(2).replace(",", "")
+    tsv = od / f"{sample}.tsv"
+    if tsv.exists():
+        try:
+            hyp = sum(1 for r in read_tsv(tsv) if (r.get("product") or "").strip().lower()
+                      == "hypothetical protein")
+            summ["hypotheticals"] = str(hyp)
+        except Exception:
+            pass
+    files = {k: str(od / f"{sample}.{ext}") for k, ext in (("gff3", "gff"), ("gbff", "gbk"),
+                                                            ("tsv", "tsv"), ("faa", "faa"), ("ffn", "ffn"),
+                                                            ("fna", "fna"), ("txt", "txt"))
+             if (od / f"{sample}.{ext}").exists()}
+    return {"summary": summ, "files": files, "tool": "Prokka", "dir": "prokka"}
+
+
+def _locustag(sample: str) -> str:
+    """Prokka takes letters and digits only (and wants it short)."""
+    t = re.sub(r"[^A-Za-z0-9]", "", sample).upper()[:12]
+    return t or "LOCUS"
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  Genome windows for the map figure (GC content / skew)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2944,13 +3002,33 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     elif fungi:
         res["bakta"], res["genes"] = {}, {}
     elif not args.skip_annotation:
-        P(0.90, "Genome annotation (Bakta)")
+        ann = getattr(args, "annotator", "bakta") or "bakta"
         complete = bool(contigs) and all(c["circular"] for c in contigs)
-        res["bakta"] = run_bakta(asm, sdir, S, dbp.get("bakta_db", ""), genus, species,
-                                 complete, args.threads, logs / "bakta.log",
-                                 cache=wdir / ".cache")
+        bk, pk = {}, {}
+        if ann in ("bakta", "both"):
+            P(0.90, "Genome annotation (Bakta)")
+            bk = run_bakta(asm, sdir, S, dbp.get("bakta_db", ""), genus, species,
+                           complete, args.threads, logs / "bakta.log", cache=wdir / ".cache")
+            if bk:
+                bk.update({"tool": "Bakta", "dir": "bakta"})
+        if ann in ("prokka", "both"):
+            P(0.91 if ann == "both" else 0.90, "Genome annotation (Prokka)")
+            pk = run_prokka(asm, sdir, S, genus, species, args.threads, logs / "prokka.log",
+                            cache=wdir / ".cache")
+        if ann == "prokka" and not pk and dbp.get("bakta_db"):      # Prokka missing: Bakta rather than nothing
+            warn(f"[{S}] Prokka did not run — Bakta used instead")
+            bk = run_bakta(asm, sdir, S, dbp.get("bakta_db", ""), genus, species,
+                           complete, args.threads, logs / "bakta.log", cache=wdir / ".cache")
+            if bk:
+                bk.update({"tool": "Bakta", "dir": "bakta"})
+        res["prokka"] = pk
+        # what the reports, genome map and COG step read: the chosen annotation
+        res["bakta"] = (pk or bk) if ann == "prokka" else (bk or pk)
+        res["annotation_tool"] = (res["bakta"] or {}).get("tool", "")
+        if ann == "both" and pk and bk:
+            res["annotation_second"] = {"tool": "Prokka", "summary": pk.get("summary", {})}
     else:
-        res["bakta"] = {}
+        res["bakta"], res["prokka"] = {}, {}
 
     # ── 13. read-based taxonomy (Kraken2+Bracken / Centrifuger / GOTTCHA2) ──
     if not args.skip_readtax and not asm_input:
@@ -3158,6 +3236,9 @@ def parse_args(argv=None):
     p.add_argument("--skip_mobsuite", action="store_true")
     p.add_argument("--skip_checkm2", action="store_true")
     p.add_argument("--skip_annotation", action="store_true")
+    p.add_argument("--annotator", default="bakta", choices=["bakta", "prokka", "both"],
+                   help="genome annotation: bakta (default) | prokka (what EDGE uses) | both "
+                        "(Bakta in the report, Prokka files beside it)")
     p.add_argument("--keep_intermediate", action="store_true")
     # type strains (TYGS / JSpecies style), trees, reference mapping
     p.add_argument("--skip_typestrain", action="store_true")
@@ -3300,7 +3381,7 @@ def main(argv=None) -> int:
 
     versions = {}
     for t in ("seqkit", "flye", "medaka", "sourmash", "skani", "barrnap", "vsearch", "mlst",
-              "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "filtlong",
+              "amrfinder", "abricate", "mob_recon", "checkm2", "bakta", "prokka", "filtlong",
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
               "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier",
               "fastp", "spades.py", "bwa", "polypolish", "pypolca", "compleasm", "augustus",
@@ -3379,7 +3460,7 @@ def main(argv=None) -> int:
             "min_read_len", "min_read_q", "genome_size", "asm_coverage", "read_type",
             "medaka_model", "medaka_bacteria", "medaka_max_cov", "skip_medaka",
             "verify_ani", "skip_amr", "skip_vf", "skip_mobsuite", "skip_checkm2",
-            "skip_annotation", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping", "map_ref",
+            "skip_annotation", "annotator", "skip_typestrain", "skip_anib", "skip_tree", "skip_mapping", "map_ref",
             "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
             "skip_mlst_tree", "skip_core_tree", "tree_scope", "skip_cog", "skip_cgview",
             "short_min_len", "short_min_q", "min_contig", "skip_short_polish", "kingdom",

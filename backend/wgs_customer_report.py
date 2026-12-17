@@ -42,6 +42,7 @@ REFS = {
     "mafft": "Katoh K, Standley DM. (2013). MAFFT multiple sequence alignment software version 7. Molecular Biology and Evolution 30:772–780.",
     "iqtree": "Minh BQ, Schmidt HA, Chernomor O, et al. (2020). IQ-TREE 2: new models and efficient methods for phylogenetic inference in the genomic era. Molecular Biology and Evolution 37:1530–1534.",
     "mlst": "Jolley KA, Bray JE, Maiden MCJ. (2018). Open-access bacterial population genomics: BIGSdb software, the PubMLST.org website and their applications. Wellcome Open Research 3:124.",
+    "prokka": "Seemann T. (2014). Prokka: rapid prokaryotic genome annotation. Bioinformatics 30:2068-2069.",
     "bakta": "Schwengers O, Jelonek L, Dieckmann MA, et al. (2021). Bakta: rapid and standardized annotation of bacterial genomes via alignment-free sequence identification. Microbial Genomics 7:000685.",
     "amrfinder": "Feldgarden M, Brover V, Gonzalez-Escalona N, et al. (2021). AMRFinderPlus and the Reference Gene Catalog facilitate examination of the genomic links among antimicrobial resistance, stress response, and virulence. Scientific Reports 11:12728.",
     "vfdb": "Chen L, Yang J, Yu J, et al. (2005). VFDB: a reference database for bacterial virulence factors. Nucleic Acids Research 33:D325–D328.",
@@ -860,6 +861,8 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
             o.append(_tbl(["Query", "Subject", "d0", "C.I. d0", "d4", "C.I. d4", "d6", "C.I. d6", "Diff. G+C %"],
                           [[esc(r.get(k, "")) for k in ("query", "subject", "d0", "ci_d0", "d4", "ci_d4", "d6",
                                                         "ci_d6", "gc_diff")] for r in tygs["dddh"]], "t tiny"))
+            o.append("<p class='cap'>Table 4.2 Pairwise comparisons of the genome with type-strain genomes "
+                     "(dDDH, TYGS Table 3). Files: 4.Taxonomy/TYGS/dddh.tsv.</p>")
             o.append("<ul class='m'><li>formula d0 (GGDC formula 1): length of all HSPs divided by total genome length</li>"
                      "<li>formula d4 (GGDC formula 2): sum of all identities found in HSPs divided by overall HSP length</li>"
                      "<li>formula d6 (GGDC formula 3): sum of all identities found in HSPs divided by total genome length</li>"
@@ -1090,12 +1093,15 @@ def svg_ani_bars(rows, lab="ANI", w=640) -> str:
 
 def s_annotation(S, res, sd, root, used) -> str:
     o = ['<h2>6. Genome annotation</h2>']
-    bj = sd / "bakta" / f"{S}.json"
-    summ = (res.get("bakta") or {}).get("summary") or {}
+    ann = res.get("bakta") or {}
+    atool = ann.get("tool") or res.get("annotation_tool") or "Bakta"
+    adir = ann.get("dir") or ("prokka" if atool == "Prokka" else "bakta")
+    bj = sd / adir / f"{S}.json"
+    summ = ann.get("summary") or {}
     if not summ and not bj.exists():
         return ("".join(o) + "<p>Genome annotation was not run for this sample.</p>" + _cog(S, res, root, used)
                 + _cgview(S, res, sd, used) + results("6.Annotation"))
-    used.add("bakta")
+    used.add("prokka" if atool == "Prokka" else "bakta")
     ver, dbv, tt = "", "", ""
     try:
         d = json.loads(bj.read_text())
@@ -1108,14 +1114,16 @@ def s_annotation(S, res, sd, root, used) -> str:
     if not tt:
         rows = _read_tsv(root / "3.Completeness" / "checkm2_quality_report.tsv")
         tt = rows[0].get("Translation_Table_Used", "") if rows else ""
-    o.append(f"<p>{esc(S)} genome was annotated using Bakta{(' v' + esc(ver)) if ver else ''}"
+    if atool == "Prokka" and not ver:
+        ver = str((res.get("tool_versions") or {}).get("prokka", "") or "")
+    o.append(f"<p>{esc(S)} genome was annotated using {esc(atool)}{(' v' + esc(ver)) if ver else ''}"
              f"{(', ' + esc(dbv)) if dbv else ''}. This genome is in the superkingdom Bacteria"
              f"{(' and was annotated using genetic code ' + esc(tt)) if tt else ''}.</p>")
     feats = [(k, summ.get(key)) for k, key in (("CDS", "CDSs"), ("rRNA", "rRNAs"), ("tRNA", "tRNAs"),
                                                ("tmRNA", "tmRNAs"), ("ncRNA", "ncRNAs"))]
     feats = [(k, int(float(v))) for k, v in feats if v not in (None, "")]
     sv1 = svg_bars([k for k, _ in feats], [v for _, v in feats], "Feature count", "Count (log10)", logy=True)
-    sv2 = svg_protein_hist(_faa_lengths(sd / "bakta" / f"{S}.faa"))
+    sv2 = svg_protein_hist(_faa_lengths(sd / adir / f"{S}.faa"))
     for sv, n in ((sv1, "feature_count.png"), (sv2, "protein_size_distribution.png")):
         save_png(sv, root / "6.Annotation" / n)
     o.append(f'<div class="fig2">{sv1}{sv2}</div>')

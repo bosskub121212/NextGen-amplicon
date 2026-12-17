@@ -268,6 +268,7 @@ class RunParams(BaseModel):
     wgs_run_core_tree:    bool  = True     # autoMLST-style core-gene tree (BUSCO markers, IQ-TREE)
     wgs_tree_scope:       str   = "sample" # MLST / core-gene tree: sample (one each) | together (v2.68)
     wgs_map_ref:          str   = "auto"   # mapping reference: auto | accession | FASTA | S1=ACC;S2=ACC (v2.70)
+    wgs_annotator:        str   = "bakta"  # genome annotation: bakta | prokka | both (v2.73)
     wgs_run_cog:          bool  = True     # COG functional categories (COGclassifier) — colours the map
     wgs_run_cgview:       bool  = True     # CGView circular genome map
     # --- Functional prediction ---
@@ -1599,6 +1600,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--skip_short_polish"]
         cmd += ["--assembler", params.wgs_assembler if params.wgs_assembler in ("unicycler", "both") else "default"]
         cmd += ["--tree_scope", "together" if params.wgs_tree_scope == "together" else "sample"]
+        cmd += ["--annotator", params.wgs_annotator if params.wgs_annotator in ("prokka", "both") else "bakta"]
         _mr = _wgs_map_ref_arg(params.wgs_map_ref)
         if _mr:
             cmd += ["--map_ref", _mr]

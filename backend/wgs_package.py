@@ -358,6 +358,9 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
     # 6. annotation (bacteria: Bakta; fungi: AUGUSTUS gene models)
     if (sd / "bakta").is_dir():
         _copy_tree(sd / "bakta", F["6.Annotation"])
+    if (sd / "prokka").is_dir():               # v2.73: Prokka alone, or beside Bakta
+        _copy_tree(sd / "prokka", F["6.Annotation"] if not (sd / "bakta").is_dir()
+                   else F["6.Annotation"] / "Prokka")
     if (sd / "genes").is_dir():
         for f in sorted((sd / "genes").iterdir()):
             if f.is_file() and f.suffix in (".gff3", ".gff", ".faa", ".fna", ".tsv", ".gtf"):
