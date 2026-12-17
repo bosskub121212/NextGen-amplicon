@@ -299,6 +299,8 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
              [[S, idn.get("species", ""), "; ".join(syn), idn.get("call", ""), idn.get("method", ""),
                idn.get("ani", "") or "", idn.get("reference", ""), idn.get("accession", "")]])
     take("sourmash_gather.csv", "4.Taxonomy", "Contig-based Taxonomy/sourmash_gather_gtdb.csv")
+    for f in ("contig_taxonomy.tsv", "contigs_classified.tsv", "contig_centrifuger_report.tsv"):   # v2.72
+        take(f"contig_taxonomy/{f}", "4.Taxonomy", f"Contig-based Taxonomy/{f}")
     if res.get("kingdom") != "fungi":                 # fungi: the rDNA goes with the ITS below
         take(f"{S}_16S.fasta", "4.Taxonomy", f"16S/{S}_16S.fasta")
         take("barrnap.gff", "4.Taxonomy", "16S/barrnap.gff")

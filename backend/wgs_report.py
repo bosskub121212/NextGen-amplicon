@@ -781,6 +781,49 @@ def _figure_cgview_cog(r: dict, out_dir=None) -> str:
             f"SVG: samples/{esc(r['sample'])}/cgview/.</figcaption></figure>")
 
 
+def variants_html(m: dict, tblf, top: int = 25) -> str:
+    """v2.72: consensus + variant table against the mapping reference (wgs_variants.py)."""
+    vs = m.get("variants") or {}
+    if not vs:
+        return ""
+    reads = vs.get("mode") == "reads"
+    eff = vs.get("effects") or {}
+    order = ["nonsense (stop gained)", "start lost", "stop lost", "missense", "synonymous", "non-coding gene",
+             "intergenic"]
+    fs = sum(x for k, x in eff.items() if k.startswith("frameshift"))
+    inf = sum(x for k, x in eff.items() if k.startswith("in-frame"))
+    parts = [f"{esc(k)} {eff[k]:,}" for k in order if eff.get(k)]
+    parts += ([f"frameshift {fs:,}"] if fs else []) + ([f"in-frame indel {inf:,}"] if inf else [])
+    o = [f"<h4>Variants and consensus against {esc(m.get('accession', ''))}</h4>",
+         "<p>" + (f"Called from the reads (samtools mpileup, haploid): a base or indel is called where ≥ "
+                  f"{int(100 * (vs.get('min_af') or 0.8))} % of ≥ {vs.get('min_dp') or 10} reads agree; a second base at "
+                  "20–80 % is listed as a mixed site (IUPAC code in the consensus); positions under 5 reads are N. "
+                  if reads else "From the alignment of the contigs (minimap2 asm20 cs tags); reference stretches no "
+                  "contig covers are N in the consensus. ")
+         + f"SNPs <b>{vs.get('snp', 0):,}</b> · insertions <b>{vs.get('ins', 0):,}</b> · deletions "
+           f"<b>{vs.get('del', 0):,}</b>" + (f" · mixed sites <b>{vs.get('mixed', 0):,}</b>" if reads else "")
+         + (f". Effects: {'; '.join(parts)}." if parts and vs.get("annotated") else
+            ". No reference annotation (GFF3) was available — variants are not placed in genes.")
+         + "</p>"]
+    rows = []
+    for v in (vs.get("top") or [])[:top]:
+        rows.append([f"<span class='mono'>{esc(v.get('contig', ''))}:{v.get('position', '')}</span>",
+                     f"<span class='mono'>{esc(str(v.get('ref', ''))[:12])}&gt;{esc(str(v.get('alt', ''))[:12])}</span>",
+                     esc(v.get("type", "")),
+                     f"<i>{esc(v.get('gene', ''))}</i> {esc(v.get('locus_tag', ''))}".strip(),
+                     esc((v.get("product") or "")[:60]), esc(v.get("aa_change", "") or ""), esc(v.get("effect", "")),
+                     f"{float(v['alt_freq']) * 100:.0f} %" if v.get("alt_freq") not in (None, "") else "—"])
+    if rows:
+        o.append(tblf(["Position", "Change", "Type", "Gene", "Product", "AA change", "Effect", "Reads"], rows,
+                      caption=f"Variants with the largest effect first (top {len(rows)} of "
+                              f"{vs.get('snp', 0) + vs.get('ins', 0) + vs.get('del', 0):,}; all in variants.tsv / .xlsx)",
+                      left=(0, 3, 4, 6)))
+    o.append('<p class="dim" style="font-size:7.6pt">Files: <span class="mono">reference_consensus.fasta, '
+             'variants.vcf, variants.tsv, variants.xlsx</span> (the reference sequence with the isolate\'s bases; '
+             'every variant with gene, codon and amino-acid change).</p>')
+    return "".join(o)
+
+
 def section_mapping(r: dict) -> str:
     m = r.get("mapping") or {}
     if not m:
@@ -834,6 +877,7 @@ def section_mapping(r: dict) -> str:
     else:
         out.append(tbl(["Reads → reference", "", "Assembly → reference", ""], rows,
                        left=(0, 2)))
+    out.append(variants_html(m, tbl))
     cv = svg_coverage(m)
     if cv and asm_mode:
         out.append(f"<figure>{cv}<figcaption>Share of each {fmt(m.get('bin_size'))}-bp reference window "
@@ -1237,6 +1281,18 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                        rows, left=(1, 2), caption= "sourmash gather against GTDB species representatives "
                         "(k=31). A second species holding a real share of the assembly "
                         "points to a mixed culture."))
+    elif r.get("sourmash_note"):                 # v2.72: say why, the run continued without it
+        out.append(f"<div class='note'>GTDB (sourmash) gave no result: {esc(r['sourmash_note'])}</div>")
+    ct = r.get("contig_tax") or {}
+    if not sm and ct.get("status") == "ok":
+        sp = (ct.get("ranks") or {}).get("species", [])[:8]
+        out.append(tbl(["Species", "% of assembly pieces"], [[ital(n), f"{v:.1f} %"] for n, v in sp], left=(0,),
+                       caption=f"Contig-based composition: Centrifuger ({esc(ct.get('db', ''))}) on "
+                               f"{ct.get('fragments', 0):,} pieces of {ct.get('frag_len', 2000):,} bp"))
+    gh = r.get("genus_hint") or {}
+    if gh:
+        out.append(f"<p class='dim' style='font-size:8pt'>Type strains chosen from the genus "
+                   f"<i>{esc(gh.get('genus', ''))}</i> given by the {esc(gh.get('source', ''))}.</p>")
     out.append(section_anib_top(r))
     out.append('<div class="note acc">ANI ≥ 95 % to a species representative is the '
                'accepted species boundary for prokaryotes; 16S rRNA identity alone cannot '
@@ -1613,6 +1669,12 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                 f"{esc(r['sample'])}: {esc(r['mapping'].get('accession', ''))}" for r in ok
                 if (r.get("mapping") or {}).get("chosen_by") == "user") + ") it replaces the closest genome."
                if any((r.get("mapping") or {}).get("chosen_by") == "user" for r in ok) else "")
+            + (" Variants and consensus (v2.72): with reads, samtools mpileup (BAQ off, base Q ≥ 13, MAPQ ≥ 20) "
+               "and a haploid call — a base or indel where ≥ 80 % of ≥ 10 reads agree, a second base at 20–80 % "
+               "listed as a mixed site (IUPAC in the consensus), positions under 5 reads N; without reads, the "
+               "differences in the contig alignment (minimap2 cs). Variants were placed in the reference's NCBI "
+               "annotation (GFF3): gene, codon and amino-acid change, translation table 11."
+               if any((r.get("mapping") or {}).get("variants") for r in ok) else "")
             + "</p>")
     ex = []
     if any("card" in r for r in ok):

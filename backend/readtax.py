@@ -124,6 +124,11 @@ def parse_centrifuge(path: Path) -> dict:
         try:
             if (r.get("taxRank") or "").strip().lower() == "species":
                 n = _norm(r["name"])
+                # NCBI "species group / subgroup / complex" nodes carry the rank 'species' in Centrifuger's
+                # report but hold the reads of their member species again (v2.72: P. aeruginosa 48 % +
+                # "P. aeruginosa group" 49 % was one species counted twice)
+                if re.search(r"\b(sub)?group$|\bcomplex$", n, re.I):
+                    continue
                 d[n] = d.get(n, 0) + float(r["numReads"])
         except (KeyError, ValueError, TypeError):
             pass
@@ -140,6 +145,90 @@ def parse_gottcha2(path: Path) -> dict:
         except (KeyError, ValueError, TypeError):
             pass
     return _share(d)
+
+
+# ── contigs: Centrifuger on assembly fragments (v2.72) ───────────────────────
+RANKS = ["superkingdom", "phylum", "class", "order", "family", "genus", "species"]
+
+
+def contig_profile(asm: Path, out: Path, dbs: dict, threads: int = 8, frag: int = 2000, find=None) -> dict:
+    """Composition of an assembly from the read-taxonomy Centrifuger database: the contigs are cut into
+    frag-bp pieces, each piece is classified like a read, and the pieces under each taxon give its share
+    of the assembly length. {} when Centrifuger or its database is missing."""
+    find = find or W.find_tool
+    idx = centrifuge_index(dbs.get("readtax_centrifuge") or "")
+    if not idx or idx[0] != "centrifuger":
+        return {}
+    cf, cq = find("centrifuger"), find("centrifuger-quant")
+    if not cf or not cq:
+        return {}
+    out.mkdir(parents=True, exist_ok=True)
+    fq = out / "assembly_fragments.fq"
+    n = 0
+    with open(fq, "w") as fh:
+        for name, seq in W.read_fasta(asm):
+            cid = name.split()[0]
+            if len(seq) < 1000:
+                continue
+            for i in range(0, len(seq), frag):
+                piece = seq[i:i + frag]
+                if len(piece) < 500:
+                    break
+                n += 1
+                fh.write(f"@{cid}_{i + 1}\n{piece}\n+\n{'I' * len(piece)}\n")
+    if not n:
+        fq.unlink(missing_ok=True)
+        return {}
+    cls, rep = out / "contig_centrifuger_classification.tsv", out / "contig_centrifuger_report.tsv"
+    ok = (W.run(cf, ["-x", idx[1], "-u", fq, "-t", threads], out / "centrifuger.log", stdout_to=cls) == 0
+          and W.run(cq, ["-x", idx[1], "-c", cls], out / "centrifuger.log", stdout_to=rep) == 0)
+    fq.unlink(missing_ok=True)
+    per = {}
+    try:                                      # contig → the taxon most of its pieces got (taxID)
+        from collections import Counter
+        votes = {}
+        for r in _rows(cls):
+            rid = r.get("readID") or ""
+            c = rid.rsplit("_", 1)[0]
+            votes.setdefault(c, Counter())[r.get("taxID", "0")] += 1
+        names = {r.get("taxID"): (_norm(r.get("name", "")), r.get("taxRank", "")) for r in _rows(rep)}
+        for c, v in votes.items():
+            t, k = v.most_common(1)[0]
+            nm, rk = names.get(t, ("unclassified", "")) if t not in ("0", "") else ("unclassified", "")
+            per[c] = {"taxon": nm, "rank": rk, "pieces": sum(v.values()), "agree": k}
+    except Exception:
+        per = {}
+    cls.unlink(missing_ok=True)
+    if not ok:
+        return {"status": "failed", "note": "Centrifuger failed on the assembly — see contig_taxonomy/centrifuger.log"}
+    ranks = {r: {} for r in RANKS}
+    root = 0
+    for r in _rows(rep):
+        try:
+            rk = (r.get("taxRank") or "").strip().lower()
+            nm = _norm(r["name"])
+            if nm == "root":
+                root = float(r["numReads"])
+            if rk in ranks and not re.search(r"\b(sub)?group$|\bcomplex$", nm, re.I):
+                ranks[rk][nm] = ranks[rk].get(nm, 0) + float(r["numReads"])
+        except (KeyError, ValueError, TypeError):
+            pass
+    top = {rk: sorted(([k, round(100.0 * x / n, 2)] for k, x in d.items()), key=lambda kv: -kv[1])[:10]
+           for rk, d in ranks.items()}
+    with open(out / "contig_taxonomy.tsv", "w") as fh:
+        fh.write("rank\ttaxon\tfragments\tpct_of_assembly_fragments\n")
+        for rk in RANKS:
+            for k, x in sorted(ranks[rk].items(), key=lambda kv: -kv[1]):
+                fh.write(f"{rk}\t{k}\t{int(x)}\t{100.0 * x / n:.2f}\n")
+    if per:
+        with open(out / "contigs_classified.tsv", "w") as fh:
+            fh.write("contig\ttaxon\trank\tfragments\tfragments_agreeing\n")
+            for c, v in per.items():
+                fh.write(f"{c}\t{v['taxon']}\t{v['rank']}\t{v['pieces']}\t{v['agree']}\n")
+    return {"status": "ok", "tool": "Centrifuger", "db": _db_label(idx[1]), "fragments": n, "frag_len": frag,
+            "classified": int(root), "ranks": top,
+            "contigs_classified": sum(1 for v in per.values() if v["taxon"] != "unclassified"),
+            "contigs": len(per)}
 
 
 # ── combined table + heatmap ──────────────────────────────────────────────────

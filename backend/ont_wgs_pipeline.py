@@ -1123,8 +1123,10 @@ def prepare_short(g: dict, input_dir: Path, wdir: Path, sdir: Path, args, logs: 
         clear_done(wdir, "spades", "srpolish", "post")
         P(0.03, "Short-read QC and trimming (fastp)")
         a = ["-i", r1, "-o", t1, "-w", min(16, max(1, int(args.threads))), "-j", js, "-h", ht,
-             "-l", args.short_min_len, "-q", 15, "--cut_right",
-             "--cut_right_mean_quality", args.short_min_q]
+             "-l", args.short_min_len, "-q", 15, "--cut_tail",
+             "--cut_tail_mean_quality", args.short_min_q]
+        # v2.72: --cut_tail trims the low-quality 3' end only; --cut_right cut a read at its FIRST 4-base window
+        # under Q20 and dropped 18 % of a 2×150 NovaSeq run as too short (EDGE kept 98 %)
         if paired:
             a += ["-I", r2, "-O", t2, "--detect_adapter_for_pe"]
         if run(fastp, a, logs / "fastp.log", timeout=6 * 3600) != 0 or not t1.exists():
@@ -1291,16 +1293,44 @@ def species_call(ani: float | None) -> str:
     return "unresolved (ANI < 90 %)"
 
 
+SOURMASH_NOTE: dict = {}          # v2.72: why the last run_sourmash gave nothing (shown in the reports)
+
+
+def _log_tail(logf: Path, n: int = 4) -> str:
+    try:
+        lines = [x.strip() for x in logf.read_text(errors="replace").splitlines() if x.strip()]
+        return " | ".join(lines[-n:])[:400]
+    except OSError:
+        return ""
+
+
 def run_sourmash(asm: Path, sdir: Path, db: str, lineages: str, threads: int,
                  logf: Path, cache: Path | None = None) -> list[dict]:
+    SOURMASH_NOTE.clear()
     sm = find_tool("sourmash")
     if not sm:
         warn("sourmash not installed — genome-based species ID skipped")
+        SOURMASH_NOTE["note"] = "sourmash is not installed (setup_wgs.sh)"
         return []
     if not db or not Path(db).exists():
         warn("GTDB sourmash database not configured (db_paths.json key 'gtdb_sourmash') "
              "— genome-based species ID skipped; run setup_wgs.sh --dbs-only")
+        SOURMASH_NOTE["note"] = "the GTDB sourmash database is not installed (setup_wgs.sh --dbs-only)"
         return []
+    if Path(db).suffix == ".zip":
+        import zipfile as _zf
+        try:
+            with _zf.ZipFile(db) as z:
+                bad = z.testzip() if Path(db).stat().st_size < 50_000_000 else None
+                n_ent = len(z.namelist())
+            if bad or n_ent < 2:
+                raise _zf.BadZipFile(f"damaged member {bad}" if bad else "empty archive")
+        except (_zf.BadZipFile, OSError, EOFError) as e:
+            warn(f"GTDB sourmash database {Path(db).name} is damaged or incomplete ({e}) — download it again "
+                 "with setup_wgs.sh --dbs-only; genome-based species ID skipped")
+            SOURMASH_NOTE["note"] = (f"the GTDB database file {Path(db).name} is damaged or incomplete ({e}) — "
+                                     "download it again: setup_wgs.sh --dbs-only")
+            return []
     sig = sdir / "assembly.sig.zip"
     gather = sdir / "sourmash_gather.csv"
     dbs = Path(db).stat()
@@ -1308,11 +1338,14 @@ def run_sourmash(asm: Path, sdir: Path, db: str, lineages: str, threads: int,
     if not cache_restore(cache, "sourmash", key, sdir):
         if run(sm, ["sketch", "dna", "-p", "k=31,scaled=1000,abund", "--name", "query",
                     "-o", sig, asm], logf) != 0:
+            SOURMASH_NOTE["note"] = "sourmash sketch failed: " + _log_tail(logf)
             return []
         if run(sm, ["gather", sig, db, "-k", "31", "--threshold-bp", "50000",
                     "-o", gather, "--save-prefetch-csv", sdir / "sourmash_prefetch.csv"],
                logf, timeout=3 * 3600) != 0 or not gather.exists():
-            warn("sourmash gather failed — genome-based species ID skipped")
+            warn("sourmash gather failed — genome-based species ID skipped (logs/sourmash.log)")
+            SOURMASH_NOTE["note"] = ("sourmash gather against GTDB failed — " + (_log_tail(logf) or "see logs/sourmash.log")
+                                     + " (a damaged GTDB file: download it again with setup_wgs.sh --dbs-only)")
             return []
         cache_store(cache, "sourmash", key, [sig, gather, sdir / "sourmash_prefetch.csv"])
     with open(gather, newline="") as fh:
@@ -1383,6 +1416,49 @@ def fetch_ncbi_genome(acc: str, cache: Path, timeout: int = 180) -> Path | None:
     except Exception as e:
         log(f"    reference download failed for {acc}: {e}")
         return None
+
+
+def genus_hint(S: str, asm: Path, res: dict, seqs_by_contig: dict, args, dbp: dict, db_root: Path,
+               sdir: Path, wdir: Path, logs: Path) -> dict:
+    """{"genus", "source", "species": [names]} when neither GTDB nor a full-length 16S named the genus:
+    (1) the assembly's Centrifuger composition (≥ 50 % of the classified fragments in one genus),
+    (2) partial 16S genes (≥ 400 bp, ≥ 97 % to a type strain), (3) the MLST scheme that typed the assembly.
+    Only picks which type strains to compare; the species still comes from ANI."""
+    ct = res.get("contig_tax") or {}
+    gen = (ct.get("ranks") or {}).get("genus") or []
+    cl = ct.get("classified", 0) / max(1, ct.get("fragments", 1))
+    # the genus must hold half of the classified pieces AND a quarter of all pieces (a novel organism with
+    # 3 % of its pieces classified gives no hint)
+    if gen and cl > 0 and gen[0][1] >= max(25.0, 50 * cl):
+        sp = [n for n, _ in (ct.get("ranks") or {}).get("species", [])[:5]]
+        g = gen[0][0].split()
+        return {"genus": " ".join(g[:2]) if g[0] == "Candidatus" and len(g) > 1 else g[0],
+                "source": "contig-based taxonomy (Centrifuger)", "species": sp}
+    db16 = WT.ensure_16s_db(dbp, db_root)
+    comp = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+    part = []
+    for f in res.get("rrna_features") or []:
+        if not f.get("name", "").startswith("16S"):
+            continue
+        seq = seqs_by_contig.get(f["contig"], "")[f["start"] - 1: f["end"]]
+        if f["strand"] == "-":
+            seq = seq.translate(comp)[::-1]
+        if len(seq) >= 400:
+            part.append((f"{S}_16Sp_{len(part) + 1}", seq))
+    if part and db16:
+        tw = wdir / "typestrain"
+        tw.mkdir(parents=True, exist_ok=True)
+        sp16 = WT.species_16s(WT.search_16s(part, db16, tw, args.threads, logs / "typestrain.log"))
+        if sp16 and (sp16[0].get("identity") or 0) >= 97:
+            return {"genus": sp16[0]["species"].split()[0], "source": f"partial 16S ({len(part)} fragment(s))",
+                    "species": [r["species"] for r in sp16[:5]]}
+    ml = res.get("mlst") or run_mlst(asm, sdir, args.threads, logs / "mlst.log")
+    if ml:
+        res["mlst"] = ml
+    sp = WT.species_of_scheme(ml.get("scheme", ""), db16) if ml else ""
+    if sp:
+        return {"genus": sp.split()[0], "source": f"MLST scheme {ml['scheme']}", "species": [sp]}
+    return {}
 
 
 def run_skani(asm: Path, ref: Path, logf: Path, outf: Path) -> dict:
@@ -2398,6 +2474,18 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                                dbp.get("gtdb_lineages", ""), args.threads, logs / "sourmash.log",
                                cache=wdir / ".cache")
         res["sourmash"] = sm_hits[:10]
+        shutil.rmtree(sdir / "contig_taxonomy", ignore_errors=True)       # never a profile of an earlier run
+        if not sm_hits:
+            res["sourmash_note"] = SOURMASH_NOTE.get("note") or "no GTDB genome shares enough k-mers with the assembly"
+            # v2.72: the assembly's composition from the read-taxonomy Centrifuger database instead
+            try:
+                import readtax as _RT
+                P(0.735, "Contig-based taxonomy (Centrifuger on assembly fragments)")
+                ct = _RT.contig_profile(asm, sdir / "contig_taxonomy", dbp, args.threads)
+                if ct:
+                    res["contig_tax"] = ct
+            except Exception as e:
+                warn(f"[{S}] contig-based taxonomy (Centrifuger) failed: {e}")
         top = sm_hits[0] if sm_hits else {}
         ident = {"method": "", "species": "", "genus": "", "ani": None, "af": None,
                  "reference": "", "accession": "", "call": "unresolved"}
@@ -2522,27 +2610,39 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
             ident.update({"method": "16S rRNA (genus-level reliability)",
                           "species": rrna["consensus_species"],
                           "genus": rrna.get("consensus_genus", ""), "call": "16S only"})
+        # ── 7a. genus hint when GTDB and full-length 16S gave none (v2.72) ──────
+        db_root_wgs = (Path(args.db_paths).resolve().parent / "wgs" if args.db_paths else
+                       Path(__file__).resolve().parent / "databases" / "wgs")
+        hint = {}
+        if not ident.get("genus") and not args.skip_typestrain:
+            try:
+                hint = genus_hint(S, asm, res, seqs_by_contig, args, dbp, db_root_wgs, sdir, wdir, logs)
+            except Exception as e:
+                warn(f"[{S}] genus hint failed: {e}")
+            if hint:
+                res["genus_hint"] = hint
+                log(f"  [{S}] no GTDB / full-length 16S call — genus {hint['genus']} from {hint['source']} "
+                    "used to pick the type strains")
         # ── 7b. type strains (TYGS / JSpecies style) ─────────────────────────────
         ident["gtdb_species"] = ident.get("species", "") if ident.get("method", "").startswith(
             ("sourmash", "skani")) else ""
         ts_res = {}
         if not args.skip_typestrain:
             try:
-                neigh = []
+                neigh = list(hint.get("species", []))
                 pf = sdir / "sourmash_prefetch.csv"
                 if pf.exists():
                     with open(pf, newline="") as fh:
                         prow = sorted(csv.DictReader(fh), key=lambda r: -(fnum(pick(
                             r, "max_containment_ani", "average_containment_ani"), 0) or 0))
-                    neigh = [" ".join((r.get("match_name") or r.get("name") or "").split()[1:3])
-                             for r in prow[:25]]
+                    neigh += [" ".join((r.get("match_name") or r.get("name") or "").split()[1:3])
+                              for r in prow[:25]]
                 ts_res = WT.typestrain_analysis(
                     S, asm, s16,
-                    {"genus": ident.get("genus", ""), "species": ident.get("gtdb_species", ""),
+                    {"genus": ident.get("genus", "") or hint.get("genus", ""), "species": ident.get("gtdb_species", ""),
                      "accession": ident.get("accession", ""), "ncbi_name": ident.get("reference", ""),
                      "path": str(gtdb_ref) if gtdb_ref else ""},
-                    neigh, args, dbp, Path(args.db_paths).resolve().parent / "wgs" if args.db_paths else
-                    Path(__file__).resolve().parent / "databases" / "wgs", sdir, wdir, logs, P)
+                    neigh, args, dbp, db_root_wgs, sdir, wdir, logs, P)
             except Exception as e:
                 import traceback
                 (logs / "typestrain_error.log").write_text(traceback.format_exc())
@@ -2571,6 +2671,11 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
                       "reference": f"{b['organism']} {b.get('strain') or ''}".strip() + " (T)",
                       "accession": b["accession"]})
     res["typestrain"] = ts_res
+    if not fungi and ident.get("call") in ("", "unresolved") and not ident.get("species") \
+            and res.get("genus_hint"):                                       # v2.72: no ANI verdict either
+        h = res["genus_hint"]
+        ident.update({"genus": h["genus"], "species": f"{h['genus']} sp.", "call": "genus only",
+                      "method": f"{h['source']} (no genome comparison with type strains)"})
 
     # ── 7c. mapping to the closest reference genome ──────────────────────────
     if asm_input and not args.skip_mapping:      # v2.70: the contigs alone are aligned to the reference
@@ -2638,7 +2743,7 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     else:
         # ── 8. MLST ──────────────────────────────────────────────────────────────
         P(0.79, "MLST")
-        res["mlst"] = run_mlst(asm, sdir, args.threads, logs / "mlst.log")
+        res["mlst"] = res.get("mlst") or run_mlst(asm, sdir, args.threads, logs / "mlst.log")
 
         # ── 9. AMRFinderPlus ─────────────────────────────────────────────────────
         if not args.skip_amr:
@@ -2988,7 +3093,7 @@ def parse_args(argv=None):
     # short reads (Illumina): alone (SPAdes) or with long reads (hybrid polishing)
     p.add_argument("--short_min_len", type=int, default=50, help="fastp: shortest read kept")
     p.add_argument("--short_min_q", type=int, default=20,
-                   help="fastp: sliding-window (--cut_right) mean quality; bases < Q15 count as low")
+                   help="fastp: 3' tail trimming (--cut_tail) mean quality; bases < Q15 count as low")
     p.add_argument("--min_contig", type=int, default=500, help="SPAdes: shortest contig kept")
     p.add_argument("--assembler", choices=["default", "unicycler", "both"], default="default",
                    help="bacteria, Illumina-only / hybrid samples: the current method (SPAdes / Flye), Unicycler, "

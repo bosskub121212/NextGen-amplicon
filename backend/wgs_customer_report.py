@@ -207,6 +207,34 @@ def svg_bars(labels, vals, title, ylab, logy=False, w=330, h=240) -> str:
     return "".join(o)
 
 
+def svg_hbars(labels, vals, title, xlab, w=560, italic=True) -> str:
+    """Horizontal bars with the full taxon names on the left (v2.72: the rotated labels of svg_bars cut
+    long species names)."""
+    if not vals:
+        return ""
+    lw = min(300, max(80, int(max(len(str(x)) for x in labels) * 5.6) + 12))
+    pt, rh, pr = 26, 18, 46
+    h = pt + rh * len(vals) + 30
+    W = w - lw - pr
+    mx = max(vals) or 1
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+         f'font-family="DejaVu Sans" font-size="9"><rect width="{w}" height="{h}" fill="#fff"/>',
+         f'<text x="{w / 2}" y="15" text-anchor="middle" font-size="11" font-weight="bold" fill="{INK}">{esc(title)}</text>']
+    fst = ' font-style="italic"' if italic else ""
+    for i, (lab, v) in enumerate(zip(labels, vals)):
+        y = pt + i * rh
+        bw = W * v / mx
+        o.append(f'<text x="{lw - 6}" y="{y + rh * 0.65:.1f}" text-anchor="end" fill="{INK}"'
+                 f'{fst}>{esc(lab)}</text>'
+                 f'<rect x="{lw}" y="{y + 3:.1f}" width="{max(.8, bw):.1f}" height="{rh - 6}" fill="#bdbdbd" '
+                 f'stroke="#555" stroke-width=".6"/>'
+                 f'<text x="{lw + bw + 4:.1f}" y="{y + rh * 0.65:.1f}" font-size="8" fill="{INK}">{v:,}</text>')
+    yb = pt + rh * len(vals)
+    o.append(f'<line x1="{lw}" y1="{pt}" x2="{lw}" y2="{yb}" stroke="{INK}"/>'
+             f'<text x="{lw + W / 2}" y="{yb + 18}" text-anchor="middle" fill="{INK}">{esc(xlab)}</text></svg>')
+    return "".join(o)
+
+
 def _axes(o, pl, pt, W, H, xt, yt, xlab, ylab, w, h):
     """Grid, tick labels and axis titles. xt / yt: [(position 0..1, label)]."""
     for f, lab in yt:
@@ -852,8 +880,15 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
             used.update({"sourmash", "gtdb"})
         if jsp:
             used.add("jspecies")
+        if not sp and res.get("sourmash_note"):
+            rem = (rem + " — " if rem else "") + "GTDB (sourmash) gave no result: " + res["sourmash_note"]
         o.append(_tbl(["Strain", "Conclusion", "Identification result", "Remark"],
                       [[esc(f"{S}_assembly"), esc(concl), ital(sp), esc(rem)]]))
+        gh = res.get("genus_hint") or {}
+        if gh:
+            o.append(f"<p class='m'>The GTDB comparison and a full-length 16S gene gave no genus for this assembly; "
+                     f"the type strains of <i>{esc(gh.get('genus', ''))}</i> were chosen from the "
+                     f"{esc(gh.get('source', ''))}.</p>")
         basis = ("average nucleotide identity (ANIb, ANIm, TETRA as in JSpecies) against type-strain genomes "
                  "(NCBI assembly from type material)" if jsp else
                  f"{meth}" if meth else "average nucleotide identity")
@@ -918,12 +953,33 @@ def s_taxonomy(S, res, sd, root, used, tygs) -> str:
                  "the assembly's k-mers explained by each genome, summed per rank.</p>")
         o.append(_tbl(["Level", "Top1", "Top2", "Top3", "Top4", "Top5"], rows, "t tiny"))
         sp = sorted(agg["species"].items(), key=lambda kv: -kv[1])[:10]
-        sv = svg_bars([n for n, _ in sp], [round(v, 1) for _, v in sp], f"Rank: Species ({len(agg['species'])})",
-                      "% of assembly k-mers", w=520, h=200)
+        sv = svg_hbars([n for n, _ in sp], [round(v, 1) for _, v in sp], f"Rank: Species ({len(agg['species'])})",
+                       "% of assembly k-mers")
+        save_png(sv, root / "4.Taxonomy" / "Contig-based Taxonomy" / "species_composition.png")
+        o.append(_fig(sv))
+    elif (res.get("contig_tax") or {}).get("status") == "ok":       # v2.72: Centrifuger on assembly fragments
+        ct = res["contig_tax"]
+        used.add("centrifuger")
+        n, cl = ct.get("fragments") or 0, ct.get("classified") or 0
+        o.append(f"<p>Composition of the assembly by Centrifuger ({esc(ct.get('db', ''))}): the contigs were cut into "
+                 f"{_i(ct.get('frag_len'))}-bp pieces ({_i(n)} pieces, {_i(cl)} classified"
+                 f"{f' = {100 * cl / n:.1f} %' if n else ''}) and each piece was classified like a read; the share "
+                 "of pieces under each taxon is its share of the assembly length.</p>")
+        rows = []
+        for r in ("superkingdom", "phylum", "class", "order", "family", "genus", "species"):
+            top = (ct.get("ranks") or {}).get(r, [])[:5]
+            rows.append([r] + [f"{ital(nm) if r in ('genus', 'species') else esc(nm)} ({v:.1f} %)" for nm, v in top]
+                        + ["NA"] * (5 - len(top)))
+        o.append(_tbl(["Level", "Top1", "Top2", "Top3", "Top4", "Top5"], rows, "t tiny"))
+        sp = (ct.get("ranks") or {}).get("species", [])[:10]
+        sv = svg_hbars([nm for nm, _ in sp], [v for _, v in sp],
+                       f"Rank: Species ({len((ct.get('ranks') or {}).get('species', []))})", "% of assembly pieces")
         save_png(sv, root / "4.Taxonomy" / "Contig-based Taxonomy" / "species_composition.png")
         o.append(_fig(sv))
     else:
-        o.append("<p>Assembly composition (sourmash / GTDB) was not computed for this sample.</p>")
+        why = res.get("sourmash_note") or ""
+        o.append("<p>Assembly composition was not computed for this sample"
+                 + (f": {esc(why)}" if why else " (sourmash / GTDB)") + ".</p>")
     o.append(results("4.Taxonomy/Contig-based Taxonomy"))
     # MLST
     o.append("<h3>MLST</h3>")
@@ -1240,6 +1296,39 @@ def s_mapping(S, res, root, used) -> str:
             ("INDELs", _i(m.get("indels")) if m.get("indels") is not None else None)]
     cols = [(h, v) for h, v in cols if v not in (None, "—")]
     o.append(_tbl([h for h, _ in cols], [[v for _, v in cols]], "t tiny"))
+    vs = m.get("variants") or {}
+    if vs:                                       # v2.72: consensus + variant table
+        reads = vs.get("mode") == "reads"
+        o.append("<h3>8.1 Variants and consensus sequence</h3>")
+        o.append("<p>" + ("Variants were called from the reads mapped to the reference (samtools mpileup; a base or "
+                          f"indel where at least {int(100 * (vs.get('min_af') or 0.8))} % of at least "
+                          f"{vs.get('min_dp') or 10} reads agree). " if reads else
+                          "Variants were read from the alignment of the assembled contigs to the reference. ")
+                 + "The consensus sequence is the reference carrying the isolate's bases (N where the isolate gives "
+                   "no information).</p>")
+        eff = vs.get("effects") or {}
+        fs = sum(x for k, x in eff.items() if k.startswith("frameshift"))
+        cols = [("SNPs", _i(vs.get("snp"))), ("Insertions", _i(vs.get("ins"))), ("Deletions", _i(vs.get("del")))]
+        if reads:
+            cols.append(("Mixed sites", _i(vs.get("mixed"))))
+        if vs.get("annotated"):
+            cols += [("Missense", _i(eff.get("missense", 0))), ("Synonymous", _i(eff.get("synonymous", 0))),
+                     ("Nonsense", _i(eff.get("nonsense (stop gained)", 0))), ("Frameshift", _i(fs)),
+                     ("Intergenic", _i(eff.get("intergenic", 0)))]
+        o.append(_tbl([h for h, _ in cols], [[v for _, v in cols]], "t tiny"))
+        rows = []
+        for v in (vs.get("top") or [])[:20]:
+            rows.append([f"{esc(v.get('contig', ''))}:{v.get('position', '')}",
+                         f"{esc(str(v.get('ref', ''))[:10])}&gt;{esc(str(v.get('alt', ''))[:10])}", esc(v.get("type", "")),
+                         f"{ital(v.get('gene', '')) if v.get('gene') else ''} {esc(v.get('locus_tag', ''))}".strip(),
+                         esc((v.get("product") or "")[:50]), esc(v.get("aa_change", "") or ""), esc(v.get("effect", ""))])
+        if rows and vs.get("annotated"):
+            o.append(_tbl(["Position", "Change", "Type", "Gene", "Product", "AA change", "Effect"], rows, "t tiny"))
+            o.append("<p class='cap'>Table 8.1 Variants with the largest predicted effect first (all variants: "
+                     "variants.xlsx / variants.tsv; VCF: variants.vcf; consensus: reference_consensus.fasta).</p>")
+        elif not vs.get("annotated"):
+            o.append("<p>The reference genome has no annotation file, so the variants are not placed in genes "
+                     "(positions only, in variants.xlsx).</p>")
     from wgs_report import svg_coverage
     sv = svg_coverage(m)
     if sv:

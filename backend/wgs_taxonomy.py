@@ -55,7 +55,7 @@ SPECIES_ANI = 95.0
 SPECIES_ANI_STRICT = 96.0
 TETRA_SPECIES = 0.99
 RRNA_SPECIES = 98.65          # Kim et al. 2014
-MAP_VERSION = 2           # 2: gap-compressed assembly identity
+MAP_VERSION = 3           # 2: gap-compressed assembly identity; 3: consensus + variant table (v2.72)
 
 
 SKANI_SCREEN = 70            # skani -s: report pairs down to ~70 % ANI (default 80)
@@ -348,6 +348,37 @@ def search_16s(seqs: list[tuple[str, str]], db: Path, work: Path, threads: int,
     return rows
 
 
+_SCHEME_SPECIES: dict = {}
+
+
+def species_of_scheme(scheme: str, db16: Path | None) -> str:
+    """'paeruginosa' → 'Pseudomonas aeruginosa', 'klebsiella' → 'Klebsiella', 'ecoli_achtman_4' →
+    'Escherichia coli': the PubMLST scheme name read against the type-strain 16S names (v2.72)."""
+    base = re.sub(r"_.*$", "", (scheme or "").strip().lower())
+    if len(base) < 4 or not db16:
+        return ""
+    key = str(db16)
+    if key not in _SCHEME_SPECIES:
+        names = set()
+        try:
+            with open(db16, errors="replace") as fh:
+                for line in fh:
+                    if line.startswith(">"):
+                        sp = parse_16s_header(line[1:].strip())["species"]
+                        if len(sp.split()) >= 2 and sp.split()[0][:1].isupper():
+                            names.add(" ".join(sp.split()[:2]))
+        except OSError:
+            pass
+        _SCHEME_SPECIES[key] = sorted(names)
+    names = _SCHEME_SPECIES[key]
+    genera = {n.split()[0] for n in names}
+    g = next((x for x in genera if x.lower() == base), "")
+    if g:
+        return g
+    hits = [n for n in names if n.split()[0][:1].lower() == base[0] and n.split()[1].lower() == base[1:]]
+    return hits[0] if len(hits) == 1 else ""
+
+
 def species_16s(rows: list[dict]) -> list[dict]:
     """Collapse NR records to species (best record per species)."""
     seen, out = set(), []
@@ -378,10 +409,23 @@ def fetch_16s_records(db: Path, accs: set[str]) -> dict[str, str]:
 def _plain_fasta(src: Path, dest: Path) -> Path:
     if dest.exists() and dest.stat().st_size > 0:
         return dest
+    # rewrapped at 80 (v2.72: samtools faidx, used by mpileup -f, refuses uneven line lengths)
     with (gzip.open(src, "rt", errors="replace") if str(src).endswith(".gz") else
-          open(src, errors="replace")) as fi, \
-            open(dest, "w") as fo:
-        shutil.copyfileobj(fi, fo)
+          open(src, errors="replace")) as fi, open(dest, "w") as fo:
+        buf = []
+
+        def flush():
+            s = "".join(buf)
+            for i in range(0, len(s), 80):
+                fo.write(s[i:i + 80] + "\n")
+            buf.clear()
+        for line in fi:
+            if line.startswith(">"):
+                flush()
+                fo.write(line if line.endswith("\n") else line + "\n")
+            else:
+                buf.append(line.strip())
+        flush()
     return dest
 
 
@@ -1140,6 +1184,8 @@ def reference_mapping(reads: Path | None, asm: Path, ref: dict, outdir: Path, wo
         return {}
     outdir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(work, ignore_errors=True)     # a ref.fna left by a stopped run may be another genome
+    for f in ("reference_consensus.fasta", "variants.vcf", "variants.tsv", "variants.xlsx"):
+        (outdir / f).unlink(missing_ok=True)    # never the table of an earlier run / reference
     work.mkdir(parents=True, exist_ok=True)
     refp = Path(ref["path"])
     ref_plain = _plain_fasta(refp, work / "ref.fna")
@@ -1234,6 +1280,12 @@ def reference_mapping(reads: Path | None, asm: Path, ref: dict, outdir: Path, wo
             fh.write("reference_contig,start,end,length\n")
             for c, s, e in absent:
                 fh.write(f"{c},{s},{e},{e - s + 1}\n")
+        try:                                     # v2.72: consensus sequence + annotated variant table
+            import wgs_variants as WV
+            res["variants"] = WV.run("reads", outdir, ref, ref_plain, outdir.parent.name, logf, samtools=st,
+                                     bam=bam, base_q=13 if preset == "sr" else 7)
+        except Exception as e:
+            H.warn(f"variant calling against {ref['accession']} failed: {e} — see logs/mapping.log")
         if keep_bam:
             shutil.copy(bam, outdir / "reads_vs_reference.bam")
             shutil.copy(str(bam) + ".bai", outdir / "reads_vs_reference.bam.bai")
@@ -1300,6 +1352,11 @@ def reference_mapping(reads: Path | None, asm: Path, ref: dict, outdir: Path, wo
         if not reads:
             res.update(assembly_coverage(r_cov, ref_seqs, outdir))
             res["asm_ref_aligned_pct"] = res["breadth_1x"]      # long deletions inside blocks excluded
+            try:                                 # v2.72: consensus + variants from the contig alignment
+                import wgs_variants as WV
+                res["variants"] = WV.run("assembly", outdir, ref, ref_plain, outdir.parent.name, logf, paf=paf)
+            except Exception as e:
+                H.warn(f"variant table against {ref['accession']} failed: {e}")
     elif not reads:
         H.warn(f"assembly alignment to {ref['accession']} failed — see logs/mapping.log")
     shutil.rmtree(work, ignore_errors=True)

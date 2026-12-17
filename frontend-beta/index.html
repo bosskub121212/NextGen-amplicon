@@ -8826,7 +8826,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
          ["wgs_min_read_len", "Long reads: minimum length", "int", "1000", "bp"],
          ["wgs_min_read_q",   "Long reads: minimum mean quality", "num", "10", "Q — 10 suits R10.4.1 SUP/HAC; PacBio CLR (no qualities) is filtered by length only"],
          ["wgs_short_min_len", "Illumina: minimum read length after trimming", "int", "50", "bp"],
-         ["wgs_short_min_q",   "Illumina: 3′ trimming quality", "int", "20", "Q — sliding-window mean (fastp --cut_right)"]
+         ["wgs_short_min_q",   "Illumina: 3′ trimming quality", "int", "20", "Q — 3′ tail trimmed while the 4-base window mean is below it (fastp --cut_tail)"]
        ]},
       {n:2, title:"Assembly — Flye", why:"Longest reads up to the set depth start the assembly; all reads polish it.",
        fields:[
@@ -12493,7 +12493,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.71.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.72.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
