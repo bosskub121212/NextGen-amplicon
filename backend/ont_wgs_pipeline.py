@@ -1294,6 +1294,41 @@ def species_call(ani: float | None) -> str:
 
 
 SOURMASH_NOTE: dict = {}          # v2.72: why the last run_sourmash gave nothing (shown in the reports)
+_ZIP_CHECKED: dict = {}
+
+
+def zip_damage(path: Path, sample: int = 0) -> str:
+    """"" when the archive's index and content agree, else what is wrong. The index (central directory) of a
+    partly re-downloaded or truncated-in-the-middle file still lists every entry, so sourmash's own reader hits a
+    wrong local header and panics; checking the 4-byte header of each entry finds it in a second (v2.72.1)."""
+    try:
+        st = path.stat()
+    except OSError as e:
+        return f"unreadable ({e})"
+    key = (str(path), st.st_size, int(st.st_mtime))
+    if key in _ZIP_CHECKED:
+        return _ZIP_CHECKED[key]
+    import zipfile as _zf
+    out = ""
+    try:
+        with _zf.ZipFile(path) as z:
+            info = z.infolist()
+        if len(info) < 2:
+            out = "the archive is empty"
+        else:
+            bad = 0
+            with open(path, "rb") as fh:
+                for i in info:
+                    fh.seek(i.header_offset)
+                    if fh.read(4) != b"PK\x03\x04":
+                        bad += 1
+            if bad:
+                out = (f"{bad:,} of {len(info):,} entries do not start where the archive's index says "
+                       "(the file is damaged — its content and index do not match)")
+    except (_zf.BadZipFile, OSError, EOFError, ValueError) as e:
+        out = f"{type(e).__name__}: {e}"
+    _ZIP_CHECKED[key] = out
+    return out
 
 
 def _log_tail(logf: Path, n: int = 4) -> str:
@@ -1318,18 +1353,12 @@ def run_sourmash(asm: Path, sdir: Path, db: str, lineages: str, threads: int,
         SOURMASH_NOTE["note"] = "the GTDB sourmash database is not installed (setup_wgs.sh --dbs-only)"
         return []
     if Path(db).suffix == ".zip":
-        import zipfile as _zf
-        try:
-            with _zf.ZipFile(db) as z:
-                bad = z.testzip() if Path(db).stat().st_size < 50_000_000 else None
-                n_ent = len(z.namelist())
-            if bad or n_ent < 2:
-                raise _zf.BadZipFile(f"damaged member {bad}" if bad else "empty archive")
-        except (_zf.BadZipFile, OSError, EOFError) as e:
-            warn(f"GTDB sourmash database {Path(db).name} is damaged or incomplete ({e}) — download it again "
-                 "with setup_wgs.sh --dbs-only; genome-based species ID skipped")
-            SOURMASH_NOTE["note"] = (f"the GTDB database file {Path(db).name} is damaged or incomplete ({e}) — "
-                                     "download it again: setup_wgs.sh --dbs-only")
+        why = zip_damage(Path(db))
+        if why:
+            warn(f"GTDB sourmash database {Path(db).name}: {why} — download it again with setup_wgs.sh --dbs-only "
+                 "(or copy the file from another machine); genome-based species ID skipped")
+            SOURMASH_NOTE["note"] = (f"the GTDB database file {Path(db).name} cannot be read: {why} — download it "
+                                     "again (setup_wgs.sh --dbs-only) or copy it from another machine")
             return []
     sig = sdir / "assembly.sig.zip"
     gather = sdir / "sourmash_gather.csv"
@@ -1344,8 +1373,15 @@ def run_sourmash(asm: Path, sdir: Path, db: str, lineages: str, threads: int,
                     "-o", gather, "--save-prefetch-csv", sdir / "sourmash_prefetch.csv"],
                logf, timeout=3 * 3600) != 0 or not gather.exists():
             warn("sourmash gather failed — genome-based species ID skipped (logs/sourmash.log)")
-            SOURMASH_NOTE["note"] = ("sourmash gather against GTDB failed — " + (_log_tail(logf) or "see logs/sourmash.log")
-                                     + " (a damaged GTDB file: download it again with setup_wgs.sh --dbs-only)")
+            tail = _log_tail(logf)
+            if "panic" in tail.lower() and Path(db).suffix == ".zip":
+                _ZIP_CHECKED.clear()             # the file may have changed since the check at the start
+                why = zip_damage(Path(db)) or ("the archive's index and content agree, so this build of sourmash "
+                                               "cannot read this database file (update sourmash, or use another "
+                                               "copy of the database)")
+                SOURMASH_NOTE["note"] = f"sourmash could not read the GTDB database {Path(db).name}: {why}"
+            else:
+                SOURMASH_NOTE["note"] = ("sourmash gather against GTDB failed — " + (tail or "see logs/sourmash.log"))
             return []
         cache_store(cache, "sourmash", key, [sig, gather, sdir / "sourmash_prefetch.csv"])
     with open(gather, newline="") as fh:

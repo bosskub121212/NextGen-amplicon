@@ -115,16 +115,26 @@ def main():
         check("hint: genus from the MLST scheme when nothing else", h.get("genus") == "Pseudomonas"
               and h.get("species") == ["Pseudomonas aeruginosa"] and res.get("mlst", {}).get("st") == "654", h)
 
-        # damaged GTDB file
-        bad = tmp / "gtdb.k31.sig.zip"
-        bad.write_bytes(b"PK\x03\x04 truncated")
+        # a GTDB zip whose content no longer matches its index (v2.72.1)
+        import zipfile
+        z = tmp / "gtdb.k31.sig.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            for i in range(20):
+                zf.writestr(f"sig{i}.sig.gz", b"x" * 500)
+        check("an intact zip passes", OW.zip_damage(z) == "", OW.zip_damage(z))
+        OW._ZIP_CHECKED.clear()
+        with open(z, "r+b") as fh:                 # shift the content: the index at the end still lists everything
+            fh.seek(600)
+            fh.write(b"\x00" * 2000)
+        why = OW.zip_damage(z)
+        check("content that does not match the index is found", "do not start where" in why, why)
+        check("the index itself is still readable", len(zipfile.ZipFile(z).infolist()) == 20)
+        OW._ZIP_CHECKED.clear()
+        check("a truncated zip is refused", OW.zip_damage(tmp / "none.zip").startswith("unreadable"))
         if OW.find_tool("sourmash"):
-            got = OW.run_sourmash(asm, tmp, str(bad), "", 1, tmp / "sm.log")
-            check("damaged GTDB zip detected", got == [] and "damaged" in OW.SOURMASH_NOTE.get("note", ""),
-                  OW.SOURMASH_NOTE)
-        else:
-            src = (ROOT / "backend" / "ont_wgs_pipeline.py").read_text()
-            check("damaged GTDB zip check present", "is damaged or incomplete" in src)
+            got = OW.run_sourmash(asm, tmp, str(z), "", 1, tmp / "sm.log")
+            check("damaged GTDB zip stops the step with a reason",
+                  got == [] and "cannot be read" in OW.SOURMASH_NOTE.get("note", ""), OW.SOURMASH_NOTE)
 
         # reports
         import wgs_customer_report as WC
