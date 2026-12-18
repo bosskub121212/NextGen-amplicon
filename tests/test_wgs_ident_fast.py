@@ -136,6 +136,29 @@ def main():
             check("damaged GTDB zip stops the step with a reason",
                   got == [] and "cannot be read" in OW.SOURMASH_NOTE.get("note", ""), OW.SOURMASH_NOTE)
 
+        # a damaged GTDB lineage file (v2.73.1): the run goes on without the GTDB names
+        import gzip as _gz
+        lin = tmp / "gtdb.lineages.csv.gz"
+        lin.write_bytes(b"\n<!DOCTYPE html>\n<html><body>Not found</body></html>\n")
+        why = OW.gz_damage(lin)
+        check("an HTML page saved as the lineage file is found", "not gzip" in why and "web page" in why, why)
+        okl = tmp / "ok.lineages.csv.gz"
+        with _gz.open(okl, "wt") as fh:
+            fh.write("ident,genus,species\nGCF_000009045.1,Bacillus,Bacillus subtilis\n")
+        check("a real lineage file passes", OW.gz_damage(okl) == "", OW.gz_damage(okl))
+        check("lineages still load", OW.load_lineages(okl, {"GCF_000009045.1"})
+              .get("GCF_000009045.1", {}).get("genus") == "Bacillus")
+        trunc = tmp / "trunc.csv.gz"
+        trunc.write_bytes(okl.read_bytes()[:20] + b"\x00" * 200)
+        check("a truncated lineage file is found", OW.gz_damage(trunc) != "")
+        src = (ROOT / "backend" / "ont_wgs_pipeline.py").read_text()
+        blk = src[src.index("    lin = {}"):src.index("    hits = []")]
+        check("pipeline: a damaged lineage file warns and goes on", "gz_damage" in blk
+              and "SOURMASH_NOTE[\"lineage\"]" in blk and "except Exception" in blk, blk[:200])
+        call = src[src.index("        try:\n            sm_hits = run_sourmash("):]
+        check("pipeline: the species-ID step can never fail the sample",
+              "sourmash_error.log" in call[:900] and "sm_hits = []" in call[:900])
+
         # reports
         import wgs_customer_report as WC
         sv = WC.svg_hbars(["Pseudomonas aeruginosa", "Pseudomonas paraeruginosa", "Pseudomonas fluorescens"],

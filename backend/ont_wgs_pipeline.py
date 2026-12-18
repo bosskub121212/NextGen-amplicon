@@ -71,6 +71,7 @@ import sys
 import time
 import urllib.request
 import zipfile
+import zlib
 from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -1332,6 +1333,35 @@ def zip_damage(path: Path, sample: int = 0) -> str:
     return out
 
 
+def gz_damage(path: Path) -> str:
+    """"" when a .gz / plain table reads, else what is wrong (v2.73.1). A download that answered with an
+    error page instead of the file leaves HTML on disk under the right name: gzip then stops the whole
+    sample with "Not a gzipped file (b'\\n<')"."""
+    try:
+        st = path.stat()
+    except OSError as e:
+        return f"unreadable ({e})"
+    key = ("gz", str(path), st.st_size, int(st.st_mtime))
+    if key in _ZIP_CHECKED:
+        return _ZIP_CHECKED[key]
+    out = ""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4)
+        if str(path).endswith(".gz") and head[:2] != b"\x1f\x8b":
+            out = ("the file is not gzip — it looks like " + ("a web page (an error page was saved "
+                   "instead of the database)" if head.lstrip()[:1] == b"<" else f"it starts with {head!r}"))
+        elif st.st_size < 64:
+            out = f"the file is only {st.st_size:,} bytes"
+        elif str(path).endswith(".gz"):
+            with gzip.open(path, "rb") as fh:
+                fh.read(65536)
+    except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as e:
+        out = f"{type(e).__name__}: {e}"
+    _ZIP_CHECKED[key] = out
+    return out
+
+
 def _log_tail(logf: Path, n: int = 4) -> str:
     try:
         lines = [x.strip() for x in logf.read_text(errors="replace").splitlines() if x.strip()]
@@ -1392,7 +1422,21 @@ def run_sourmash(asm: Path, sdir: Path, db: str, lineages: str, threads: int,
         acc = (r.get("name") or "").split(" ")[0]
         r["_acc"] = re.sub(r"^(RS_|GB_)", "", acc)
         idents.add(r["_acc"])
-    lin = load_lineages(Path(lineages), idents) if lineages else {}
+    lin = {}
+    if lineages:
+        why = gz_damage(Path(lineages))          # v2.73.1: a damaged lineage file must not fail the sample
+        if why:
+            warn(f"GTDB lineage file {Path(lineages).name} cannot be read ({why}) — the GTDB species names are "
+                 "missing from this run; download it again (setup_wgs.sh --dbs-only) or copy it from another "
+                 "machine")
+            SOURMASH_NOTE["lineage"] = f"the GTDB lineage file {Path(lineages).name} cannot be read: {why}"
+        else:
+            try:
+                lin = load_lineages(Path(lineages), idents)
+            except Exception as e:
+                warn(f"GTDB lineage file {Path(lineages).name} could not be read ({type(e).__name__}: {e}) — "
+                     "the GTDB species names are missing from this run")
+                SOURMASH_NOTE["lineage"] = f"the GTDB lineage file could not be read: {type(e).__name__}: {e}"
     hits = []
     for rank, r in enumerate(rows, 1):
         ani = fnum(pick(r, "match_containment_ani", "average_containment_ani"))
@@ -2564,13 +2608,23 @@ def process_sample(g: dict, args, dbp: dict, work_root: Path, out_root: Path,
     else:
         # ── 6. species ID ────────────────────────────────────────────────────────
         P(0.72, "Species identification (sourmash / GTDB)")
-        sm_hits = run_sourmash(asm, sdir, dbp.get("gtdb_sourmash", ""),
-                               dbp.get("gtdb_lineages", ""), args.threads, logs / "sourmash.log",
-                               cache=wdir / ".cache")
+        try:
+            sm_hits = run_sourmash(asm, sdir, dbp.get("gtdb_sourmash", ""),
+                                   dbp.get("gtdb_lineages", ""), args.threads, logs / "sourmash.log",
+                                   cache=wdir / ".cache")
+        except Exception as e:                   # v2.73.1: a broken database never fails the sample
+            import traceback as _tb
+            (logs / "sourmash_error.log").write_text(_tb.format_exc())
+            warn(f"[{S}] genome-based species ID failed: {type(e).__name__}: {e} "
+                 "(see logs/sourmash_error.log) — the run continues without GTDB")
+            SOURMASH_NOTE["note"] = f"sourmash step failed: {type(e).__name__}: {e}"
+            sm_hits = []
         res["sourmash"] = sm_hits[:10]
         shutil.rmtree(sdir / "contig_taxonomy", ignore_errors=True)       # never a profile of an earlier run
         if not sm_hits:
             res["sourmash_note"] = SOURMASH_NOTE.get("note") or "no GTDB genome shares enough k-mers with the assembly"
+        elif SOURMASH_NOTE.get("lineage"):       # hits, but without GTDB names
+            res["sourmash_note"] = SOURMASH_NOTE["lineage"]
             # v2.72: the assembly's composition from the read-taxonomy Centrifuger database instead
             try:
                 import readtax as _RT
