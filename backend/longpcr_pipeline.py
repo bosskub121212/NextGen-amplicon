@@ -313,6 +313,8 @@ def discover(input_dir: Path, default_set: str) -> list:
         seen.add(key)
         st = sets.setdefault(sname, {"name": sname, "form": form, "samples": {}})
         st["samples"].setdefault(sample, []).append(f)
+    for st in sets.values():                        # R1 + R2 (paired short reads) are one sample
+        st["paired"] = pair_mates(st["samples"])
     out = []
     for sname in sorted(sets):
         st = sets[sname]
@@ -323,11 +325,32 @@ def discover(input_dir: Path, default_set: str) -> list:
             meta = info.get(s) or byn.get(_norm(s)) or {}
             if st["form"] and not meta:
                 warn(f"[{sname}] {s}: not in the request form {st['form']['file']} — target size from the reads")
-            samples.append({"name": s, "files": st["samples"][s], "species": meta.get("species", ""),
+            samples.append({"name": s, "files": st["samples"][s], "paired": s in st["paired"], "species": meta.get("species", ""),
                             "sizes": meta.get("sizes", []), "raw_size": meta.get("raw_size", ""),
                             "in_form": bool(meta)})
         out.append({"name": sname, "form": (st["form"] or {}).get("file", ""), "samples": samples})
     return out
+
+
+_MATE = re.compile(r"^(.+?)[._-](?:R)?([12])(?:[._-]0*1)?$", re.I)
+
+
+def pair_mates(samples: dict) -> set:
+    """Merge 'X_R1' + 'X_R2' (also X.R1 / X_1 / X_R1_001) into one sample 'X'. Returns the paired names.
+    Two Nanopore chunk files named _1 / _2 of one sample are one sample too, so merging is always right."""
+    mates = defaultdict(dict)
+    for name in list(samples):
+        m = _MATE.match(name)
+        if m:
+            mates[m.group(1)][m.group(2)] = name
+    paired = set()
+    for base, mm in mates.items():
+        if set(mm) == {"1", "2"} and base not in samples:
+            files = samples.pop(mm["1"]) + samples.pop(mm["2"])
+            samples[base] = files
+            paired.add(base)
+            log(f"  {mm['1']} + {mm['2']}: one sample {base} (read 1 + read 2)")
+    return paired
 
 
 # ── reads and target windows ─────────────────────────────────────────────────
@@ -1006,7 +1029,8 @@ def crispr_sample(S: str, sm: dict, res: dict, a, refs: list, pins: dict, sw: Pa
     mm = tool("minimap2")
     rfa = sw / f"{safe(S)}_wt.fa"
     write_fasta(rfa, [(wname, wseq)])
-    P = LC.profile_reads(rfa, wname, wseq, sm["files"], gi["cut"], a.crispr_window, a.threads, logf, mm)
+    P = LC.profile_reads(rfa, wname, wseq, sm["files"], gi["cut"], a.crispr_window, a.threads, logf, mm,
+                         preset=sm.get("preset", "map-ont"))
     if P is None:
         return {"sample": S, "set": res["set"], "target": wname, "error": "minimap2 failed"}
     out = P.result(dict(gi, guide=guide))
@@ -1052,6 +1076,88 @@ def write_crispr_files(tgt: Path, S: str, c: dict, a=None) -> None:
             (tgt / f"{safe(S)}_CRISPR_{suffix}.svg").write_text(svg)
 
 
+def kmer_contig(files: list, k: int = 31, cap: int = 120_000) -> str:
+    """The amplicon assembled from short reads: the path of the most frequent k-mers, extended both ways
+    while the next k-mer keeps >= 0.4 % of the seed's count (stops at a loop or the product's ends)."""
+    cnt = Counter()
+    n = 0
+    for f in files:
+        for _name, sq, _q, _h in read_fastq(f):
+            n += 1
+            if n > cap:
+                break
+            sq = sq.upper()
+            for j in range(len(sq) - k + 1):
+                km = sq[j:j + k]
+                if "N" in km:
+                    continue
+                r = rc(km)
+                cnt[km if km < r else r] += 1
+    if not cnt:
+        return ""
+
+    def c(km):
+        r = rc(km)
+        return cnt.get(km if km < r else r, 0)
+    seed = max(cnt, key=cnt.get)
+    thr = max(3, cnt[seed] * 0.004)
+
+    def extend(sq):
+        seen = {sq[-k:]}
+        while len(sq) < 50_000:
+            last = sq[-k + 1:]
+            best = max("ACGT", key=lambda b: c(last + b))
+            if c(last + best) < thr or (last + best) in seen:
+                break
+            seen.add(last + best)
+            sq += best
+        return sq
+    right = extend(seed)
+    left = extend(rc(seed))
+    return rc(left)[:-k] + right
+
+
+def short_amplicon(S: str, sm: dict, a, sw: Path, logf: Path, refs: list, pins: dict, res: dict, n_reads: int) -> dict:
+    """Short reads (Illumina / MGI): no read-length peak to work from. The amplicon is the wild-type
+    reference region the reads cover (its pileup majority = the sample's consensus), or, without a
+    reference, the amplicon assembled from the reads."""
+    chrom = f"{S}_Amplicon_consensus"
+    tr = {"target": "Amplicon", "expected": sm.get("raw_size") or "", "peak": 0, "assigned": n_reads,
+          "of_size": n_reads, "flags": [], "chrom": chrom, "groups": []}
+    cons = ""
+    if refs:
+        g = LC.guide_for(a.guide, S) if getattr(a, "crispr", "off") == "on" else ""
+        wname, wseq = crispr_reference(refs, pins, S, res, g, a)
+        rf = sw / f"{safe(S)}_wtfull.fa"
+        write_fasta(rf, [(wname, wseq)])
+        piles = align(rf, sm["files"], {wname: wseq}, a.threads, logf, preset="sr") or {}
+        P = piles.get(wname)
+        if P is not None and P.reads:
+            dep = [P.depth(i) for i in range(len(wseq))]
+            mx = max(dep)
+            lo = next(i for i, d in enumerate(dep) if d >= max(3, 0.003 * mx)) if mx else 0
+            hi = len(dep) - next(i for i, d in enumerate(reversed(dep)) if d >= max(3, 0.003 * mx)) if mx else len(dep)
+            sub = wseq[lo:hi] if hi - lo >= 50 else wseq
+            rf2 = sw / f"{safe(S)}_wtregion.fa"
+            write_fasta(rf2, [("wt", sub)])
+            p2 = (align(rf2, sm["files"], {"wt": sub}, a.threads, logf, preset="sr") or {}).get("wt")
+            if p2 is not None and p2.reads:
+                cons, _n = majority_consensus(p2)
+                log(f"  [{S}] short reads: amplicon = {wname}:{lo + 1}-{hi} ({len(sub)} bp) covered by the reads; "
+                    f"consensus {len(cons)} bp")
+        if not cons:
+            log(f"  [{S}] short reads did not map to the reference {wname} — the amplicon is assembled from the reads")
+    if not cons:
+        cons = kmer_contig(sm["files"])
+        if cons:
+            log(f"  [{S}] short reads: amplicon assembled from the reads ({len(cons)} bp)")
+    if len(cons) < 50:
+        tr["flags"].append(("NO_TARGET_READS", "Short reads: no amplicon could be built from the reads — no consensus."))
+        return tr
+    tr.update(consensus=cons, used=n_reads)
+    return tr
+
+
 def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pins: dict, th: dict, model: str,
                    anchors: dict) -> dict:
     S = sm["name"]
@@ -1065,11 +1171,21 @@ def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pin
         warn(f"[{st['name']}/{S}] no reads")
         res["error"] = "NO_READS"
         return res
-    if not sm["sizes"]:
-        log(f"  {S}: no PCR product size in the request form — the main read-length peak is used")
-    targets = find_targets(L, sm["sizes"])
+    short = a.read_type == "short" or (a.read_type == "auto" and res["median_len"] < 400)
+    sm["preset"] = "sr" if short else "map-ont"
+    res["read_type"] = ("Short reads" + (", paired-end" if sm.get("paired") else "")) if short else "Nanopore"
+    if short:
+        log(f"  {S}: short reads (median {res['median_len']:.0f} bp" + (", read 1 + read 2" if sm.get("paired") else "")
+            + ") — the amplicon from the reference / the reads, minimap2 -x sr")
+        targets = []
+    else:
+        if not sm["sizes"]:
+            log(f"  {S}: no PCR product size in the request form — the main read-length peak is used")
+        targets = find_targets(L, sm["sizes"])
+    nL = len(L)
     del L
-    collect_target_reads(sm["files"], targets, a.min_q)
+    if targets:
+        collect_target_reads(sm["files"], targets, a.min_q)
     final_refs = {}
     for t in targets:
         tname = t["name"]
@@ -1125,11 +1241,16 @@ def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pin
         tr["groups"] = gl if len(gl) > 1 else []
         res["targets"].append(tr)
         final_refs[chrom] = cons
+    if short:
+        tr = short_amplicon(S, sm, a, sw, logf, refs, pins, res, nL)
+        res["targets"].append(tr)
+        if tr.get("consensus"):
+            final_refs[tr["chrom"]] = tr["consensus"]
     # depth + per-position: ALL raw reads (the files as received) on every target consensus of the sample
     if final_refs:
         rf = sw / f"{safe(S)}_targets.fa"
         write_fasta(rf, list(final_refs.items()))
-        piles = align(rf, sm["files"], final_refs, a.threads, logf) or {}
+        piles = align(rf, sm["files"], final_refs, a.threads, logf, preset=sm["preset"]) or {}
         if not piles:
             warn(f"[{S}] remapping the reads failed — see {logf}")
         for tr in res["targets"]:
@@ -1160,7 +1281,7 @@ def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pin
             write_fasta(rfa, [(loc, rseq)])
             tr["reference"] = {"name": rname, "region": loc, "offset": off, "identity": ide, "strand": strand,
                                "length": len(rseq), "ref_length": rlen}
-            piles = align(rfa, sm["files"], {loc: rseq}, a.threads, logf)
+            piles = align(rfa, sm["files"], {loc: rseq}, a.threads, logf, preset=sm["preset"])
             if not piles:
                 warn(f"[{S}] reads on reference {rname}: minimap2 failed")
                 continue
@@ -1238,6 +1359,8 @@ FOLDERS
      <Sample>_variants.xlsx         alleles against the sample's own consensus (consensus mode)
      <Sample>_mutations_vs_reference.xlsx / .vcf   mutations against the reference (reference mode)
      <Sample>_Sequence_Groups.xlsx / .fasta        when more than one sequence group was found
+  Short reads (Illumina / MGI, read 1 + read 2 = one sample) are handled too: the amplicon comes from the
+  wild-type reference the reads cover, or is assembled from the reads.
      <Sample>_CRISPR_editing.xlsx                  % insertion / deletion / substitution at the cut site
      <Sample>_CRISPR_*.svg                         the same as figures (open in a browser)
 
@@ -1395,6 +1518,14 @@ def html_report(results: list, a, th: dict, job: str) -> str:
             "both": " Variants are reported against each sample's own consensus and mutations against the "
                     "reference sequence(s) given."}[a.variant_mode] + "</p>",
          "<h2>2. Summary</h2><table><tr>" + "".join(f"<th>{e(h)}</th>" for h in head) + "</tr>"]
+    shorts = [r["sample"] for r in results if str(r.get("read_type", "")).startswith("Short")]
+    if shorts:
+        o.insert(len(o) - 1, "<p><b>Short-read samples</b> (" + e(", ".join(shorts)) + "): Illumina / MGI reads, read 1 and "
+                 "read 2 taken as one sample. With no full-length reads to group, the amplicon is the region of the "
+                 "wild-type reference the reads cover (or, without a reference, the amplicon assembled from the "
+                 "reads); the sample's consensus is the read pileup majority on it, and every alignment used "
+                 "minimap2 -x sr. In the CRISPR analysis a DNA fragment whose two reads both span the window is "
+                 "counted once.</p>")
     for r in rows:
         cells = []
         for h, v in zip(head, r):
@@ -1526,6 +1657,8 @@ def main(argv=None) -> int:
     ap.add_argument("--group_min_frac", type=float, default=0.10)
     ap.add_argument("--group_min_reads", type=int, default=20)
     ap.add_argument("--distinct_id", type=float, default=99.0)
+    ap.add_argument("--read_type", default="auto", choices=["auto", "ont", "short"],
+                    help="auto: short reads (median < 400 bp, e.g. Illumina / MGI 2x150) or Nanopore, per sample")
     ap.add_argument("--crispr", default="auto", choices=["auto", "on", "off"],
                     help="CRISPR editing at the cut site; auto = on when a guide is given")
     ap.add_argument("--guide", default="", help="protospacer (guide) 20 nt: one for the job, or "

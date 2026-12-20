@@ -296,11 +296,14 @@ class Profile:
 def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, window: int,
                   threads: int, logf: Path, minimap2, preset: str = "map-ont",
                   min_mapq: int = 1) -> Profile | None:
-    """minimap2 straight into the classifier (no SAM on disk). reads: path or list of paths."""
+    """minimap2 straight into the classifier (no SAM on disk). reads: path or list of paths (read 1 and
+    read 2 of paired short reads with preset 'sr': minimap2 pairs them, and a fragment whose both mates
+    span the window is counted once)."""
     qs = reads if isinstance(reads, (list, tuple)) else [reads]
     cmd = [str(minimap2.path), "-ax", preset, "-t", str(threads), "--secondary=no", str(ref_fa)] + \
           [str(q) for q in qs]
     P = Profile(ref_seq, cut, window)
+    counted = set()
     logf.parent.mkdir(parents=True, exist_ok=True)
     with open(logf, "a") as lf:
         lf.write(f"\n### {' '.join(cmd)}\n")
@@ -319,7 +322,12 @@ def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, wi
                 continue
             if flag & (4 | 256) or int(f[4]) < min_mapq:
                 continue
+            if flag & 1 and f[0] in counted:          # paired reads: one DNA fragment is counted once
+                continue
+            before = P.spanning
             P.add(int(f[3]) - 1, f[5], f[9].upper())
+            if flag & 1 and P.spanning > before:
+                counted.add(f[0])
         rc_ = p.wait()
     return P if rc_ == 0 else None
 

@@ -2847,6 +2847,7 @@ svg.pm{overflow:visible}
       row("Variants against",    {consensus: "each sample's own consensus", reference: "the reference / wild type",
                                   both: "own consensus + reference"}[p.lpcr_variant_mode] || p.lpcr_variant_mode);
       row("Reference",           p.lpcr_references);
+      if(p.lpcr_read_type && p.lpcr_read_type !== "auto") row("Reads", p.lpcr_read_type === "short" ? "Illumina / MGI short reads (R1 + R2)" : "Oxford Nanopore");
       row("Depth threshold",     (p.lpcr_depth || 100) + "x (mean depth)");
       row("Target reads",        "mean Q ≥ " + (p.lpcr_min_q == null ? 10 : p.lpcr_min_q) + " · medaka " + (p.lpcr_medaka || "auto")
                                  + " · groups at " + (p.lpcr_group_id || 0.96));
@@ -10465,6 +10466,11 @@ svg.pm{overflow:visible}
           + '<option value="reference">a reference / wild type — mutations in reference coordinates (+ VCF)</option>'
           + '<option value="both">both</option></select>'
           + '<span class="note">SNP, insertion and deletion in every mode.</span></div>'
+        + '<div class="f"><label for="lpRt">Reads</label><select id="lpRt">'
+          + '<option value="auto">auto — Nanopore, or short reads when they are under 400 bp</option>'
+          + '<option value="ont">Oxford Nanopore (long reads)</option>'
+          + '<option value="short">Illumina / MGI short reads (paired-end R1 + R2)</option></select>'
+          + '<span class="note">Short reads: R1 and R2 of a sample become one sample; give the wild-type sequence as the reference.</span></div>'
         + '<div class="f wide"><label for="lpRef">Reference (reference mode)</label>'
           + '<textarea id="lpRef" rows="2" class="mono" placeholder="MN908947.3   — or per sample:  L55=MN908947.3; L75=AB000001.1"></textarea>'
           + '<span class="note">NCBI accessions, and/or a FASTA in the input whose file name contains ref / wt. Each target consensus is aligned to the references and the best one is used; '
@@ -10569,6 +10575,7 @@ svg.pm{overflow:visible}
     var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "ONT-LPCR", sequencerType: "ont",
              lpcr_variant_mode: document.getElementById("lpMode").value,
              lpcr_references: (document.getElementById("lpRef").value || "").trim(),
+             lpcr_read_type: document.getElementById("lpRt").value,
              lpcr_guide: (document.getElementById("lpGuide").value || "").trim(),
              lpcr_pam: (document.getElementById("lpPam").value || "NGG").trim() || "NGG",
              lpcr_pam_side: document.getElementById("lpSide").value,
@@ -12722,7 +12729,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.76.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.77.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

@@ -368,6 +368,7 @@ class RunParams(BaseModel):
     lpcr_hp_max:          int   = 5         #   indels in homopolymer runs this long are flagged, not called
     lpcr_group_id:        float = 0.96      # vsearch identity for sequence groups
     # CRISPR/Cas editing at the cut site (v2.74) — needs the unedited (wild-type) sequence as reference
+    lpcr_read_type:       str   = "auto"    # auto | ont | short (Illumina / MGI paired-end, R1 + R2 = one sample)
     lpcr_crispr:          str   = "auto"    # auto (on when a guide is given) | on | off
     lpcr_guide:           str   = ""        # protospacer 20 nt, or 'Sample=ACGT…; Sample=ACGT…'
     lpcr_pam:             str   = "NGG"     # PAM beside the protospacer
@@ -1689,6 +1690,8 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         ]
         if (params.lpcr_references or "").strip():
             cmd += ["--references", params.lpcr_references.strip()]
+        _rt = (params.lpcr_read_type or "auto").lower()
+        cmd += ["--read_type", _rt if _rt in ("auto", "ont", "short") else "auto"]
         _cr = (params.lpcr_crispr or "auto").lower()
         _ps = (params.lpcr_pam_side or "3prime").lower()
         cmd += ["--crispr", _cr if _cr in ("auto", "on", "off") else "auto",

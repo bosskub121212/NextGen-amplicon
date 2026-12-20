@@ -274,6 +274,72 @@ def main():
         D2 = _json.loads((out2 / "longpcr_results.json").read_text())
         check("no guide: the analysis is not run and the report has no CRISPR section",
               not D2.get("crispr") and "CRISPR" not in (out2 / "longpcr_report.html").read_text(encoding="utf-8"))
+
+        # ── short reads (Illumina / MGI 2x150, a fragmented ~490 bp amplicon), as order U2BI-198 ──
+        check("read 1 + read 2 file names become one sample (X_R1/X_R2, X.R1/X.R2, X_1/X_2, X_R1_001)",
+              all(L.pair_mates(d) == {b} and list(d) == [b] for d, b in (
+                  ({"A_R1": [1], "A_R2": [2]}, "A"), ({"B.R1": [1], "B.R2": [2]}, "B"),
+                  ({"C_1": [1], "C_2": [2]}, "C"), ({"D_R1_001": [1], "D_R2_001": [2]}, "D")))
+              and L.pair_mates({"E_R1": [1]}) == set())
+        amp = "".join(rng.choice("ACGT") for _ in range(489))
+        g2 = "".join(rng.choice("ACGT") for _ in range(20))
+        amp = amp[:310] + g2 + "AGG" + amp[333:]
+        c2 = 310 + 20 - 3
+        dl = amp[:c2 - 2] + amp[c2 + 2:]                          # a 4 bp deletion over the cut
+
+        def frags(template, n):
+            out = []
+            for _ in range(n):
+                ln = rng.randint(80, 260)
+                st = rng.randint(0, len(template) - ln)
+                f = template[st:st + ln]
+                f = "".join(b if rng.random() > 0.001 else rng.choice("ACGT".replace(b, "")) for b in f)
+                out.append(f)
+            return out
+
+        def write_pairs(stem, fr):
+            with gzip.open(su / f"{stem}_R1.fastq.gz", "wt") as a1, gzip.open(su / f"{stem}_R2.fastq.gz", "wt") as a2:
+                for i, f in enumerate(fr):
+                    r1, r2 = f[:150], rc(f)[:150]
+                    a1.write(f"@C25:S:{i} 1:L:0:AT\n{r1}\n+\n{'I' * len(r1)}\n")
+                    a2.write(f"@C25:S:{i} 2:L:0:AT\n{r2}\n+\n{'I' * len(r2)}\n")
+        su = tmp / "short"
+        su.mkdir()
+        write_pairs("CTRL", frags(amp, 3000))
+        write_pairs("H40", frags(amp, 1800) + frags(dl, 1200))
+        write_pairs("H90", frags(amp, 360) + frags(dl, 2640))
+        (su / "WT_ref.fasta").write_text(f">WT_amp\n{amp}\n")
+        out3 = tmp / "out3"
+        L.main(["--input", str(su), "--output", str(out3), "--threads", "2", "--medaka", "off",
+                "--job_name", "SHORT", "--references", "WT_amp", "--guide", g2, "--control", "CTRL"])
+        D3 = _json.loads((out3 / "longpcr_results.json").read_text())
+        r3 = {r[1]: dict(zip(D3["crispr_head"], r)) for r in D3["crispr"]}
+        check("short reads: R1 + R2 are one sample each (3 samples, not 6) and every one has an editing row",
+              set(r3) == {"CTRL", "H40", "H90"} and len(D3["rows"]) == 3, (list(r3), len(D3["rows"])))
+        check("short reads: the 4 bp deletion is measured (~40 % and ~88 % of the fragments), the control ~0 %",
+              35 <= float(r3.get("H40", {}).get("Percent_deletion", 0)) <= 46
+              and 83 <= float(r3.get("H90", {}).get("Percent_deletion", 0)) <= 93
+              and float(r3.get("CTRL", {}).get("Percent_deletion", 99)) < 2,
+              {k: r3.get(k, {}).get("Percent_deletion") for k in ("CTRL", "H40", "H90")})
+        s3 = {r[1]: dict(zip(D3["head"], r)) for r in D3["rows"]}
+        check("short reads: the consensus is the amplicon the reads cover (~489 bp WT, 4 bp shorter for the edited one), "
+              "deep coverage passes 100x",
+              484 <= int(s3.get("CTRL", {}).get("Consensus_Length_bp") or 0) <= 489
+              and 480 <= int(s3.get("H90", {}).get("Consensus_Length_bp") or 0) <= 485
+              and int(s3["H90"]["Consensus_Length_bp"]) < int(s3["CTRL"]["Consensus_Length_bp"])
+              and s3.get("CTRL", {}).get("100x_Status") == "PASS",
+              {k: (v.get("Consensus_Length_bp"), v.get("100x_Status")) for k, v in s3.items()})
+        rep3 = (out3 / "longpcr_report.html").read_text(encoding="utf-8")
+        check("short reads: the report says how short reads were handled", "Short-read samples" in rep3)
+        # no reference: the amplicon is assembled from the reads
+        out4 = tmp / "out4"
+        (su / "WT_ref.fasta").unlink()
+        L.main(["--input", str(su), "--output", str(out4), "--threads", "2", "--medaka", "off", "--job_name", "NOREF"])
+        D4 = _json.loads((out4 / "longpcr_results.json").read_text())
+        s4 = {r[1]: dict(zip(D4["head"], r)) for r in D4["rows"]}
+        check("short reads, no reference: the amplicon is assembled from the reads (489 bp) and passes depth",
+              486 <= int(s4.get("CTRL", {}).get("Consensus_Length_bp") or 0) <= 489 and s4.get("CTRL", {}).get("100x_Status") == "PASS",
+              {k: (v.get("Consensus_Length_bp"), v.get("100x_Status")) for k, v in s4.items()})
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
