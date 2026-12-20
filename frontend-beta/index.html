@@ -680,7 +680,6 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 /* ── HOME (desktop program): the pipelines as a slowly turning network ── */
 .homebtn{margin-bottom:8px}
 .homebtn[aria-current="true"]{border-color:var(--accent);color:var(--accent)}
-:root.on-home .work{padding:0;overflow:hidden}
 .home{position:relative;height:100%;min-height:520px;display:grid;grid-template-columns:minmax(0,1fr) 390px;
   --hub:var(--accent);--hub2:#d4917a;--hubbg:transparent;background:var(--hubbg)}
 :root:not([data-skin]) .home{--hub:#41aab4;--hub2:#8fc3c8;--hubbg:radial-gradient(900px 600px at 45% 55%,#11343a,transparent 70%),#0d1315;color:#e7eef0}
@@ -998,6 +997,158 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 :root[data-skin="nebula"] #ngLoad .planet .orb{transform-origin:39px 39px;animation:ngSpin 2.4s linear infinite}
 :root[data-skin="nebula"] #ngLoad .bar2{background:rgba(124,58,237,.15)}
 :root[data-skin="nebula"] #ngLoad .bar2 i{background:var(--nb-grad)}
+/* ══ v2.75 — the modern shell (every look: Original light / dark, Orbit, Classic indigo, Nebula) ══
+   The shape lives here, the colours stay with each look: a floating rounded rail, soft cards, rounded
+   pills and buttons, a soft glow behind the page. Radius and shadow are variables, set per look. */
+:root{--r:10px;--rc:16px;--gap:14px;
+  --shc:0 1px 2px rgba(16,24,40,.05),0 10px 28px -16px rgba(16,24,40,.24)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --shc:0 1px 2px rgba(0,0,0,.35),0 16px 36px -20px rgba(0,0,0,.75)}}
+:root[data-theme="dark"]{--shc:0 1px 2px rgba(0,0,0,.35),0 16px 36px -20px rgba(0,0,0,.75)}
+:root[data-skin="orbit"]{--r:6px;--rc:10px;--shc:0 18px 40px -26px rgba(0,0,0,.95),0 0 0 1px rgba(255,90,38,.03)}
+:root[data-skin="indigo"]{--r:10px;--rc:16px;--shc:0 1px 3px rgba(30,27,75,.06),0 14px 32px -20px rgba(49,46,129,.38)}
+:root[data-skin="nebula"]{--rc:16px;--shc:var(--nb-shadow)}
+/* the page: a soft glow of the accent (Orbit and Nebula keep their own skies) */
+:root:not([data-skin]) body{background:
+  radial-gradient(1100px 640px at 100% -12%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 62%),
+  radial-gradient(900px 620px at -12% 112%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 60%),
+  var(--bg);background-attachment:fixed}
+:root[data-skin="indigo"] body{background:
+  radial-gradient(1100px 640px at 100% -12%,rgba(99,102,241,.14),transparent 62%),
+  radial-gradient(900px 620px at -12% 112%,rgba(34,211,238,.10),transparent 60%),var(--bg);background-attachment:fixed}
+:root:not([data-skin]) .hdr{background:transparent;border-bottom-color:transparent}
+/* the rail floats */
+.body{gap:var(--gap);padding:2px var(--gap) var(--gap)}
+.nav{border:1px solid var(--line);border-radius:calc(var(--rc) + 4px);box-shadow:var(--shc);padding:12px 10px 10px}
+:root[data-skin="indigo"] .nav{border-color:transparent}
+:root[data-skin="nebula"] .nav{border:1px solid var(--nb-edge)}
+:root[data-skin="indigo"] .hdr{border-radius:0 0 calc(var(--rc) + 4px) calc(var(--rc) + 4px);margin:0 var(--gap) var(--gap)}
+:root[data-skin="orbit"] .body,:root[data-skin="nebula"] .body{padding-top:var(--gap)}
+/* inner pieces that sit at a card's bottom edge follow the card's corner */
+.pre,.advbody,.pdfbox,.log,.errbox{border-bottom-left-radius:calc(var(--rc) - 1px);border-bottom-right-radius:calc(var(--rc) - 1px)}
+.work{padding:6px 8px 40px 6px}
+@media (max-width:860px){.work{padding:12px}}
+/* pills, buttons, cards */
+.newjob{border-radius:12px;padding:11px 13px;box-shadow:0 10px 22px -14px color-mix(in srgb,var(--accent) 90%,transparent)}
+.pipe{border-radius:10px;padding:7px 10px}
+.navbtn{border-radius:12px;padding:10px 12px}
+.lic{border-radius:12px}
+.btn{border-radius:10px;padding:8px 13px}
+.iconbtn{border-radius:10px}
+input[type=text],select{border-radius:10px}
+.panel,.stepgrp{border-radius:var(--rc);box-shadow:var(--shc)}
+:root[data-skin="indigo"] .panel{border-radius:var(--rc);box-shadow:var(--shc)}
+/* the browser has no Less motion switch: the system's reduced-motion setting stills the network's strands */
+@media (prefers-reduced-motion:reduce){html:not(.desktop) .hs path{animation:none}html:not(.desktop) .hs path.spk{display:none}}
+.dk .wt{margin-top:6px;font-size:11.5px;font-weight:600;color:var(--warn)}
+.dk.load .v,.dk.load .dl{color:var(--fg-3)}
+.kpis{border-radius:var(--rc)}
+.job{transition:background-color .15s}
+.pipe.flash{animation:pipeflash 1.1s ease-out}
+@keyframes pipeflash{0%{background:var(--accent-soft);box-shadow:0 0 0 3px var(--accent-line)}100%{box-shadow:0 0 0 0 transparent}}
+:root.calm .pipe.flash{animation:none}
+
+/* ══ v2.75 — Home: the dashboard ═══════════════════════════════════════════ */
+.dash{display:flex;flex-direction:column;gap:var(--gap);max-width:1680px;padding-top:4px}
+.dhead{display:flex;align-items:flex-end;gap:14px 18px;flex-wrap:wrap;padding:2px 2px 0}
+.dhead .hi{margin:0;font-size:29px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
+.dhead .hi em{font-style:normal;color:var(--accent)}
+.dhead .when{margin-top:4px;font-size:12.5px;color:var(--fg-2)}
+.dhead .acts{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.dkpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--gap)}
+.dk{position:relative;padding:14px 16px 12px;min-width:0;overflow:hidden}
+.dk .lb{display:flex;align-items:center;gap:9px;font-size:12px;font-weight:600;color:var(--fg-2)}
+.dk .ic{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;flex:none;
+  background:color-mix(in srgb,currentColor 14%,transparent)}
+.dk .ic svg{width:16px;height:16px}
+.dk.t-run{color:var(--accent)} .dk.t-q{color:var(--warn)} .dk.t-ok{color:var(--ok)} .dk.t-err{color:var(--err)}
+.dk .lb span:not(.ic){color:var(--fg-2)}
+.dk .v{margin-top:10px;font-size:31px;font-weight:650;letter-spacing:-.025em;line-height:1.05;color:var(--fg);
+  font-variant-numeric:tabular-nums}
+.dk .v small{margin-left:5px;font-size:13px;font-weight:500;color:var(--fg-3);letter-spacing:0}
+.dk .dl{margin-top:4px;font-size:11.5px;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dk .dl b{font-weight:600}
+.dk .dl .gd{color:var(--ok)} .dk .dl .bd{color:var(--err)}
+.dk .qs{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.dk .qs span{max-width:100%;padding:3px 9px;border-radius:99px;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  background:color-mix(in srgb,currentColor 12%,transparent)}
+.dk .spark{display:block;width:100%;height:34px;margin-top:8px}
+.spark .ln{fill:none;stroke:currentColor;stroke-width:1.7;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.spark .ar{fill:currentColor;opacity:.13}
+.dk .wk{display:flex;gap:4px;margin-top:12px;height:8px}
+.dk .wk i{flex:1;border-radius:99px;background:color-mix(in srgb,currentColor 16%,transparent)}
+.dk .wk i.on{background:currentColor}
+.dgrid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--gap);align-items:stretch}
+.dcard{min-width:0;display:flex;flex-direction:column}
+.dcard.dwide{grid-column:1/-1}
+.dcard .sechdr{padding:13px 16px}
+.dcard .sechdr .lnk{margin-left:auto;border:0;background:none;padding:0;font-size:12px;font-weight:600;color:var(--accent)}
+.dbody{padding:12px 16px 14px;flex:1;min-width:0}
+.dsvg{display:block;width:100%;height:auto;overflow:visible}
+.dsvg .gl{stroke:var(--line);stroke-width:1}
+.dsvg text{fill:var(--fg-2);font-family:var(--sans);font-size:10.5px}
+.dsvg .c-ok{fill:var(--accent)} .dsvg .c-err{fill:var(--err)}
+.dsvg .c-ok,.dsvg .c-err{transition:opacity .15s}
+.dsvg g.day:hover .c-ok,.dsvg g.day:hover .c-err{opacity:.75}
+.dlegend{display:flex;gap:16px;margin-top:6px;font-size:11.5px;color:var(--fg-2)}
+.dlegend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.dmach{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;align-items:start}
+.gauge{display:block;width:100%;max-width:170px;margin:0 auto;height:auto}
+.gauge .bg{fill:none;stroke:var(--surface-2);stroke-width:11;stroke-linecap:round}
+.gauge .fg{fill:none;stroke:var(--accent);stroke-width:11;stroke-linecap:round;transition:stroke-dasharray .6s}
+.gauge .fg.b{stroke:var(--acc2,var(--ok))}
+.gauge .fg.hot{stroke:var(--warn)} .gauge .fg.full{stroke:var(--err)}
+.gauge text{font-family:var(--sans);text-anchor:middle}
+.gauge .gv{fill:var(--fg);font-size:21px;font-weight:650}
+.gauge .gl2{fill:var(--fg-3);font-size:10.5px}
+.dfacts{grid-column:1/-1;display:flex;flex-direction:column;gap:0;margin-top:4px;border-top:1px solid var(--line)}
+.dfacts div{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
+.dfacts div:last-child{border-bottom:0}
+.dfacts b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+.drow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:11px;align-items:center;padding:10px 16px;
+  border-bottom:1px solid var(--line);cursor:pointer;transition:background-color .15s}
+.drow:last-child{border-bottom:0}
+.drow:hover{background:var(--surface-3)}
+.drow .nm{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drow .mt{font-size:11.5px;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drow .rt{font-size:11.5px;color:var(--fg-2);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.drow .rt .bar{width:74px;margin:5px 0 0 auto}
+.dempty{padding:22px 16px;font-size:12.5px;color:var(--fg-2);text-align:center}
+.dbars{display:flex;flex-direction:column;gap:9px}
+.dbar{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr) 44px;gap:12px;align-items:center;font-size:12.5px}
+.dbar .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg)}
+.dbar .tr{height:9px;border-radius:99px;background:var(--surface-2);overflow:hidden}
+.dbar .tr i{display:block;height:100%;border-radius:99px;
+  background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 45%,var(--acc2,var(--accent-line))))}
+.dbar .n{text-align:right;color:var(--fg-2);font-variant-numeric:tabular-nums}
+:root[data-skin="nebula"] .dbar .tr i{background:var(--nb-grad)}
+:root[data-skin="orbit"] .dbar .tr i{box-shadow:0 0 10px rgba(255,90,38,.5)}
+:root[data-skin="nebula"] .dhead .hi em{background:var(--nb-grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+:root[data-skin="orbit"] .dhead .hi{font-weight:500}
+:root[data-skin="orbit"] .dk .v{font-weight:500}
+/* the pipeline network as a card */
+.dhelix{padding:0;overflow:hidden}
+/* the helix runs the whole card; the words float over its right side (no panel, no dividing line) */
+.home.homecard{display:block;position:relative;aspect-ratio:2/1;height:auto;min-height:420px;max-height:620px;border-radius:inherit}
+.homecard .homestage{position:absolute;inset:0}
+.homecard .homeside,:root[data-skin] .homecard .homeside{position:absolute;top:0;right:0;bottom:0;width:min(400px,42%);z-index:3;
+  display:block;overflow:hidden;background:none;border:0;pointer-events:none;
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+.homecard .homeside .homehead,:root[data-skin] .homecard .homeside .homehead{padding:22px 26px 6px;border:0}
+.homecard .homeside .homehead h2{font-size:28px}
+.homecard .homeside .homeinfo{padding:10px 26px 20px}
+.homecard .homeinfo li,:root[data-skin] .homecard .homeinfo li{border-bottom:0;padding:5px 0 5px 38px}
+.homecard .homeinfo li::before{top:3px}
+.homecard .homeside .go{pointer-events:auto}
+/* legibility over the strands: a soft shadow under the letters only */
+.homecard .homeside{text-shadow:0 1px 2px rgba(0,0,0,.85),0 0 14px rgba(0,0,0,.65)}
+:root[data-skin="nebula"] .homecard .homeside{text-shadow:0 1px 2px rgba(255,255,255,.9),0 0 14px rgba(236,228,252,.95)}
+:root[data-skin="nebula"] .homecard .homehead h2 em{text-shadow:none;filter:drop-shadow(0 0 8px rgba(255,255,255,.85))}
+
+@media (max-width:1240px){.dgrid{grid-template-columns:minmax(0,1fr)}.dkpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){.homecard .homeside,:root[data-skin] .homecard .homeside{display:none}
+  .dkpis{grid-template-columns:minmax(0,1fr)}}
+
 </style>
 
 
@@ -1887,15 +2038,14 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       });
     });
 
-    if(note) note.innerHTML = '<div class="note"><b>Why this is the first screen.</b> '
-      + 'You spend more time watching and comparing runs than starting them. Starting a job is one button '
-      + 'away, top left.</div>';
+    if(note) note.innerHTML = '';
   }
 
   function refreshJobs(){
     return api("/jobs").then(function(d){
       STATE.jobs = Array.isArray(d.jobs) ? d.jobs : [];
       STATE.maxWorkers = d.max_workers;
+      STATE.jobsLoaded = true;
       var qc = document.getElementById("queueCount");
       if(qc) qc.textContent = STATE.jobs.filter(function(j){ return j.status === "queued"; }).length;
       STATE.listErr = null;
@@ -12317,7 +12467,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var cur = nav.querySelector('.pipe[aria-current="true"],.navbtn[aria-current="true"]');
     if(!cur || !cur.offsetParent){ pill.classList.remove("on"); return; }
     var nr = nav.getBoundingClientRect(), cr = cur.getBoundingClientRect();
-    var x = cr.left - nr.left + nav.scrollLeft, y = cr.top - nr.top + nav.scrollTop;
+    var x = cr.left - nr.left - nav.clientLeft + nav.scrollLeft, y = cr.top - nr.top - nav.clientTop + nav.scrollTop;
     if(!pill.classList.contains("on")) pill.style.transition = "none";   /* first time: no flight from 0,0 */
     pill.style.width = cr.width + "px"; pill.style.height = cr.height + "px";
     pill.style.transform = "translate(" + x + "px," + y + "px)";
@@ -12536,7 +12686,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.74.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.75.2";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
@@ -12573,18 +12723,267 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(info && !document.querySelector(".homestage.hovering") && !info.querySelector("[data-home-go]")) homeInfo(null);
   }
 
+  /* ══ Home: the dashboard (v2.75) ═════════════════════════════════════════════
+     A greeting, four KPI cards, runs per day, this machine, the pipeline network (3D in the desktop
+     program, the 2D network elsewhere) as one card, recent runs and pipelines used. Everything comes
+     from /jobs and /system-stats, refreshed every 4 s; a part is rewritten only when what it shows
+     changed, so nothing flickers and the network card is never rebuilt. */
+  var DASH = {stats:null, keys:{}};
+  var DASH_IC = {
+    run:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 4l12 8-12 8z"/></svg>',
+    q:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    ok:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    err:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 8v5M12 16.5v.5"/><path d="M10.3 3.9L2.4 18a2 2 0 001.7 3h15.8a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg>'
+  };
+  function dashHello(){
+    var h = new Date().getHours();
+    return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  }
+  function dashPut(id, html){
+    var el = document.getElementById(id);
+    if(!el || DASH.keys[id] === html) return;
+    var fo = document.activeElement, fk = fo && el.contains(fo) && fo.getAttribute && fo.getAttribute("data-job");
+    DASH.keys[id] = html;
+    el.innerHTML = html;
+    if(fk){ var back = el.querySelector('[data-job="' + (window.CSS && CSS.escape ? CSS.escape(fk) : fk) + '"]'); if(back) back.focus(); }
+    if(typeof ngScan === "function") ngScan(el);
+  }
+  /* minutes, not seconds: the list is rewritten only when what it says changes */
+  function dashAgo(ts){
+    if(!ts) return "";
+    var m = Math.floor((Date.now() / 1000 - ts) / 60);
+    if(m < 1) return "just now";
+    if(m < 60) return m + " min ago";
+    var h = Math.floor(m / 60);
+    if(h < 48) return h + " h ago";
+    return Math.floor(h / 24) + " days ago";
+  }
+  function dashDay0(){ var d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; }
+  /* runs that ended on each of the last `days` days (oldest first) and pass `test` */
+  function dashPerDay(days, test){
+    var t0 = dashDay0() - (days - 1) * 86400, out = [];
+    for(var i = 0; i < days; i++) out.push(0);
+    STATE.jobs.forEach(function(j){
+      var t = Number(j.finished_at) || 0;
+      if(!t || !test(j)) return;
+      var k = Math.floor((t - t0) / 86400);
+      if(k >= 0 && k < days) out[k]++;
+    });
+    return out;
+  }
+  function dashEnded(status, from, to){
+    return STATE.jobs.filter(function(j){
+      var t = Number(j.finished_at) || 0;
+      return j.status === status && t >= from && t < to;
+    }).length;
+  }
+  function dashSpark(vals){
+    var mx = Math.max.apply(null, vals.concat([1])), n = vals.length;
+    var pts = vals.map(function(v, i){ return (n > 1 ? i * 100 / (n - 1) : 50).toFixed(1) + "," + (29 - v / mx * 25).toFixed(1); });
+    return '<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">'
+      + '<path class="ar" d="M0,30 L' + pts.join(" L") + ' L100,30 Z"/><polyline class="ln" points="' + pts.join(" ") + '"/></svg>';
+  }
+  function dashDelta(now, before, good){
+    var d = now - before;
+    if(!d) return "same as the 7 days before";
+    var cls = (d > 0) === good ? "gd" : "bd";
+    return '<b class="' + cls + '">' + (d > 0 ? "+" : "−") + Math.abs(d) + '</b> against the 7 days before';
+  }
+  function dashKpi(t, ic, label, value, unit, line, extra){
+    return '<div class="panel dk t-' + t + '"><div class="lb"><span class="ic">' + DASH_IC[ic] + '</span><span>' + esc(label) + '</span></div>'
+      + '<div class="v"><span data-count>' + value + '</span>' + (unit ? '<small>' + esc(unit) + '</small>' : '') + '</div>'
+      + '<div class="dl">' + line + '</div>' + (extra || "") + '</div>';
+  }
+  function dashKpis(){
+    var run = STATE.jobs.filter(function(j){ return j.status === "running"; }),
+        hold = STATE.jobs.filter(function(j){ return j.status === "waiting_checkpoint"; }),
+        q = STATE.jobs.filter(function(j){ return j.status === "queued"; }),
+        now = Date.now() / 1000 + 1, d7 = now - 7 * 86400, d14 = now - 14 * 86400,
+        wk = Number(STATE.maxWorkers) || 0, busy = run.length + hold.length;
+    if(!STATE.jobsLoaded){
+      var msg = STATE.listErr ? '<span style="color:var(--err)">the run list could not be read — ' + esc(STATE.listErr) + '</span>' : "reading the run list…";
+      return [["run", "run", "Running now"], ["q", "q", "In the queue"], ["ok", "ok", "Finished · 7 days"], ["err", "err", "Failed · 7 days"]]
+        .map(function(k){ return '<div class="panel dk load t-' + k[0] + '"><div class="lb"><span class="ic">' + DASH_IC[k[1]] + '</span><span>'
+          + k[2] + '</span></div><div class="v">—</div><div class="dl">' + msg + '</div></div>'; }).join("");
+    }
+    var done = dashEnded("completed", d7, now), doneB = dashEnded("completed", d14, d7),
+        err = dashEnded("error", d7, now), errB = dashEnded("error", d14, d7);
+    var slots = "";
+    for(var i = 0; i < Math.min(Math.max(wk, busy), 12); i++) slots += '<i' + (i < busy ? ' class="on"' : '') + '></i>';
+    return dashKpi("run", "run", "Running now", busy, wk ? "of " + wk + " worker" + (wk === 1 ? "" : "s") : "",
+             run.length ? esc(run.map(function(j){ return (j.job_name || j.job_id) + " " + (Number(j.progress) || 0) + "%"; }).join(" · "))
+                        : (hold.length ? "" : "nothing running"),
+             (hold.length ? '<div class="wt">' + hold.length + ' waiting for you at a checkpoint: '
+                 + esc(hold.map(function(j){ return j.job_name || j.job_id; }).join(", ")) + '</div>' : '')
+             + (slots ? '<div class="wk">' + slots + '</div>' : ''))
+      + dashKpi("q", "q", "In the queue", q.length, "",
+             q.length ? "waiting for a free worker" : "nothing waiting",
+             q.length ? '<div class="qs">' + q.slice(0, 4).map(function(j){ return '<span>' + esc(j.job_name || j.job_id) + '</span>'; }).join("")
+                        + (q.length > 4 ? '<span>+' + (q.length - 4) + '</span>' : '') + '</div>' : "")
+      + dashKpi("ok", "ok", "Finished · 7 days", done, "", dashDelta(done, doneB, true),
+             dashSpark(dashPerDay(14, function(j){ return j.status === "completed"; })))
+      + dashKpi("err", "err", "Failed · 7 days", err, "", dashDelta(err, errB, false),
+             dashSpark(dashPerDay(14, function(j){ return j.status === "error"; })));
+  }
+  function dashDays(){
+    if(!STATE.jobsLoaded) return '<div class="dempty">' + (STATE.listErr ? '<span style="color:var(--err)">The run list could not be read.</span>'
+      : 'Reading the run list…') + '</div>';
+    var n = 14, ok = dashPerDay(n, function(j){ return j.status === "completed"; }),
+        er = dashPerDay(n, function(j){ return j.status === "error"; });
+    var mx = Math.max.apply(null, ok.map(function(v, i){ return v + er[i]; }).concat([1]));
+    var top = mx <= 4 ? 4 : Math.ceil(mx / 4) * 4;
+    var W = 700, H = 210, L = 30, B = 26, T = 8, cw = (W - L) / n, bw = Math.min(30, cw * 0.56), h = H - B - T;
+    var out = ['<svg class="dsvg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Runs per day, last 14 days">'];
+    [0, .5, 1].forEach(function(f){
+      var y = T + h - h * f;
+      out.push('<line class="gl" x1="' + L + '" x2="' + W + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1) + '"/>'
+        + '<text x="' + (L - 7) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' + Math.round(top * f) + '</text>');
+    });
+    var d0 = dashDay0() - (n - 1) * 86400;
+    for(var i = 0; i < n; i++){
+      var x = L + i * cw + (cw - bw) / 2, ho = h * ok[i] / top, he = h * er[i] / top, day = new Date((d0 + i * 86400) * 1000);
+      var lab = day.toLocaleDateString("en-GB", {day:"numeric", month:"short"});
+      out.push('<g class="day"><title>' + esc(lab) + ': ' + ok[i] + ' finished, ' + er[i] + ' failed</title>'
+        + '<rect x="' + (L + i * cw).toFixed(1) + '" y="' + T + '" width="' + cw + '" height="' + h + '" fill="transparent"/>'
+        + (ho ? '<rect class="c-ok" x="' + x.toFixed(1) + '" y="' + (T + h - ho).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + ho.toFixed(1) + '" rx="4"/>' : '')
+        + (he ? '<rect class="c-err" x="' + x.toFixed(1) + '" y="' + (T + h - ho - he).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + he.toFixed(1) + '" rx="4"/>' : '')
+        + ((i % 2 === (n - 1) % 2) ? '<text x="' + (L + i * cw + cw / 2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">'
+            + (i === n - 1 ? "today" : esc(lab)) + '</text>' : '')
+        + '</g>');
+    }
+    out.push('</svg>');
+    var tot = ok.reduce(function(a, b){ return a + b; }, 0), te = er.reduce(function(a, b){ return a + b; }, 0);
+    return out.join("") + '<div class="dlegend"><span><i style="background:var(--accent)"></i>finished · ' + tot + '</span>'
+      + '<span><i style="background:var(--err)"></i>failed · ' + te + '</span></div>';
+  }
+  function dashGauge(pct, label, cls){
+    var ok = typeof pct === "number" && isFinite(pct), p = ok ? Math.max(0, Math.min(100, pct)) : 0;
+    var hot = p >= 90 ? " full" : p >= 75 ? " hot" : "";
+    return '<svg class="gauge" viewBox="0 0 120 74" role="img" aria-label="' + esc(label) + ' ' + (ok ? Math.round(p) + '%' : 'not known') + '">'
+      + '<path class="bg" d="M12 64 A48 48 0 0 1 108 64" pathLength="100"/>'
+      + '<path class="fg ' + (cls || "") + hot + '" d="M12 64 A48 48 0 0 1 108 64" pathLength="100" stroke-dasharray="' + p.toFixed(1) + ' 100"/>'
+      + '<text class="gv" x="60" y="58">' + (ok ? Math.round(p) + '%' : '—') + '</text>'
+      + '<text class="gl2" x="60" y="72">' + esc(label) + '</text></svg>';
+  }
+  function dashMachine(){
+    var s = DASH.stats || {}, run = STATE.jobs.filter(function(j){ return j.status === "running" || j.status === "waiting_checkpoint"; }).length,
+        wk = Number(STATE.maxWorkers) || 0;
+    var ram = s.ram_total_mb ? (s.ram_used_mb / 1024).toFixed(1) + " / " + (s.ram_total_mb / 1024).toFixed(0) + " GB" : "—";
+    return '<div class="dmach">' + dashGauge(s.cpu_pct, "CPU") + dashGauge(s.ram_pct, "Memory", "b")
+      + '<div class="dfacts"><div><span>Workers in use</span><b>' + (STATE.jobsLoaded ? run + (wk ? ' / ' + wk : '') : '—') + '</b></div>'
+      + '<div><span>Memory</span><b>' + ram + '</b></div>'
+      + '<div><span>CPU threads</span><b>' + (MACHINE.cpus || "—") + '</b></div></div></div>';
+  }
+  function pipeOf(j, items){
+    var m = String(j.marker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if(!m) return null;
+    var it = items.filter(function(x){
+      return x.marker.toUpperCase().replace(/[^A-Z0-9]/g, "") === m || x.key.toUpperCase().replace(/[^A-Z0-9]/g, "") === m; })[0];
+    if(!it && m === "ITS") it = items.filter(function(x){ return x.key === "ITS2"; })[0];
+    if(!it && /^18S/.test(m)) it = items.filter(function(x){ return x.key === "18S-nema"; })[0];
+    return it || null;
+  }
+  function dashItems(){
+    var items = [];
+    CATALOG.forEach(function(g){ g.items.forEach(function(it){ items.push(it); }); });
+    return items;
+  }
+  function dashRecent(){
+    var items = dashItems();
+    var js = STATE.jobs.slice().sort(function(a, b){
+      return (Number(b.started_at || b.finished_at) || 0) - (Number(a.started_at || a.finished_at) || 0); }).slice(0, 8);
+    if(!STATE.jobsLoaded) return '<div class="dempty">' + (STATE.listErr ? '<span style="color:var(--err)">The run list could not be read — '
+      + esc(STATE.listErr) + '</span>' : 'Reading the run list…') + '</div>';
+    if(!js.length) return '<div class="dempty">No runs yet — start one from New job.</div>';
+    return js.map(function(j){
+      var k = statusKind(j.status), it = pipeOf(j, items), pct = Number(j.progress) || 0;
+      var right = j.status === "running"
+        ? pct + '%<div class="bar"><i style="width:' + Math.max(2, Math.min(100, pct)) + '%"></i></div>'
+        : esc(statusLabel(j.status)) + '<br>' + esc(dashAgo(j.finished_at || j.started_at));
+      return '<div class="drow" data-job="' + esc(j.job_id) + '" role="link" tabindex="0"><span class="stat ' + k + '"></span>'
+        + '<div style="min-width:0"><div class="nm">' + esc(j.job_name || j.job_id) + '</div>'
+        + '<div class="mt">' + esc(it ? it.label : (j.marker || "")) + (j.owner ? ' · ' + esc(j.owner) : '') + '</div></div>'
+        + '<div class="rt">' + right + '</div></div>';
+    }).join("");
+  }
+  function dashPipes(){
+    var items = dashItems(), from = Date.now() / 1000 - 30 * 86400, n = {};
+    STATE.jobs.forEach(function(j){
+      if((Number(j.started_at) || 0) < from) return;
+      var it = pipeOf(j, items), mk = String(j.marker || "").replace(/[—\-\s]/g, ""), k = it ? it.label : (mk ? j.marker : "Other");
+      n[k] = (n[k] || 0) + 1;
+    });
+    var rows = Object.keys(n).map(function(k){ return [k, n[k]]; }).sort(function(a, b){ return b[1] - a[1]; });
+    if(!rows.length) return '<div class="dempty">' + (STATE.jobsLoaded ? 'No run started in the last 30 days.' : 'Reading the run list…') + '</div>';
+    var mx = rows[0][1];
+    return '<div class="dbars">' + rows.slice(0, 10).map(function(r){
+      return '<div class="dbar"><span class="nm">' + esc(r[0]) + '</span><span class="tr"><i style="width:'
+        + Math.max(3, r[1] / mx * 100).toFixed(1) + '%"></i></span><span class="n">' + r[1] + '</span></div>';
+    }).join("") + '</div>';
+  }
+  function dashPaint(){
+    if(!document.getElementById("dKpis")) return;
+    if(typeof jobCount !== "undefined" && jobCount && !STATE.listErr) jobCount.textContent = STATE.jobs.length;
+    var when = new Date().toLocaleDateString("en-GB", {weekday:"long", day:"numeric", month:"long", year:"numeric"});
+    dashPut("dWhen", esc(when) + (SERVER.enabled && SERVER.nickname ? ' · ' + esc(SERVER.nickname) : '')
+      + (STATE.appVersion ? ' · NextGen-Amplicon v' + esc(STATE.appVersion) : '')
+      + (STATE.listErr ? ' · <span style="color:var(--err)">the run list could not be read</span>' : ''));
+    var who = SERVER.enabled && SERVER.user ? SERVER.user.name : "";
+    dashPut("dHi", dashHello() + (who ? ', <em>' + esc(who) + '</em>' : ''));
+    dashPut("dKpis", dashKpis());
+    dashPut("dDays", dashDays());
+    dashPut("dMach", dashMachine());
+    dashPut("dRecent", dashRecent());
+    dashPut("dPipes", dashPipes());
+  }
+  function dashStats(){
+    return api("/system-stats").then(function(s){ DASH.stats = s; }).catch(function(){ DASH.stats = null; });
+  }
+  function dashNewJob(){
+    var nb = document.getElementById("njBtn"), pipes = document.getElementById("pipes");
+    if(pipes && pipes.hidden && nb) nb.click();
+    var first = document.querySelector("#pipes .pipe:not(.locked)") || document.querySelector("#pipes .pipe");
+    if(!first) return;
+    first.scrollIntoView({block:"nearest"});
+    first.focus();
+    first.classList.remove("flash"); void first.offsetWidth; first.classList.add("flash");
+  }
+
   function renderHome(){
-    homeKey = "";
+    homeKey = ""; DASH.keys = {};
     home3dStop();
-    work.innerHTML = '<div class="home"><div class="homestage" id="homeStage">'
-      + '<svg id="homeSvg" viewBox="-10 -10 1020 1080" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pipelines"></svg></div>'
-      + '<div class="homeside"><div class="homehead"><div class="k">Home</div>'
-      + '<h2>One program. <em>Every pipeline, from reads to report.</em></h2>'
-      + '<p id="homeSub">Point at a pipeline to see what it does — click it to start a run.</p></div>'
-      + '<aside class="homeinfo" id="homeInfo"></aside></div></div>';
+    work.innerHTML = '<div class="dash">'
+      + '<div class="dhead"><div><h2 class="hi" id="dHi"></h2>'
+      + '<div class="when" id="dWhen"></div></div>'
+      + '<div class="acts"><button class="btn" id="dHist" type="button">Project history</button>'
+      + '<button class="btn pri" id="dNew" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M12 5v14M5 12h14"/></svg>New job</button></div></div>'
+      + '<div class="dkpis" id="dKpis"></div>'
+      + '<div class="dgrid">'
+        + '<section class="panel dcard dhelix dwide"><div class="home homecard"><div class="homestage" id="homeStage">'
+          + '<svg id="homeSvg" viewBox="-10 -10 1020 1080" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pipelines"></svg></div>'
+          + '<div class="homeside"><div class="homehead"><div class="k">Pipelines</div>'
+          + '<h2>One program. <em>Every pipeline, from reads to report.</em></h2>'
+          + '<p id="homeSub">Point at a pipeline to see what it does — click it to start a run.</p></div>'
+          + '<aside class="homeinfo" id="homeInfo"></aside></div></div></section>'
+        + '<section class="panel dcard"><div class="sechdr"><h3>Runs per day</h3><span class="hint">last 14 days</span></div><div class="dbody" id="dDays"></div></section>'
+        + '<section class="panel dcard"><div class="sechdr"><h3>This machine</h3><span class="hint">'
+          + esc(SERVER.enabled && SERVER.nickname ? SERVER.nickname : "the analysis computer") + '</span></div><div class="dbody" id="dMach"></div></section>'
+        + '<section class="panel dcard"><div class="sechdr"><h3>Pipelines used</h3><span class="hint">runs started in the last 30 days</span></div>'
+          + '<div class="dbody" id="dPipes"></div></section>'
+        + '<section class="panel dcard"><div class="sechdr"><h3>Recent runs</h3><button class="lnk" id="dAll" type="button">All runs →</button></div>'
+          + '<div id="dRecent"></div></section>'
+      + '</div></div>';
+    document.getElementById("dHist").addEventListener("click", function(){ go({name:"history"}); });
+    document.getElementById("dAll").addEventListener("click", function(){ go({name:"history"}); });
+    document.getElementById("dNew").addEventListener("click", dashNewJob);
+    document.getElementById("dRecent").addEventListener("click", function(ev){
+      var r = ev.target.closest("[data-job]"); if(r) go({name:"job", id:r.getAttribute("data-job")}); });
+    document.getElementById("dRecent").addEventListener("keydown", function(ev){
+      if(ev.key !== "Enter") return; var r = ev.target.closest("[data-job]"); if(r) go({name:"job", id:r.getAttribute("data-job")}); });
     homeInfo(null);
+    dashPaint();
+    var stage = document.getElementById("homeStage");
     if(DESKTOP && !H3D_FAILED && window.WebGLRenderingContext){
-      var stage = document.getElementById("homeStage");
       stage.classList.add("h3d");
       home3dLoad().then(function(M){
         if(STATE.view.name !== "home" || document.getElementById("homeStage") !== stage) return;
@@ -12598,25 +12997,28 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
             H3D = null; H3D_FAILED = true;
             if(STATE.view.name === "home" && document.getElementById("homeStage") === stage){ stage.classList.remove("h3d"); paintHome(); } }});
         home3dState();
-        refreshJobs().then(home3dState);
       }).catch(function(){
         home3dStop();                            /* an error after it started: no 3D left running under the 2D */
         H3D_FAILED = true;                       /* the 2D network from now on */
         if(STATE.view.name === "home" && document.getElementById("homeStage") === stage){
-          stage.classList.remove("h3d"); paintHome(); refreshJobs().then(paintHome);
+          stage.classList.remove("h3d"); paintHome();
         }
       });
-      timer = setInterval(function(){
-        if(STATE.view.name !== "home"){ stopTimer(); home3dStop(); return; }
-        refreshJobs().then(function(){ if(H3D) home3dState(); else if(H3D_FAILED) paintHome(); });
-      }, 4000);
-      return;
+    } else {
+      paintHome();
     }
-    paintHome();
-    refreshJobs().then(paintHome);
+    function tick(){
+      return Promise.all([refreshJobs(), dashStats()]).then(function(){
+        if(STATE.view.name !== "home") return;
+        dashPaint();
+        if(H3D) home3dState();
+        else if(!stage.classList.contains("h3d")) paintHome();
+      });
+    }
+    tick();
     timer = setInterval(function(){
-      if(STATE.view.name !== "home"){ stopTimer(); return; }
-      refreshJobs().then(paintHome);
+      if(STATE.view.name !== "home"){ stopTimer(); home3dStop(); return; }
+      tick();
     }, 4000);
   }
 
@@ -12655,11 +13057,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var run = {};
     STATE.jobs.forEach(function(j){
       if(statusKind(j.status) !== "run") return;
-      var m = String(j.marker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-      var it = items.filter(function(x){
-        return x.marker.toUpperCase().replace(/[^A-Z0-9]/g, "") === m || x.key.toUpperCase().replace(/[^A-Z0-9]/g, "") === m; })[0];
-      if(!it && m === "ITS") it = items.filter(function(x){ return x.key === "ITS2"; })[0];
-      if(!it && /^18S/.test(m)) it = items.filter(function(x){ return x.key === "18S-nema"; })[0];
+      var it = pipeOf(j, items);
       if(it) (run[it.key] = run[it.key] || []).push(j);
     });
     return run;
@@ -12774,10 +13172,12 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(b) go({name:"pipeline", key:b.getAttribute("data-home-go")});
   });
 
-  if(DESKTOP){
-    document.documentElement.classList.add("desktop");
+  (function(){                                   /* v2.75: Home (the dashboard) in the browser too */
     var hbtn = document.getElementById("homeBtn");
     if(hbtn){ hbtn.hidden = false; hbtn.addEventListener("click", function(){ go({name:"home"}); }); }
+  })();
+  if(DESKTOP){
+    document.documentElement.classList.add("desktop");
     var skSaved = "original", moSaved = "";
     try{ skSaved = localStorage.getItem("nga-skin") || "original"; moSaved = localStorage.getItem("nga-motion") || ""; }catch(e){}
     if(moSaved === "reduce") document.documentElement.classList.add("calm");
@@ -12824,13 +13224,13 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
      already says what this UI is; claiming a different version number here
      would be the first thing to mislead someone reading a bug report. */
   api("/version").then(function(v){
-    if(v && v.version) verLine.textContent = "Company Limited · v" + v.version;
+    if(v && v.version){ verLine.textContent = "Company Limited · v" + v.version; STATE.appVersion = v.version; }
     if(v && v.cpus > 0) MACHINE.cpus = v.cpus;
   }).catch(function(){
     verLine.textContent = "Company Limited";
   });
 
-  go(location.hash === "#settings" ? {name:"settings"} : DESKTOP ? {name:"home"} : {name:"history"});
+  go(location.hash === "#settings" ? {name:"settings"} : {name:"home"});
   if(document.documentElement.classList.contains("ngboot")){
     var ngT0 = performance.now(), ngDone = false;
     var ngGo = function(){
