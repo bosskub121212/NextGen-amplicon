@@ -367,6 +367,14 @@ class RunParams(BaseModel):
     lpcr_indel_min_af:    float = 20        #   ALT_AF of insertions / deletions (%)
     lpcr_hp_max:          int   = 5         #   indels in homopolymer runs this long are flagged, not called
     lpcr_group_id:        float = 0.96      # vsearch identity for sequence groups
+    # CRISPR/Cas editing at the cut site (v2.74) — needs the unedited (wild-type) sequence as reference
+    lpcr_crispr:          str   = "auto"    # auto (on when a guide is given) | on | off
+    lpcr_guide:           str   = ""        # protospacer 20 nt, or 'Sample=ACGT…; Sample=ACGT…'
+    lpcr_pam:             str   = "NGG"     # PAM beside the protospacer
+    lpcr_pam_side:        str   = "3prime"  # 3prime = Cas9 (PAM after), 5prime = Cas12a (PAM before)
+    lpcr_cut_offset:      int   = 3         # blunt cut this many bp 5' of the PAM (SpCas9)
+    lpcr_window:          int   = 10        # quantification window: ± bp around the cut
+    lpcr_control:         str   = ""        # unedited control sample name(s); empty = found by name
     # --- Population genomics (SNP), marker "POPGEN" → popgen_pipeline.py ---
     pg_reference:       str   = ""        # FASTA path, a name in databases/popgen_refs/, or NCBI accession GCA_/GCF_
     pg_library:         str   = "wgs"       # wgs | ddrad (RAD-seq / GBS: no duplicate marking)
@@ -1681,6 +1689,19 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         ]
         if (params.lpcr_references or "").strip():
             cmd += ["--references", params.lpcr_references.strip()]
+        _cr = (params.lpcr_crispr or "auto").lower()
+        _ps = (params.lpcr_pam_side or "3prime").lower()
+        cmd += ["--crispr", _cr if _cr in ("auto", "on", "off") else "auto",
+                "--pam_side", _ps if _ps in ("3prime", "5prime") else "3prime",
+                "--pam", re.sub(r"[^ACGTRYSWKMBDHVNacgtryswkmbdhvn]", "", params.lpcr_pam or "NGG") or "NGG",
+                "--cut_offset", str(max(0, min(30, int(3 if params.lpcr_cut_offset is None
+                                                       else params.lpcr_cut_offset)))),
+                "--crispr_window", str(max(1, min(500, int(10 if params.lpcr_window is None
+                                                           else params.lpcr_window))))]
+        if (params.lpcr_guide or "").strip():
+            cmd += ["--guide", params.lpcr_guide.strip()[:4000]]
+        if (params.lpcr_control or "").strip():
+            cmd += ["--control", params.lpcr_control.strip()[:500]]
 
     elif marker == "POPGEN":
         # ── Population genomics (SNP), reference-based — popgen_pipeline.py ─────

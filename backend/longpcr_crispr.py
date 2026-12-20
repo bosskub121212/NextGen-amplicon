@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""CRISPR/Cas editing analysis for the ONT Long-PCR pipeline (v2.74).
+
+For each sample, every read that spans the cut site is compared with the unedited (wild-type)
+sequence and classified, the way CRISPResso does it for short reads:
+
+  % insertion · % deletion · % substitution · % unmodified   (reads, inside the quantification window)
+  indel size distribution, modification by position, nucleotide A/C/G/T/deletion per position,
+  and the most frequent alleles around the cut site.
+
+Two readings of the same reads are reported and they answer different questions:
+  * the event percentages (a read with an insertion and a substitution is counted in both) — how often
+    each kind of event is seen;
+  * the exclusive classification (deletion > insertion > substitution > unmodified, one class per read,
+    adds up to 100 %) — what the figures stack.
+
+The cut site comes from the guide (protospacer): the guide is searched in the reference on both
+strands, the PAM is checked beside it (3' for Cas9, 5' for Cas12a) and the cut is taken cut_offset bp
+from that end. A sample named as the control (unedited) gives the background that is subtracted from
+the others — with ONT reads the raw substitution rate is mostly sequencing error.
+
+Used by longpcr_pipeline.py; nothing here writes outside the paths it is given.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from collections import Counter
+from pathlib import Path
+
+VERSION = "LPCR-CRISPR-1.0"
+IUPAC = {"A": "A", "C": "C", "G": "G", "T": "T", "R": "AG", "Y": "CT", "S": "CG", "W": "AT",
+         "K": "GT", "M": "AC", "B": "CGT", "D": "AGT", "H": "ACT", "V": "ACG", "N": "ACGT"}
+CIG = re.compile(r"(\d+)([MIDNSHP=X])")
+CONTROL_RX = re.compile(r"(?i)(^|[_\-. ])(wt|wild[_\- ]?type|control|ctrl|ctl|unedited|uncut|mock|neg)([_\-. ]|$)")
+MAXP = 60            # positions kept and drawn on each side of the cut
+MAX_ALLELE = 120     # an allele string is cut here (a huge insertion would break the workbook)
+
+
+def rc(s: str) -> str:
+    return s.translate(str.maketrans("ACGTNacgtn", "TGCANtgcan"))[::-1]
+
+
+def parse_per_sample(spec: str) -> tuple:
+    """('ACGT…' for every sample, {sample: 'ACGT…'}) from 'ACGT…' or 'S1=ACGT…; S2=ACGT…'."""
+    default, per = "", {}
+    for tok in re.split(r"[;\n,]+", spec or ""):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            if k.strip():
+                per[k.strip()] = v.strip().upper()
+        else:
+            default = tok.upper()
+    return default, per
+
+
+def guide_for(spec: str, sample: str) -> str:
+    default, per = parse_per_sample(spec)
+    g = per.get(sample, default)
+    return re.sub(r"[^ACGTUacgtu]", "", g or "").upper().replace("U", "T")
+
+
+def pam_matches(seq: str, pam: str) -> bool:
+    if len(seq) < len(pam):
+        return False
+    return all(b in IUPAC.get(p, p) for p, b in zip(pam.upper(), seq.upper()))
+
+
+def find_cuts(ref: str, guide: str, pam: str = "NGG", cut_offset: int = 3,
+              pam_side: str = "3prime") -> list:
+    """Every place the guide sits in the reference, hits with a PAM first.
+
+    3prime (Cas9): 5'-[protospacer][PAM]-3', the blunt cut cut_offset bp 5' of the PAM.
+    5prime (Cas12a): 5'-[PAM][protospacer]-3', the cut cut_offset bp into the protospacer from its
+    PAM-proximal end (Cas12a cuts staggered ~18-23 nt away; the offset is a job field).
+    cut = the reference index the cut falls before (0-based boundary)."""
+    ref, guide = (ref or "").upper(), (guide or "").upper()
+    if not guide or len(guide) < 12 or not ref:
+        return []
+    five = str(pam_side).startswith("5")
+    out = []
+    for strand, q in (("+", guide), ("-", rc(guide))):
+        start = 0
+        while True:
+            i = ref.find(q, start)
+            if i < 0:
+                break
+            start = i + 1
+            j = i + len(q)
+            # the cut is cut_offset bp from the protospacer's PAM-proximal end, away from the PAM
+            if (strand == "+") != five:          # the PAM is on the right of the match in the reference
+                pseq = ref[j:j + len(pam)]
+                if strand == "-":
+                    pseq = rc(pseq)
+                cut = j - cut_offset
+            else:                                 # the PAM is on the left of the match
+                pseq = ref[max(0, i - len(pam)):i]
+                if strand == "-":
+                    pseq = rc(pseq)
+                cut = i + cut_offset
+            out.append({"cut": max(0, min(len(ref), cut)), "strand": strand, "guide_start": i,
+                        "guide_end": j, "pam": pseq, "pam_ok": pam_matches(pseq, pam)})
+    out.sort(key=lambda d: (not d["pam_ok"], d["cut"]))
+    return out
+
+
+def find_cut(ref: str, guide: str, pam: str = "NGG", cut_offset: int = 3,
+             pam_side: str = "3prime") -> dict | None:
+    """The best place for the guide (a hit with the PAM first), with 'hits' = how many were found."""
+    out = find_cuts(ref, guide, pam, cut_offset, pam_side)
+    if not out:
+        return None
+    best = dict(out[0])
+    best["hits"] = len(out)
+    best["other_cuts"] = [d["cut"] + 1 for d in out[1:]]
+    return best
+
+
+# ── per-read classification ──────────────────────────────────────────────────
+class Profile:
+    """Counts of one sample against the unedited reference. Per-position counts are kept for the
+    region around the cut only (the window is always inside it), so a whole-genome reference costs
+    no more than an amplicon."""
+
+    def __init__(self, ref: str, cut: int, window: int):
+        n = len(ref)
+        self.ref, self.cut, self.window = ref, cut, window
+        self.lo = max(0, cut - window)
+        self.hi = min(n - 1, cut + window - 1)     # inclusive
+        span = max(MAXP, window + 5)
+        self.r0 = max(0, cut - span)
+        self.r1 = min(n, cut + span)
+        m = max(0, self.r1 - self.r0)
+        self.n = n
+        self.total = 0            # primary alignments on this reference
+        self.spanning = 0         # reads that cover the whole window (the denominator)
+        self.partial = 0          # reads that reach into the window but do not cover it
+        self.suppl = 0            # supplementary alignments (a read split by a large event)
+        self.unmod = self.ins = self.dele = self.sub = self.indel = self.modified = 0
+        self.only = Counter()     # one class per read: deletion > insertion > substitution > unmodified
+        self.ins_bp = Counter()
+        self.del_bp = Counter()
+        self.net = Counter()
+        self.pos_sub = [0] * m
+        self.pos_ins = [0] * m
+        self.pos_del = [0] * m
+        self.pos_cov = [0] * m
+        self.base = [[0] * 5 for _ in range(m)]    # A C G T del
+        self.alleles = Counter()
+
+    # -- one read -------------------------------------------------------------
+    def add(self, pos0: int, cigar: str, seq: str):
+        """Walk the CIGAR once: collect what happens inside the window and inside the kept region,
+        then commit only if the read spans the whole window (so numerator and denominator agree)."""
+        ref, r0, r1 = self.ref, self.r0, self.r1
+        r, q = pos0, 0
+        subs, inss, dels = [], [], []
+        obs, dobs = [], []                        # (ref pos, base code) and deleted positions, in region
+        for ln, op in CIG.findall(cigar):
+            ln = int(ln)
+            if op in "M=X":
+                a0, a1 = max(r, r0), min(r + ln, r1)
+                for rp in range(a0, a1):
+                    qp = q + (rp - r)
+                    if qp >= len(seq):
+                        break
+                    b = seq[qp]
+                    obs.append((rp, "ACGT".find(b)))
+                    if b != "N" and ref[rp] in "ACGT" and b != ref[rp]:
+                        subs.append(rp)
+                r += ln
+                q += ln
+            elif op == "I":
+                inss.append((r, ln, q))
+                q += ln
+            elif op in "DN":
+                dels.append((r, ln))
+                for rp in range(max(r, r0), min(r + ln, r1)):
+                    dobs.append(rp)
+                r += ln
+            elif op == "S":
+                q += ln
+            # H consumes neither the reference nor SEQ; P consumes neither
+        self.total += 1
+        end = r
+        if not (pos0 <= self.lo and end >= self.hi + 1):
+            if pos0 <= self.hi and end > self.lo:
+                self.partial += 1                 # overlaps the window but does not cover it
+            return
+        self.spanning += 1
+        for rp, c in obs:
+            self.pos_cov[rp - r0] += 1
+            if c >= 0:
+                self.base[rp - r0][c] += 1
+        for rp in dobs:
+            self.pos_cov[rp - r0] += 1
+            self.pos_del[rp - r0] += 1
+            self.base[rp - r0][4] += 1
+        for rp in subs:
+            if r0 <= rp < r1:
+                self.pos_sub[rp - r0] += 1
+        # events inside the window; an insertion at the very start or end of the alignment is an
+        # alignment artefact, not an edit
+        w_ins = [(p, L) for p, L, _qp in inss if self.lo <= p <= self.hi + 1 and pos0 < p < end]
+        w_del = [(p, L) for p, L in dels if p <= self.hi and p + L - 1 >= self.lo]
+        w_sub = [p for p in subs if self.lo <= p <= self.hi]
+        for p, _L in w_ins:
+            if r0 <= p < r1:
+                self.pos_ins[p - r0] += 1
+        ib = sum(L for _p, L in w_ins)
+        db = sum(L for _p, L in w_del)             # the whole deletion, not only its part in the window
+        if w_ins:
+            self.ins += 1
+            self.ins_bp[ib] += 1
+        if w_del:
+            self.dele += 1
+            self.del_bp[db] += 1
+        if w_sub:
+            self.sub += 1
+        if w_ins or w_del:
+            self.indel += 1
+            self.net[ib - db] += 1
+        if w_ins or w_del or w_sub:
+            self.modified += 1
+        else:
+            self.unmod += 1
+        self.only["deletion" if w_del else "insertion" if w_ins else
+                   "substitution" if w_sub else "unmodified"] += 1
+        self.alleles[self._allele(pos0, cigar, seq)] += 1
+
+    def _allele(self, pos0: int, cigar: str, seq: str) -> str:
+        """The window as this read reads it: '-' for a deleted base, inserted bases in lower case."""
+        out, r, q = [], pos0, 0
+        for ln, op in CIG.findall(cigar):
+            ln = int(ln)
+            if op in "M=X":
+                for k in range(max(0, self.lo - r), min(ln, self.hi + 1 - r)):
+                    if q + k < len(seq):
+                        out.append(seq[q + k])
+                r += ln
+                q += ln
+            elif op == "I":
+                if self.lo <= r <= self.hi + 1 and pos0 < r:
+                    out.append(seq[q:q + ln].lower())
+                q += ln
+            elif op in "DN":
+                for k in range(max(0, self.lo - r), min(ln, self.hi + 1 - r)):
+                    out.append("-")
+                r += ln
+            elif op == "S":
+                q += ln
+        a = "".join(out)
+        return a if len(a) <= MAX_ALLELE else f"{a[:MAX_ALLELE]}…(+{len(a) - MAX_ALLELE} bp)"
+
+    # -- result ---------------------------------------------------------------
+    def pct(self, x: int) -> float:
+        return round(100.0 * x / self.spanning, 2) if self.spanning else 0.0
+
+    def allele_type(self, a: str, wt: str) -> str:
+        if "-" in a:
+            return "deletion"
+        if any(c.islower() for c in a):
+            return "insertion"
+        if len(a) == len(wt) and all(x == y or y not in "ACGT" for x, y in zip(a, wt)):
+            return "unmodified"
+        return "substitution"
+
+    def result(self, guide: dict | None, top_alleles: int = 12) -> dict:
+        wt = self.ref[self.lo:self.hi + 1]
+        al = [{"allele": a, "reads": n, "percent": self.pct(n), "type": self.allele_type(a, wt)}
+              for a, n in self.alleles.most_common(top_alleles)]
+        return {
+            "version": VERSION, "cut": self.cut, "window": self.window,
+            "window_start": self.lo + 1, "window_end": self.hi + 1, "wt_window": wt,
+            "pos_start": self.r0, "guide": guide or {},
+            "reads_aligned": self.total, "reads_spanning": self.spanning,
+            "reads_partial": self.partial, "reads_supplementary": self.suppl,
+            "unmodified": self.unmod, "modified": self.modified,
+            "insertion": self.ins, "deletion": self.dele, "substitution": self.sub, "indel": self.indel,
+            "pct_unmodified": self.pct(self.unmod), "pct_modified": self.pct(self.modified),
+            "pct_insertion": self.pct(self.ins), "pct_deletion": self.pct(self.dele),
+            "pct_substitution": self.pct(self.sub), "pct_indel": self.pct(self.indel),
+            "pct_only_deletion": self.pct(self.only["deletion"]),
+            "pct_only_insertion": self.pct(self.only["insertion"]),
+            "pct_only_substitution": self.pct(self.only["substitution"]),
+            "ins_size": sorted(self.ins_bp.items()), "del_size": sorted(self.del_bp.items()),
+            "net_size": sorted(self.net.items()),
+            "pos_sub": self.pos_sub, "pos_ins": self.pos_ins, "pos_del": self.pos_del,
+            "pos_cov": self.pos_cov, "base": self.base, "alleles": al,
+        }
+
+
+def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, window: int,
+                  threads: int, logf: Path, minimap2, preset: str = "map-ont",
+                  min_mapq: int = 1) -> Profile | None:
+    """minimap2 straight into the classifier (no SAM on disk). reads: path or list of paths."""
+    qs = reads if isinstance(reads, (list, tuple)) else [reads]
+    cmd = [str(minimap2.path), "-ax", preset, "-t", str(threads), "--secondary=no", str(ref_fa)] + \
+          [str(q) for q in qs]
+    P = Profile(ref_seq, cut, window)
+    logf.parent.mkdir(parents=True, exist_ok=True)
+    with open(logf, "a") as lf:
+        lf.write(f"\n### {' '.join(cmd)}\n")
+        lf.flush()
+        env = minimap2.env() if hasattr(minimap2, "env") else None
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=lf, env=env, text=True, bufsize=1 << 20)
+        for line in p.stdout:
+            if line.startswith("@"):
+                continue
+            f = line.split("\t", 11)
+            if len(f) < 10 or f[2] != ref_name:
+                continue
+            flag = int(f[1])
+            if flag & 2048:
+                P.suppl += 1
+                continue
+            if flag & (4 | 256) or int(f[4]) < min_mapq:
+                continue
+            P.add(int(f[3]) - 1, f[5], f[9].upper())
+        rc_ = p.wait()
+    return P if rc_ == 0 else None
+
+
+# ── background (an unedited control sample) ──────────────────────────────────
+PCT_KEYS = ("insertion", "deletion", "substitution", "indel", "modified",
+            "only_deletion", "only_insertion", "only_substitution")
+
+
+def is_control(name: str) -> bool:
+    return bool(CONTROL_RX.search(name or ""))
+
+
+def apply_control(rows: list, control_names: set) -> list:
+    """rows: [{'set','sample','target', …result…}]. Adds corrected_* against the control of the same
+    set + target (a control of the same set is used first, else any control of that target).
+    Returns the names of the (set, target) pairs that had more than one control."""
+    ctrl, dup = {}, []
+    for r in rows:
+        if r["sample"] in control_names:
+            k = (r["set"], r["target"])
+            if k in ctrl:
+                dup.append(f"{r['set']}/{r['target']}: {ctrl[k]['sample']} + {r['sample']}")
+                continue                      # the first control of a set + target wins, not the last
+            ctrl[k] = r
+            ctrl.setdefault((None, r["target"]), r)
+    for r in rows:
+        c = ctrl.get((r["set"], r["target"])) or ctrl.get((None, r["target"]))
+        r["is_control"] = r["sample"] in control_names
+        if not c or c is r:
+            continue
+        r["control_sample"] = c["sample"]
+        for k in PCT_KEYS:
+            r[f"corrected_pct_{k}"] = round(max(0.0, r[f"pct_{k}"] - c[f"pct_{k}"]), 2)
+            r[f"background_pct_{k}"] = c[f"pct_{k}"]
+    return dup
+
+
+# ── figures ──────────────────────────────────────────────────────────────────
+INK, MUT, GRID = "#1f2937", "#6b7280", "#e5e7eb"
+COL = {"unmodified": "#9ca3af", "insertion": "#2e8b57", "deletion": "#c0392b", "substitution": "#2f6fb0"}
+
+
+def _esc(s) -> str:
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _label(r: dict, many_sets: bool) -> str:
+    return (f"{r.get('set')} · " if many_sets and r.get("set") else "") + str(r.get("sample", ""))
+
+
+def svg_stacked(rows: list, w: int = 720, corrected: bool = False) -> str:
+    """One bar per sample: each read in one class only (deletion > insertion > substitution >
+    unmodified), so the bar is exactly 100 %."""
+    if not rows:
+        return ""
+    pre = "corrected_pct_only_" if corrected else "pct_only_"
+    many = len({r.get("set") for r in rows}) > 1
+    lab = [_label(r, many) for r in rows]
+    lw = min(230, max(70, int(max(len(x) for x in lab) * 5.8) + 10))
+    rh, pt, pr = 22, 34, 66
+    h = pt + rh * len(rows) + 46
+    W = w - lw - pr
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+         f'font-family="DejaVu Sans" font-size="9"><rect width="{w}" height="{h}" fill="#fff"/>',
+         f'<text x="{w / 2}" y="16" text-anchor="middle" font-size="11" font-weight="bold" fill="{INK}">'
+         + ("Editing per sample (control subtracted)" if corrected else "Editing per sample")
+         + "</text>"]
+    for g in range(0, 101, 20):
+        x = lw + W * g / 100
+        o.append(f'<line x1="{x:.1f}" y1="{pt - 6}" x2="{x:.1f}" y2="{pt + rh * len(rows)}" stroke="{GRID}"/>'
+                 f'<text x="{x:.1f}" y="{pt - 9}" text-anchor="middle" fill="{MUT}" font-size="8">{g}%</text>')
+    for i, r in enumerate(rows):
+        y = pt + i * rh
+        o.append(f'<text x="{lw - 6}" y="{y + rh * 0.68:.1f}" text-anchor="end" fill="{INK}">'
+                 f'{_esc(lab[i])}</text>')
+        if not r.get("reads_spanning"):
+            o.append(f'<rect x="{lw}" y="{y + 3}" width="{W}" height="{rh - 7}" fill="#fff" '
+                     f'stroke="{GRID}"/><text x="{lw + W / 2:.1f}" y="{y + rh * 0.68:.1f}" '
+                     f'text-anchor="middle" fill="{MUT}" font-size="8.5">no read spans the window</text>')
+            continue
+        x = lw
+        parts = [(k, max(0.0, r.get(pre + k, 0.0))) for k in ("deletion", "insertion", "substitution")]
+        tot = min(100.0, sum(v for _k, v in parts))
+        parts.append(("unmodified", max(0.0, 100.0 - tot)))
+        for k, v in parts:
+            bw = W * max(0.0, v) / 100
+            if bw > 0.3:
+                o.append(f'<rect x="{x:.1f}" y="{y + 3}" width="{bw:.1f}" height="{rh - 7}" fill="{COL[k]}"/>')
+            x += bw
+        o.append(f'<text x="{lw + W + 4}" y="{y + rh * 0.68:.1f}" fill="{INK}" font-size="8.5">'
+                 f'{tot:.1f}% mod</text>')
+    yb = pt + rh * len(rows) + 16
+    for i, k in enumerate(("deletion", "insertion", "substitution", "unmodified")):
+        x = lw + i * 120
+        o.append(f'<rect x="{x}" y="{yb}" width="10" height="10" fill="{COL[k]}"/>'
+                 f'<text x="{x + 14}" y="{yb + 9}" fill="{INK}" font-size="8.5">{k}</text>')
+    o.append("</svg>")
+    return "".join(o)
+
+
+def svg_hist(res: dict, w: int = 460, h: int = 200) -> str:
+    """Indel size distribution: net length change per read (negative = deletion). The 80 most
+    frequent sizes are drawn, in size order."""
+    data = [(k, v) for k, v in (res.get("net_size") or []) if k != 0]
+    if not data:
+        return ""
+    data = sorted(sorted(data, key=lambda kv: -kv[1])[:80])
+    pl, pr, pt, pb = 40, 10, 24, 34
+    W, H = w - pl - pr, h - pt - pb
+    mx = max(v for _k, v in data) or 1
+    bw = W / len(data)
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+         f'font-family="DejaVu Sans" font-size="8"><rect width="{w}" height="{h}" fill="#fff"/>',
+         f'<text x="{w / 2}" y="14" text-anchor="middle" font-size="10" font-weight="bold" fill="{INK}">'
+         "Indel size (bp) in the window</text>"]
+    for i, (k, v) in enumerate(data):
+        bh = H * v / mx
+        x = pl + i * bw
+        o.append(f'<rect x="{x + bw * .12:.1f}" y="{pt + H - bh:.1f}" width="{max(1.0, bw * .76):.1f}" '
+                 f'height="{bh:.1f}" fill="{COL["deletion"] if k < 0 else COL["insertion"]}"/>')
+        if len(data) <= 30 or i % max(1, len(data) // 20) == 0:
+            o.append(f'<text x="{x + bw / 2:.1f}" y="{pt + H + 10}" text-anchor="middle" fill="{MUT}">{k:+d}</text>')
+    o.append(f'<line x1="{pl}" y1="{pt + H}" x2="{pl + W}" y2="{pt + H}" stroke="{INK}"/>'
+             f'<text x="{pl - 4}" y="{pt + 6}" text-anchor="end" fill="{MUT}">{mx}</text>'
+             f'<text x="{pl + W / 2}" y="{h - 4}" text-anchor="middle" fill="{INK}">'
+             "net length change per read (bp)</text></svg>")
+    return "".join(o)
+
+
+def svg_positions(res: dict, w: int = 720, h: int = 210) -> str:
+    """Modification by position around the cut site: % of the spanning reads with a substitution,
+    an insertion or a deletion at each reference position."""
+    n = len(res.get("pos_sub") or [])
+    sp = res.get("reads_spanning") or 0
+    if not n or not sp:
+        return ""
+    off = res.get("pos_start", 0)
+    cut = res["cut"]
+    pl, pr, pt, pb = 42, 10, 26, 38
+    W, H = w - pl - pr, h - pt - pb
+    xs = W / max(1, n)
+    series = [("deletion", res["pos_del"]), ("insertion", res["pos_ins"]), ("substitution", res["pos_sub"])]
+    mx = max([100.0 * v / sp for _k, arr in series for v in arr] + [1.0])
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+         f'font-family="DejaVu Sans" font-size="8"><rect width="{w}" height="{h}" fill="#fff"/>',
+         f'<text x="{w / 2}" y="15" text-anchor="middle" font-size="10" font-weight="bold" fill="{INK}">'
+         "Modification by position (% of reads)</text>"]
+    wl, wh = res["window_start"] - 1 - off, res["window_end"] - off
+    x0, x1 = pl + max(0, wl) * xs, pl + min(n, wh) * xs
+    o.append(f'<rect x="{x0:.1f}" y="{pt}" width="{max(1, x1 - x0):.1f}" height="{H}" fill="#fef3c7"/>')
+    for k, arr in series:
+        pts = " ".join(f"{pl + i * xs:.1f},{pt + H - H * (100.0 * v / sp) / mx:.1f}"
+                       for i, v in enumerate(arr))
+        o.append(f'<polyline points="{pts}" fill="none" stroke="{COL[k]}" stroke-width="1.1"/>')
+    xc = pl + (cut - off) * xs
+    o.append(f'<line x1="{xc:.1f}" y1="{pt}" x2="{xc:.1f}" y2="{pt + H}" stroke="#111" stroke-dasharray="3,2"/>'
+             f'<text x="{xc:.1f}" y="{pt - 4}" text-anchor="middle" fill="{INK}" font-size="8">cut</text>')
+    for g in (0, 0.5, 1.0):
+        y = pt + H - H * g
+        o.append(f'<line x1="{pl}" y1="{y:.1f}" x2="{pl + W}" y2="{y:.1f}" stroke="{GRID}"/>'
+                 f'<text x="{pl - 4}" y="{y + 3:.1f}" text-anchor="end" fill="{MUT}">{mx * g:.1f}%</text>')
+    for i, (k, _a) in enumerate(series):
+        x = pl + i * 110
+        o.append(f'<rect x="{x}" y="{h - 14}" width="9" height="9" fill="{COL[k]}"/>'
+                 f'<text x="{x + 13}" y="{h - 6}" fill="{INK}" font-size="8.5">{k}</text>')
+    o.append(f'<text x="{pl + W}" y="{h - 6}" text-anchor="end" fill="{MUT}">reference position '
+             f'{off + 1}-{off + n}</text></svg>')
+    return "".join(o)
+
+
+def svg_nucleotides(res: dict, w: int = 720, h: int = 190, span: int = 20) -> str:
+    """A / C / G / T / deletion per position inside and around the window (stacked %)."""
+    base = res.get("base") or []
+    if not base:
+        return ""
+    off = res.get("pos_start", 0)
+    cut, n = res["cut"], len(base)
+    lo, hi = max(0, cut - span - off), min(n, cut + span - off)
+    if hi <= lo:
+        return ""
+    pl, pr, pt, pb = 34, 10, 26, 40
+    W, H = w - pl - pr, h - pt - pb
+    bw = W / max(1, hi - lo)
+    cols = {"A": "#2e8b57", "C": "#2f6fb0", "G": "#e0a21b", "T": "#c0392b", "-": "#9ca3af"}
+    ref = res.get("ref") or ""
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+         f'font-family="DejaVu Sans" font-size="8"><rect width="{w}" height="{h}" fill="#fff"/>',
+         f'<text x="{w / 2}" y="15" text-anchor="middle" font-size="10" font-weight="bold" fill="{INK}">'
+         "Nucleotide per position around the cut site</text>"]
+    for i in range(lo, hi):
+        tot = sum(base[i]) or 1
+        y = pt
+        x = pl + (i - lo) * bw
+        for k, c in enumerate("ACGT-"):
+            bh = H * base[i][k] / tot
+            if bh > 0.2:
+                o.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{max(.8, bw - .6):.1f}" height="{bh:.1f}" '
+                         f'fill="{cols[c]}"/>')
+            y += bh
+        if bw >= 7:
+            o.append(f'<text x="{x + bw / 2:.1f}" y="{pt + H + 9}" text-anchor="middle" fill="{INK}" '
+                     f'font-size="7.5">{_esc(ref[off + i:off + i + 1])}</text>')
+    xc = pl + (cut - off - lo) * bw
+    o.append(f'<line x1="{xc:.1f}" y1="{pt - 3}" x2="{xc:.1f}" y2="{pt + H + 3}" stroke="#111" '
+             f'stroke-dasharray="3,2"/><text x="{xc:.1f}" y="{pt - 5}" text-anchor="middle" '
+             f'font-size="8" fill="{INK}">cut</text>')
+    for i, c in enumerate("ACGT-"):
+        x = pl + i * 70
+        o.append(f'<rect x="{x}" y="{h - 14}" width="9" height="9" fill="{cols[c]}"/>'
+                 f'<text x="{x + 13}" y="{h - 6}" fill="{INK}" font-size="8.5">'
+                 f'{"deletion" if c == "-" else c}</text>')
+    o.append(f'<text x="{pl + W}" y="{h - 6}" text-anchor="end" fill="{MUT}">positions '
+             f'{off + lo + 1}-{off + hi}</text></svg>')
+    return "".join(o)
+
+
+# ── tables ───────────────────────────────────────────────────────────────────
+SUMMARY_COLS = ["Set", "Sample", "Wild_type", "Guide", "PAM", "Cut_position", "Window",
+                "Reads_aligned", "Reads_spanning", "Percent_modified", "Percent_insertion",
+                "Percent_deletion", "Percent_substitution", "Percent_indel", "Percent_unmodified",
+                "Reads_insertion", "Reads_deletion", "Reads_substitution", "Reads_unmodified",
+                "Control_sample", "Background_percent_indel", "Corrected_percent_indel",
+                "Background_percent_substitution", "Corrected_percent_substitution",
+                "Corrected_percent_modified", "Note"]
+
+
+def note_of(r: dict) -> str:
+    out = []
+    if not r.get("reads_spanning"):
+        out.append("no read spans the window — the percentages are not meaningful")
+    elif r["reads_spanning"] < 100:
+        out.append(f"only {r['reads_spanning']} read(s) span the window — the percentages are indicative")
+    if r.get("reads_partial"):
+        out.append(f"{r['reads_partial']} read(s) reach into the window but do not cover it (not counted)")
+    if r.get("reads_supplementary"):
+        out.append(f"{r['reads_supplementary']} supplementary alignment(s): reads split by a large "
+                   "deletion or rearrangement are not classified")
+    g = r.get("guide") or {}
+    if g.get("hits", 1) > 1:
+        out.append(f"the guide is in the wild type {g['hits']} times (also before position(s) "
+                   + ", ".join(str(x) for x in g.get("other_cuts", [])) + ") — the first was used")
+    if not g.get("pam_ok", True):
+        out.append("no PAM beside the protospacer")
+    return "; ".join(out + ([r["note"]] if r.get("note") else []))
+
+
+def summary_row(r: dict) -> list:
+    g = r.get("guide") or {}
+    return [r.get("set", ""), r.get("sample", ""), r.get("reference", r.get("target", "")),
+            g.get("guide", ""), g.get("pam", ""),
+            "" if r.get("cut") is None else r["cut"] + 1, f"±{r.get('window', '')} bp",
+            r.get("reads_aligned", 0), r.get("reads_spanning", 0),
+            r.get("pct_modified", 0), r.get("pct_insertion", 0), r.get("pct_deletion", 0),
+            r.get("pct_substitution", 0), r.get("pct_indel", 0), r.get("pct_unmodified", 0),
+            r.get("insertion", 0), r.get("deletion", 0), r.get("substitution", 0), r.get("unmodified", 0),
+            r.get("control_sample", ""), r.get("background_pct_indel", ""), r.get("corrected_pct_indel", ""),
+            r.get("background_pct_substitution", ""), r.get("corrected_pct_substitution", ""),
+            r.get("corrected_pct_modified", ""), note_of(r)]
+
+
+def position_rows(r: dict) -> list:
+    """A/C/G/T/deletion counts and the modification rate per reference position, around the cut.
+    The percentages are of the reads that cover that position."""
+    out = [["Position", "Reference_base", "Reads", "A", "C", "G", "T", "Deletion", "Insertion_before",
+            "Percent_substitution", "Percent_deletion", "Percent_insertion"]]
+    off = r.get("pos_start", 0)
+    ref = r.get("ref") or ""
+    for i, b in enumerate(r.get("base") or []):
+        cov = r["pos_cov"][i]
+        if not cov:
+            continue
+        out.append([off + i + 1, ref[off + i:off + i + 1], cov, b[0], b[1], b[2], b[3], b[4],
+                    r["pos_ins"][i],
+                    round(100.0 * r["pos_sub"][i] / cov, 3),
+                    round(100.0 * r["pos_del"][i] / cov, 3),
+                    round(100.0 * r["pos_ins"][i] / cov, 3)])
+    return out
+
+
+def allele_rows(r: dict) -> list:
+    out = [["Allele_in_window", "Type", "Reads", "Percent_of_spanning_reads"]]
+    for a in r.get("alleles") or []:
+        out.append([a["allele"], a["type"], a["reads"], a["percent"]])
+    return out
+
+
+def defs(cut_offset: int = 3, pam_side: str = "3prime") -> list:
+    side = "5\u2032 of the PAM" if str(pam_side).startswith("3") else "into the protospacer from the PAM"
+    return [
+        ["Term", "Meaning"],
+        ["Quantification window", "±W bp around the predicted cut site; only events inside it are counted."],
+        ["Reads spanning", "Reads whose alignment covers the whole window — the denominator of every %."],
+        ["% insertion / deletion / substitution",
+         "Share of the spanning reads with at least one event of that kind inside the window. A read "
+         "with an insertion and a substitution is counted in both, so these can add up to more than "
+         "100 %."],
+        ["% indel", "Share of the spanning reads with an insertion or a deletion — the usual NHEJ "
+                    "editing readout."],
+        ["% modified", "Share with any event (indel or substitution)."],
+        ["% unmodified", "Share identical to the wild-type sequence inside the window."],
+        ["The figures", "One class per read (deletion before insertion before substitution before "
+                        "unmodified), so a bar is exactly 100 %."],
+        ["Corrected %", "The control (unedited) sample's value subtracted; never below 0."],
+        ["Cut position", f"Reference position the cut falls before: {cut_offset} bp {side}."],
+        ["Per position", "Counts at each reference position around the cut; the percentages there are "
+                         "of the reads covering that position."],
+        ["Allele", "The window as the read reads it: '-' = deleted base, lower case = inserted bases."],
+        ["Note", "Nanopore reads carry 1-5 % base error, so a raw % substitution of a few per cent is "
+                 "sequencing error, not editing; read the control-corrected value, and the indel "
+                 "numbers, which are far more robust."],
+    ]
+
+
+DEFS = defs()

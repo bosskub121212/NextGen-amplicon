@@ -372,6 +372,10 @@ def main():
     import test_longpcr_fast                 # ONT Long-PCR target sequencing (simulated reads)
     test_longpcr_fast.main()
     FAILS.extend(test_longpcr_fast.FAILS)
+
+    import test_longpcr_crispr_fast          # CRISPR/Cas editing at the cut site (simulated reads)
+    test_longpcr_crispr_fast.main()
+    FAILS.extend(test_longpcr_crispr_fast.FAILS)
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")

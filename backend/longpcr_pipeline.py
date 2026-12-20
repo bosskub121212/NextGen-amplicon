@@ -45,7 +45,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "LPCR-1.0"
+VERSION = "LPCR-1.1"
 FASTQ_EXTS = (".fastq", ".fq", ".fastq.gz", ".fq.gz")
 FASTA_EXTS = (".fasta", ".fa", ".fna", ".fas", ".fasta.gz", ".fa.gz")
 COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
@@ -53,6 +53,9 @@ WARNINGS: list = []
 
 
 # ── logging / progress (main.py parses "PROGRESS:<pct>|<label>") ─────────────
+import longpcr_crispr as LC
+
+
 def progress(pct: float, label: str):
     print(f"PROGRESS:{int(max(0, min(100, pct)))}|{label}", flush=True)
 
@@ -966,6 +969,89 @@ def strand_vs(a: str, b: str, work: Path, logf: Path) -> str:
     return best[1] if best else ""
 
 
+def crispr_reference(refs: list, pins: dict, sample: str, res: dict, guide: str = "", a=None) -> tuple | None:
+    """The wild-type record the sample's reads are compared with: the reference pinned to the sample,
+    else — when a guide is given — the record that holds the guide (a FASTA of several amplicons is
+    normal), else the one a target consensus matched, else the first reference given."""
+    pin = pins.get(sample, "") or pins.get(_norm(sample), "")
+    if pin:
+        for n, sq in refs:
+            if _norm(n) == _norm(pin) or n.split(".")[0] == pin.split(".")[0]:
+                return n, sq
+    if guide and a is not None:
+        hit = [(n, sq) for n, sq in refs if LC.find_cuts(sq, guide, a.pam, a.cut_offset, a.pam_side)]
+        if len(hit) > 1:
+            warn(f"[{sample}] the guide is in {len(hit)} of the reference records "
+                 f"({', '.join(n for n, _q in hit[:4])}) — the first is used")
+        if hit:
+            return hit[0]
+    named = {(t.get("reference") or {}).get("name") for t in res.get("targets", [])}
+    for n, sq in refs:
+        if n in named:
+            return n, sq
+    return refs[0] if refs else None
+
+
+def crispr_sample(S: str, sm: dict, res: dict, a, refs: list, pins: dict, sw: Path, logf: Path,
+                  guide: str) -> dict:
+    """% insertion / deletion / substitution at the cut site, from ALL the sample's reads against the
+    wild type (not the target-size reads: a read with a large indel is not of target size)."""
+    wt = crispr_reference(refs, pins, S, res, guide, a)
+    if not wt:
+        return {"sample": S, "set": res["set"], "error": "no wild-type reference for this sample"}
+    wname, wseq = wt
+    gi = find_cut_checked(wseq, guide, a)
+    if isinstance(gi, str):
+        return {"sample": S, "set": res["set"], "target": wname, "error": gi}
+    mm = tool("minimap2")
+    rfa = sw / f"{safe(S)}_wt.fa"
+    write_fasta(rfa, [(wname, wseq)])
+    P = LC.profile_reads(rfa, wname, wseq, sm["files"], gi["cut"], a.crispr_window, a.threads, logf, mm)
+    if P is None:
+        return {"sample": S, "set": res["set"], "target": wname, "error": "minimap2 failed"}
+    out = P.result(dict(gi, guide=guide))
+    out.update(sample=S, set=res["set"], target=wname, reference=wname, ref=wseq)
+    if out["reads_spanning"] < 100:
+        out["note"] = (f"only {out['reads_spanning']} read(s) span the window — the percentages are "
+                       "indicative")
+    log(f"  [{S}] CRISPR: cut at {wname}:{gi['cut'] + 1} ({gi['strand']} strand, PAM {gi['pam']}"
+        + ("" if gi["pam_ok"] else ", no PAM next to the guide") + f"), {out['reads_spanning']} reads span "
+        f"±{a.crispr_window} bp — {out['pct_indel']:.2f}% indel, {out['pct_substitution']:.2f}% substitution")
+    return out
+
+
+def find_cut_checked(wseq: str, guide: str, a):
+    gi = LC.find_cut(wseq, guide, a.pam, a.cut_offset, a.pam_side)
+    if not gi:
+        return f"the guide {guide} is in neither strand of the wild-type sequence"
+    if not gi["pam_ok"]:
+        warn(f"guide {guide}: no {a.pam} PAM beside the protospacer (found '{gi['pam']}') — the cut site "
+             "is used as given")
+    if gi["hits"] > 1:
+        warn(f"guide {guide} is in the wild-type sequence {gi['hits']} times (cut before "
+             + ", ".join(str(x) for x in [gi["cut"] + 1] + gi["other_cuts"]) + ") — the first is used")
+    return gi
+
+
+def write_crispr_files(tgt: Path, S: str, c: dict, a=None) -> None:
+    tgt.mkdir(parents=True, exist_ok=True)
+    pos = LC.position_rows(c)
+    alle = LC.allele_rows(c)
+    df = LC.defs(getattr(a, "cut_offset", 3), getattr(a, "pam_side", "3prime"))
+    sp = c.get("reads_spanning") or 1
+    ind = [[k, v, round(100.0 * v / sp, 3)] for k, v in c.get("net_size", []) if k != 0]
+    write_xlsx(tgt / f"{safe(S)}_CRISPR_editing.xlsx", [
+        ("Editing_Summary", LC.SUMMARY_COLS, [LC.summary_row(c)]),
+        ("Per_Position", pos[0], pos[1:]),
+        ("Alleles", alle[0], alle[1:]),
+        ("Indel_Sizes", ["Net_length_change_bp", "Reads", "Percent_of_spanning_reads"], ind),
+        ("Definitions", df[0], df[1:])])
+    for suffix, svg in (("positions", LC.svg_positions(c)), ("nucleotides", LC.svg_nucleotides(c)),
+                        ("indel_sizes", LC.svg_hist(c))):
+        if svg:
+            (tgt / f"{safe(S)}_CRISPR_{suffix}.svg").write_text(svg)
+
+
 def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pins: dict, th: dict, model: str,
                    anchors: dict) -> dict:
     S = sm["name"]
@@ -1086,6 +1172,20 @@ def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pin
             dsr = depth_stats(P, th["depth"])
             tr["reference"]["mean_depth"] = dsr["Mean_depth"]
             tr["reference"]["breadth_1x"] = dsr["Breadth_1x_percent"]
+    # CRISPR/Cas editing at the cut site, against the wild-type (unedited) reference
+    if getattr(a, "crispr", "off") == "on" and refs:
+        g = LC.guide_for(a.guide, S)
+        if g and len([t for t in res["targets"] if t.get("consensus")]) > 1:
+            warn(f"[{S}] {len(res['targets'])} PCR targets but one guide: the CRISPR analysis is done "
+                 "once, on the wild-type record that holds the guide")
+        if not g:
+            warn(f"[{S}] CRISPR analysis: no guide for this sample")
+        else:
+            try:
+                res["crispr"] = crispr_sample(S, sm, res, a, refs, pins, sw, logf, g)
+            except Exception as e:
+                warn(f"[{S}] CRISPR analysis failed: {e}")
+                res["crispr"] = {"sample": S, "set": res["set"], "error": str(e)}
     # QC / population
     for tr in res["targets"]:
         if not tr.get("consensus"):
@@ -1138,6 +1238,8 @@ FOLDERS
      <Sample>_variants.xlsx         alleles against the sample's own consensus (consensus mode)
      <Sample>_mutations_vs_reference.xlsx / .vcf   mutations against the reference (reference mode)
      <Sample>_Sequence_Groups.xlsx / .fasta        when more than one sequence group was found
+     <Sample>_CRISPR_editing.xlsx                  % insertion / deletion / substitution at the cut site
+     <Sample>_CRISPR_*.svg                         the same as figures (open in a browser)
 
 KEY POINTS
   100x_Status: PASS when the target's mean depth (all raw reads remapped) >= {thr}x.
@@ -1257,9 +1359,15 @@ def summary_rows(results: list, a) -> tuple:
 
 def write_summary(p: Path, results: list, a, th: dict):
     head, rows, qc = summary_rows(results, a)
-    write_xlsx(p, [("Summary", head, rows),
-                   ("QC_Review", ["Set", "Sample", "Target", "100x_Status", "QC_Flag", "Detail"], qc),
-                   ("Definitions", ["Item", "Definition"], defs_summary(th))])
+    sheets = [("Summary", head, rows),
+              ("QC_Review", ["Set", "Sample", "Target", "100x_Status", "QC_Flag", "Detail"], qc)]
+    cr = [r["crispr"] for r in results if r.get("crispr") and not r["crispr"].get("error")]
+    if cr:
+        sheets.append(("CRISPR_Editing", LC.SUMMARY_COLS, [LC.summary_row(c) for c in cr]))
+        df = LC.defs(getattr(a, "cut_offset", 3), getattr(a, "pam_side", "3prime"))
+        sheets.append(("CRISPR_Definitions", df[0], df[1:]))
+    sheets.append(("Definitions", ["Item", "Definition"], defs_summary(th)))
+    write_xlsx(p, sheets)
 
 
 def html_report(results: list, a, th: dict, job: str) -> str:
@@ -1330,6 +1438,63 @@ def html_report(results: list, a, th: dict, job: str) -> str:
                 o.append(f"<tr><td>{e(r['sample'])}</td><td>{e(t['target'])}</td><td>{c.get('SNP', 0)}</td>"
                          f"<td>{c.get('INS', 0)}</td><td>{c.get('DEL', 0)}</td><td>{nm}</td></tr>")
         o.append("</table>")
+        sec += 1
+    cr = [r["crispr"] for r in results if r.get("crispr")]
+    ok = [c for c in cr if not c.get("error")]
+    if cr:
+        o.append(f"<h2>{sec}. CRISPR/Cas editing against the wild-type sequence</h2>")
+        sec += 1
+        side = ("5\u2032 of the PAM" if a.pam_side == "3prime" else
+                "into the protospacer from the PAM end")
+        o.append(f"<p>All reads of each sample were mapped to the unedited (wild-type) sequence; the cut "
+                 f"site is {a.cut_offset} bp {side} of the guide given ({e(a.pam)}). Every read that spans "
+                 f"the quantification window (\u00b1{a.crispr_window} bp around the cut) was compared with "
+                 "the wild type and counted as an insertion, a deletion, a substitution or unmodified. In "
+                 "the table a read with more than one kind of event is counted in each, so the columns can "
+                 "add up to more than 100 %; in the figures each read is drawn in one class only "
+                 "(deletion before insertion before substitution), so a bar is exactly 100 %. Every "
+                 "percentage is of the reads that span the window.</p>")
+        if ok:
+            o.append(LC.svg_stacked(ok))
+            edited = [c for c in ok if not c.get("is_control") and c.get("control_sample")]
+            if edited:
+                o.append("<p class='m'>Nanopore reads carry base-calling error, so part of the raw percentage "
+                         "is not editing. The next figure subtracts the unedited control sample.</p>")
+                o.append(LC.svg_stacked(edited, corrected=True))
+            o.append("<table><tr><th>Sample</th><th>Wild type</th><th>Cut</th><th>Reads aligned</th>"
+                     "<th>Reads in window</th><th>% insertion</th><th>% deletion</th><th>% substitution</th>"
+                     "<th>% indel</th><th>% unmodified</th><th>Control-corrected % indel</th><th>Note</th></tr>")
+            dash = "\u2014"
+            for c in ok:
+                o.append(f"<tr><td>{e(c['sample'])}" + (" <span class='m'>(control)</span>" if c.get("is_control") else "")
+                         + f"</td><td>{e(str(c.get('reference', '')))}</td><td>{c['cut'] + 1}</td>"
+                         f"<td>{c['reads_aligned']:,}</td><td>{c['reads_spanning']:,}</td>"
+                         f"<td>{c['pct_insertion']:.2f}</td>"
+                         f"<td>{c['pct_deletion']:.2f}</td><td>{c['pct_substitution']:.2f}</td>"
+                         f"<td>{c['pct_indel']:.2f}</td><td>{c['pct_unmodified']:.2f}</td>"
+                         f"<td>{c.get('corrected_pct_indel', dash)}</td>"
+                         f"<td class='m'>{e(LC.note_of(c))}</td></tr>")
+            o.append("</table>")
+            for c in ok:
+                g = c.get("guide") or {}
+                o.append(f"<h3>{e(c['sample'])}</h3><p class='m'>guide {e(g.get('guide', ''))} "
+                         f"({e(g.get('strand', ''))} strand), PAM {e(g.get('pam', ''))}"
+                         + ("" if g.get("pam_ok", True) else " — no PAM next to the protospacer")
+                         + f", cut before position {c['cut'] + 1}, window {c['window_start']}-{c['window_end']}, "
+                         f"wild type in the window {e(c['wt_window'])}"
+                         + (f" · control {e(str(c.get('control_sample')))}" if c.get("control_sample") else "")
+                         + "</p>")
+                for k in ("fig_positions", "fig_nucleotides", "fig_indel"):
+                    if c.get(k):
+                        o.append(c[k])
+                if c.get("alleles"):
+                    o.append("<table><tr><th>Allele in the window</th><th>Type</th><th>Reads</th><th>%</th></tr>"
+                             + "".join(f"<tr><td style='font-family:monospace'>{e(x['allele'])}</td>"
+                                       f"<td>{e(x['type'])}</td><td>{x['reads']:,}</td><td>{x['percent']:.2f}</td></tr>"
+                                       for x in c["alleles"]) + "</table>")
+        for c in cr:
+            if c.get("error"):
+                o.append(f"<p class='fail'>{e(c['sample'])}: the CRISPR analysis was not done — {e(c['error'])}</p>")
     o.append("<p class='m'>REF in consensus mode is the sample's own consensus base, not an external wild type. "
              "Minor alleles include Nanopore noise; indels in homopolymer runs are flagged.</p></body></html>")
     return "".join(o)
@@ -1361,9 +1526,24 @@ def main(argv=None) -> int:
     ap.add_argument("--group_min_frac", type=float, default=0.10)
     ap.add_argument("--group_min_reads", type=int, default=20)
     ap.add_argument("--distinct_id", type=float, default=99.0)
+    ap.add_argument("--crispr", default="auto", choices=["auto", "on", "off"],
+                    help="CRISPR editing at the cut site; auto = on when a guide is given")
+    ap.add_argument("--guide", default="", help="protospacer (guide) 20 nt: one for the job, or "
+                    "'Sample=ACGT…; Sample=ACGT…'")
+    ap.add_argument("--pam", default="NGG")
+    ap.add_argument("--pam_side", default="3prime", choices=["3prime", "5prime"],
+                    help="3prime: PAM after the protospacer (Cas9); 5prime: before it (Cas12a)")
+    ap.add_argument("--cut_offset", type=int, default=3, help="cut this many bp from the PAM end of the protospacer "
+                    "(SpCas9: 3; Cas12a with --pam_side 5prime: about 18)")
+    ap.add_argument("--crispr_window", type=int, default=10, help="quantification window: ± bp around the cut")
+    ap.add_argument("--control", default="", help="unedited control sample name(s); empty = found by name "
+                    "(WT, control, unedited …)")
     ap.add_argument("--ref_cache", default=str(Path.home() / ".ngamp_lpcr_refs"))
     ap.add_argument("--app_version", default="")
     a = ap.parse_args(argv)
+    if a.crispr == "auto":
+        a.crispr = "on" if (a.guide or "").strip() else "off"
+    a.crispr_window = max(1, min(500, int(a.crispr_window)))
     t0 = time.time()
     inp, out = Path(a.input), Path(a.output)
     work = Path(a.work_dir) if a.work_dir else inp / "_lpcr_work"
@@ -1390,12 +1570,20 @@ def main(argv=None) -> int:
         log(f"  set {st['name']}: {len(st['samples'])} sample(s)"
             + (f", request form {st['form']}" if st["form"] else " — no request form (sizes from the reads)"))
     refs, pins = ([], {})
-    if a.variant_mode in ("reference", "both"):
+    if a.variant_mode in ("reference", "both") or a.crispr == "on":
         refs, pins = load_references(a.references, inp, Path(a.ref_cache))
         log(f"  references: {', '.join(n for n, _s in refs) or 'none'}")
         if not refs:
             warn("reference mode, but no reference sequence could be read — give accessions or a FASTA "
                  "whose file name contains 'ref'")
+    if a.crispr == "on" and not refs:
+        warn("CRISPR analysis needs the unedited (wild-type) sequence: give an accession or a FASTA whose "
+             "file name contains 'ref', 'wt' or 'wild' — the analysis is skipped")
+        a.crispr = "off"
+    if a.crispr == "on":
+        gd, gp = LC.parse_per_sample(a.guide)
+        log(f"  CRISPR: guide {gd or '(per sample)'}" + (f", {len(gp)} per-sample guide(s)" if gp else "")
+            + f", PAM {a.pam}, cut {a.cut_offset} bp 5' of the PAM, window ±{a.crispr_window} bp")
     model = ""
     if a.medaka != "off":
         first = next((sm["files"] for st in sets for sm in st["samples"]), [])
@@ -1439,6 +1627,40 @@ def main(argv=None) -> int:
             if (sw / "tools.log").exists():
                 shutil.copy(sw / "tools.log", out / "logs" / f"{safe(st['name'])}_{safe(sm['name'])}.log")
             shutil.rmtree(sw, ignore_errors=True)
+    # CRISPR: the control (unedited) sample gives the background, then the per-sample files
+    crows = [r["crispr"] for r in results if r.get("crispr") and not r["crispr"].get("error")]
+    if crows:
+        names = {r["sample"] for r in results}
+        ctrl = {c.strip() for c in re.split(r"[;,\n]+", a.control or "") if c.strip()}
+        miss = {c for c in ctrl if c not in names}
+        if miss:
+            warn(f"control sample(s) not in this run: {', '.join(sorted(miss))}")
+        ctrl &= names
+        if not ctrl:
+            ctrl = {n for n in names if LC.is_control(n)}
+            if ctrl:
+                warn("no control sample was named, so it was taken from the sample names: "
+                     + ", ".join(sorted(ctrl)) + " — name the control in the job if that is wrong")
+        else:
+            log(f"  CRISPR control (unedited): {', '.join(sorted(ctrl))}")
+        if not ctrl:
+            warn("CRISPR: no unedited control sample — the raw percentages are reported as they are; "
+                 "Nanopore sequencing error is not subtracted")
+        for d in LC.apply_control(crows, ctrl):
+            warn(f"more than one control for {d} — the first is the background")
+        for r in results:
+            c = r.get("crispr")
+            if not c or c.get("error"):
+                continue
+            try:
+                write_crispr_files(delivery / safe(r["set"]) / safe(r["sample"]), r["sample"], c, a)
+            except Exception as e:
+                warn(f"[{r['sample']}] writing the CRISPR files failed: {e}")
+            c["fig_positions"] = LC.svg_positions(c)
+            c["fig_nucleotides"] = LC.svg_nucleotides(c)
+            c["fig_indel"] = LC.svg_hist(c)
+            for big in ("pos_sub", "pos_ins", "pos_del", "pos_cov", "base", "ref"):
+                c.pop(big, None)
     progress(92, "Summary workbooks, report and delivery folder")
     for st in sets:
         rs = [r for r in results if r["set"] == st["name"]]
@@ -1481,6 +1703,11 @@ def main(argv=None) -> int:
         "head": head, "rows": rows, "qc": qc, "warnings": WARNINGS,
         "sets": [{"name": s["name"], "form": s["form"], "samples": [m["name"] for m in s["samples"]]} for s in sets],
         "references": [n for n, _s in refs], "medaka": a.medaka,
+        "crispr_head": LC.SUMMARY_COLS if any(r.get("crispr") for r in results) else [],
+        "crispr": [LC.summary_row(r["crispr"]) for r in results
+                   if r.get("crispr") and not r["crispr"].get("error")],
+        "crispr_errors": [[r["crispr"].get("sample", ""), r["crispr"]["error"]] for r in results
+                          if r.get("crispr") and r["crispr"].get("error")],
         "seconds": round(time.time() - t0)}, indent=1, default=str))
     log(f"\nDone in {time.time() - t0:.0f} s — {len(rows)} target(s), "
         f"{sum(1 for r in rows if r[7] == 'PASS')} PASS; delivery: {delivery}")

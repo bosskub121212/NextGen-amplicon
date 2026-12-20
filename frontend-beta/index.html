@@ -2667,6 +2667,11 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
       row("High-confidence alleles", "depth ≥ " + (p.lpcr_min_depth || 20) + "x, ALT ≥ " + (p.lpcr_min_alt || 5) + ", ALT_AF ≥ "
                                  + (p.lpcr_min_af == null ? 10 : p.lpcr_min_af) + " % (indels ≥ " + (p.lpcr_indel_min_af == null ? 20 : p.lpcr_indel_min_af)
                                  + " %, both strands, homopolymer < " + (p.lpcr_hp_max || 5) + ")");
+      if(p.lpcr_guide) row("CRISPR/Cas editing", "guide " + p.lpcr_guide + " · PAM " + (p.lpcr_pam || "NGG")
+                                 + " " + (p.lpcr_pam_side === "5prime" ? "before" : "after") + " the protospacer"
+                                 + " · cut " + (p.lpcr_cut_offset == null ? 3 : p.lpcr_cut_offset) + " bp from the PAM end · window \u00b1"
+                                 + (p.lpcr_window == null ? 10 : p.lpcr_window) + " bp"
+                                 + (p.lpcr_control ? " · control " + p.lpcr_control : ""));
       row("CPU threads",         p.nThreads);
     } else if(p.marker === "ONT-16S" || p.marker === "ONT16S" || p.marker === "ONT"){
     /* Emu runs: only what emu_pipeline.py actually takes — the DADA2 fields
@@ -10278,6 +10283,22 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
           + '<textarea id="lpRef" rows="2" class="mono" placeholder="MN908947.3   — or per sample:  L55=MN908947.3; L75=AB000001.1"></textarea>'
           + '<span class="note">NCBI accessions, and/or a FASTA in the input whose file name contains ref / wt. Each target consensus is aligned to the references and the best one is used; '
           + 'only the region the product covers is analysed.</span></div></div></div>'
+      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>CRISPR/Cas editing</h3><span class="hint">% insertion / deletion / substitution at the cut site</span></div>'
+        + '<div class="grid2"><div class="f wide"><label for="lpGuide">Guide (protospacer, 20 nt)</label>'
+          + '<textarea id="lpGuide" rows="2" class="mono" placeholder="GACCCCAAAATTTGCAACTA   — or per sample:  S1=GACC…; S2=TTGC…"></textarea>'
+          + '<span class="note">Leave it empty for no CRISPR analysis. The protospacer without the PAM; it is searched in the unedited (wild-type) sequence on both strands and the cut site is taken 3 bp before the PAM (SpCas9). The wild type is the reference above — an accession or a FASTA whose file name contains ref / wt.</span></div>'
+        + '<div class="f"><label for="lpPam">PAM</label><input type="text" id="lpPam" class="mono" value="NGG" placeholder="NGG">'
+          + '<span class="note">SpCas9 = NGG; SaCas9 = NNGRRT; Cas12a / Cpf1 = TTTV.</span></div>'
+        + '<div class="f"><label for="lpSide">PAM is</label><select id="lpSide">'
+          + '<option value="3prime">after the protospacer (Cas9)</option>'
+          + '<option value="5prime">before the protospacer (Cas12a / Cpf1)</option></select>'
+          + '<span class="note">Which side of the guide the PAM sits on in the wild-type sequence.</span></div>'
+        + '<div class="f"><label for="lpCut">Cut: bp from the PAM end</label><input type="number" id="lpCut" value="3" min="0" max="30" step="1">'
+          + '<span class="note">SpCas9 cuts 3 bp 5\u2032 of the PAM; Cas12a about 18 bp into the protospacer from the PAM.</span></div>'
+        + '<div class="f"><label for="lpWin">Quantification window (\u00b1 bp)</label><input type="number" id="lpWin" value="10" min="1" max="500" step="1">'
+          + '<span class="note">Only insertions, deletions and substitutions inside this window around the cut are counted (CRISPResso uses \u00b110 too).</span></div>'
+        + '<div class="f"><label for="lpCtrl">Unedited control sample</label><input type="text" id="lpCtrl" class="mono" placeholder="WT, or NP25011">'
+          + '<span class="note">Nanopore reads carry base error, so the report also gives the values with this sample subtracted. Empty: a sample named WT / control / unedited is used if there is one.</span></div></div></div>'
       + '<div class="panel adv"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="lpBody">'
         + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
         + 'Pipeline settings<span class="hint">every value is recorded with the run</span></button>'
@@ -10301,6 +10322,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     document.getElementById("lpPath").addEventListener("keydown", function(ev){ if(ev.key === "Enter") lpUseFolder(); });
     document.getElementById("lpMode").addEventListener("change", lpPreflight);
     document.getElementById("lpRef").addEventListener("input", lpPreflight);
+    document.getElementById("lpGuide").addEventListener("input", lpPreflight);
     document.getElementById("runBtn").addEventListener("click", lpRun);
     lpPreflight();
     mountStepper("lpBody");
@@ -10342,12 +10364,14 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     var rf = LP.files.filter(function(f){ return /\.(fasta|fa|fna|fas)(\.gz)?$/i.test(f) && /ref|wild|wt/i.test(f); });
     var mode = (document.getElementById("lpMode") || {}).value || "consensus";
     var refTxt = ((document.getElementById("lpRef") || {}).value || "").trim();
-    var needRef = mode !== "consensus" && !refTxt && !rf.length;
+    var guide = (((document.getElementById("lpGuide") || {}).value || "").replace(/[^ACGTUacgtu=;,\s]/g, "").trim());
+    var needRef = (mode !== "consensus" || !!guide) && !refTxt && !rf.length;
     var pre = document.getElementById("lpPre");
     if(pre) pre.innerHTML = pf(LP.jobId ? fq.length > 0 : null, fq.length + " FASTQ file(s)", "No FASTQ in the input", "No reads yet")
       + pf(LP.jobId ? xl.length > 0 : null, xl.length + " request form(s) — sample names and target sizes", "No request form: one target per sample, from the read lengths", "Request form — nothing yet")
+      + (guide ? pf(!needRef, "CRISPR: the guide is compared with the wild-type reference", "The CRISPR analysis needs the unedited sequence: an accession or a *ref*.fasta") : "")
       + (mode !== "consensus" ? pf(!needRef, (rf.length ? rf.length + " reference FASTA" : "") + (rf.length && refTxt ? " + " : "") + (refTxt ? "accessions" : ""), "Reference mode needs an accession or a *ref*.fasta") : "");
-    var why = !LP.jobId ? "Choose the folder, or upload the reads." : !fq.length ? "No FASTQ file in the input." : needRef ? "Give a reference (accession or FASTA) for reference mode." : "";
+    var why = !LP.jobId ? "Choose the folder, or upload the reads." : !fq.length ? "No FASTQ file in the input." : needRef ? (guide ? "Give the unedited (wild-type) sequence: an accession or a *ref*.fasta." : "Give a reference (accession or FASTA) for reference mode.") : "";
     var run = document.getElementById("runBtn"), msg = document.getElementById("runMsg");
     if(run) run.disabled = !!why || LP.busy;
     if(msg) msg.innerHTML = why ? esc(why) : "Ready — " + fq.length + " FASTQ into job <span class=\"mono\">" + esc(LP.jobId) + "</span>.";
@@ -10358,7 +10382,15 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
     if(LP.busy || !LP.jobId) return;
     var p = {job_name: (document.getElementById("jn").value || "").trim(), marker: "ONT-LPCR", sequencerType: "ont",
              lpcr_variant_mode: document.getElementById("lpMode").value,
-             lpcr_references: (document.getElementById("lpRef").value || "").trim()};
+             lpcr_references: (document.getElementById("lpRef").value || "").trim(),
+             lpcr_guide: (document.getElementById("lpGuide").value || "").trim(),
+             lpcr_pam: (document.getElementById("lpPam").value || "NGG").trim() || "NGG",
+             lpcr_pam_side: document.getElementById("lpSide").value,
+             lpcr_cut_offset: parseInt(document.getElementById("lpCut").value, 10),
+             lpcr_window: parseInt(document.getElementById("lpWin").value, 10),
+             lpcr_control: (document.getElementById("lpCtrl").value || "").trim()};
+    if(!isFinite(p.lpcr_cut_offset)) p.lpcr_cut_offset = 3;
+    if(!isFinite(p.lpcr_window)) p.lpcr_window = 10;
     Array.prototype.forEach.call(document.querySelectorAll("#lpBody [data-k]"), function(el){
       var k = el.dataset.k, v = el.value;
       if(k.charAt(0) === "_") return;
@@ -10411,6 +10443,13 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
         + (qc ? '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>QC review</h3></div><div style="overflow:auto"><table class="dtab"><thead><tr>'
           + ["Set", "Sample", "Target", "100x_Status", "QC_Flag", "Detail"].map(function(h){ return "<th>" + h + "</th>"; }).join("")
           + '</tr></thead><tbody>' + qc + '</tbody></table></div></div>' : "")
+        + ((D.crispr || []).length ? '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>CRISPR/Cas editing</h3>'
+          + '<span class="hint">% of the reads that span the window around the cut site</span></div><div style="overflow:auto"><table class="dtab"><thead><tr>'
+          + (D.crispr_head || []).map(function(h){ return "<th>" + esc(h) + "</th>"; }).join("") + '</tr></thead><tbody>'
+          + D.crispr.map(function(r){ return "<tr>" + r.map(function(v){ return "<td>" + esc(String(v)) + "</td>"; }).join("") + "</tr>"; }).join("")
+          + '</tbody></table></div></div>' : "")
+        + ((D.crispr_errors || []).length ? '<div class="note bad" style="margin-top:12px">CRISPR analysis not done: '
+          + D.crispr_errors.map(function(x){ return esc(x[0] + " — " + x[1]); }).join("; ") + '</div>' : "")
         + ((D.warnings || []).length ? '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Warnings</h3></div><ul style="padding:8px 30px">'
           + D.warnings.map(function(w){ return "<li>" + esc(w) + "</li>"; }).join("") + '</ul></div>' : "")
         + '<div class="panel" style="padding:0;overflow:hidden;margin-top:12px"><iframe src="/results/' + enc + '/longpcr_report" title="Long-PCR report" '
@@ -12497,7 +12536,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.73.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.74.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
