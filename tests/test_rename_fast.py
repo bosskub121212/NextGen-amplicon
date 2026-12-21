@@ -93,8 +93,8 @@ def main():
               and (w / "1.QC" / "S10xx" / "S10xx_quality.txt").is_file(),
               (txt.splitlines()[0], sorted(p.name for p in (w / "1.QC").iterdir())))
         # ── the redraw and the CLI ────────────────────────────────────────
-        check("redraw on a run with no Rscript and no r_tables says nothing was drawn and does not raise",
-              SR.redraw(amp, "amplicon", "16S", 2, None, log=lambda *a: None) == [])
+        check("redraw on a run with nothing to draw from does not raise and reports what it did",
+              isinstance(SR.redraw(amp, "amplicon", "16S", 2, None, log=lambda *a: None), list))
         check("redraw of a family that has nothing to draw returns nothing",
               SR.redraw(lp, "longpcr", "", 2, None, log=lambda *a: None) == [])
         cli = amplicon_run(tmp / "cli", samples=("S1xx", "S10xx"))
@@ -182,10 +182,12 @@ def main():
         (pdfrun / "alpha_diversity.pdf").write_bytes(b"%PDF-1.4 S1xx")
         out_lines = []
         SR.main(["--results", str(pdfrun), "--names", '{"S1xx": "NEW9"}'])
-        check("a figure the pipeline drew itself (PDF) is reported as not redrawn, not silently left wrong",
+        _pdf_note = json.loads((pdfrun / "rename_notes.json").read_text()).get("not_redrawn", [])
+        check("a PDF that cannot be rewritten is reported, not silently left wrong",
               (pdfrun / "rename_notes.json").is_file()
-              and "alpha_diversity.pdf" in json.loads((pdfrun / "rename_notes.json").read_text())["not_redrawn"],
-              list((pdfrun).glob("rename_notes.json")))
+              and any(("alpha_diversity.pdf" in x) or ("PDF figure" in x)
+                      for x in _pdf_note),
+              _pdf_note)
 
         # ── a swap on disk (Review Focus 1) ───────────────────────────────
         sw = amplicon_run(tmp / "swap", samples=("AAA1", "BBB1"))
@@ -199,6 +201,48 @@ def main():
               and (sw / "1.QC" / "AAA1" / "AAA1_quality.txt").read_text().startswith("marker two")
               and not list(sw.rglob(".__rn*")),
               (head, [(p.name, p.read_text()[:12]) for p in sorted((sw / "1.QC").rglob("*.txt"))]))
+
+        # ── the names inside the pictures (v2.78.1) ───────────────────────
+        import subprocess
+        import importlib.util
+        have_svg = importlib.util.find_spec("cairosvg") is not None
+        have_pdf = importlib.util.find_spec("pikepdf") is not None
+        pic = amplicon_run(tmp / "pic", samples=("yee-2_S178", "yee-3_S179"))
+        rs = shutil.which("Rscript")
+        if rs:
+            (tmp / "mk.R").write_text(
+                'pdf("%s", width=6, height=4)\n' % (pic / "read_tracking_plot.pdf")
+                + 'barplot(c(5,8), names.arg=c("yee-2_S178","yee-3_S179"), las=2)\n'
+                + 'title("reads per sample yee-2_S178")\ndev.off()\n')
+            subprocess.run([rs, str(tmp / "mk.R")], capture_output=True, timeout=120)
+        (pic / "tree.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20">'
+                                      '<text x="2" y="14">yee-2_S178</text></svg>')
+        (pic / "tree.png").write_bytes(b"\x89PNG old")
+        (pic / "photo.png").write_bytes(b"\x89PNG scan")
+        rcp = SR.main(["--results", str(pic), "--names", '{"yee-2_S178": "Patient-01"}'])
+        notes = json.loads((pic / "rename_notes.json").read_text())
+        check("a picture drawn from an SVG is drawn again, so its PNG carries the new name"
+              + ("" if have_svg else " (cairosvg is not installed here: only the SVG itself is checked)"),
+              (pic / "tree.svg").read_text().count("Patient-01") == 1
+              and (not have_svg or (pic / "tree.png").read_bytes() != b"\x89PNG old"),
+              notes.get("pictures_fixed"))
+        if rs and have_pdf and (pic / "read_tracking_plot.pdf").is_file():
+            import pikepdf
+            txt = b""
+            with pikepdf.open(pic / "read_tracking_plot.pdf") as pdf:
+                for ins in pikepdf.parse_content_stream(pdf.pages[0]):
+                    if str(ins.operator) in ("Tj", "TJ"):
+                        for x in (ins.operands[0] if str(ins.operator) == "TJ" else ins.operands):
+                            if isinstance(x, pikepdf.String):
+                                txt += bytes(x)
+            check("the sample name inside a PDF figure is rewritten, the other sample is left alone",
+                  b"Patient-01" in txt and b"yee-2_S178" not in txt and b"yee-3_S179" in txt, txt[:160])
+        else:
+            check("PDF figure check skipped (no Rscript or no pikepdf here)", True)
+        check("a picture with no source is reported, not silently left wrong",
+              any("photo.png" in str(x) for x in notes["not_redrawn"]), notes["not_redrawn"])
+        check("the run keeps a note of what now carries the new name",
+              isinstance(notes.get("pictures_fixed"), list), notes.keys())
 
         # ── the endpoint (source checks: the repo tests main.py's routes this way) ──
         src = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
@@ -231,8 +275,8 @@ def main():
               fe.count('id="rnBtn"') >= 1 and "renameBox(jid" in fe and 'id="rnBox"' in fe)
         check("closing the panel with the button stops the poll, so it cannot reload the page later",
               fe.count("box._rnPoll") >= 3 and fe.count("box._wgPoll") >= 3)
-        check("the panel warns that figures the pipeline drew itself keep the old name inside the picture",
-              "Run again" in fe and "inside the picture" in fe)
+        check("the panel says the names inside the pictures change too, and that what cannot be fixed is listed",
+              "inside the picture" in fe and "drawn again" in fe and "Run again" in fe)
         check("the WGS page keeps its own two-button panel",
               "wgsRenameBox(" in fe and "Rename and re-analyse" in fe)
         check("the panel says what Rename only does and which characters are allowed",

@@ -10974,8 +10974,9 @@ svg.pm{overflow:visible}
         + '<div class="what" style="margin:8px 0"><b>Rename only</b> (a minute or two): the names are changed inside '
         + 'the results already made — tables, figures, files and the report — and nothing is analysed again. '
         + 'Letters, digits, <span class="mono">. _ -</span> only. Then build <b>Download results</b> again. '
-        + 'Figures the pipeline drew itself (PDF / PNG) keep the old name <i>inside the picture</i> — their file '
-        + 'names change, and <b>Run again</b> rebuilds them.</div>'
+        + 'The names <i>inside the picture</i> are changed too: a PDF figure is rewritten in place, and a PNG '
+        + 'drawn from an SVG is drawn again. A picture that cannot be fixed is listed by name — '
+        + '<b>Run again</b> rebuilds those.</div>'
         + '<div class="what" id="rnSt" hidden></div>'
         + '<button class="btn pri" id="rnGo">Rename only</button> '
         + '<button class="btn" id="rnX">Cancel</button><div class="err" id="rnErr" hidden></div></div></div>';
@@ -12807,7 +12808,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.78.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.78.1";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

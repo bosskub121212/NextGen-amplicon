@@ -294,9 +294,10 @@ def redraw(out: Path, family: str, marker: str = "", threads: int = 8, metadata:
         if _run_r(HERE / "r_scripts" / "viz_pipeline.R", args, out, log):
             done.append("charts and chart tables (viz_pipeline.R)")
         colors = out / "custom_colors.json"              # written by /replot/{job}; replot.R takes its own flags
-        if colors.is_file() and _run_r(HERE / "r_scripts" / "replot.R",
-                                       ["--output", out, "--colorsFile", colors], out, log):
-            done.append("taxonomy plots in the saved colours (replot.R)")
+        if (out / "asv_table.csv").is_file() and _run_r(
+                HERE / "r_scripts" / "replot.R",
+                ["--output", out] + (["--colorsFile", colors] if colors.is_file() else []), out, log):
+            done.append("taxonomy plots" + (" in the saved colours" if colors.is_file() else "") + " (replot.R)")
     elif family == "wgs":
         try:
             import ont_wgs_pipeline as OW
@@ -307,30 +308,6 @@ def redraw(out: Path, family: str, marker: str = "", threads: int = 8, metadata:
         except Exception as e:
             log(f"  [WARN] genome maps not drawn again: {e}")
     return done
-
-
-PICTURE_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
-
-
-def not_redrawn(root: Path, since: float) -> list:
-    """Figures the pipeline itself drew (PDF / PNG): their labels are inside the picture, so only a
-    Run again can refresh them. Their file names were renamed; the names drawn in them were not."""
-    out = []
-    for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if not (Path(dp) == root and d in SKIP_DIRS)]
-        if Path(dp).name in ("r_plots", "r_tables"):     # drawn again from the tables just now
-            dns[:] = []
-            continue
-        for fn in fns:
-            p = Path(dp) / fn
-            if p.suffix.lower() not in PICTURE_EXT:
-                continue
-            try:
-                if p.stat().st_mtime < since:
-                    out.append(str(p.relative_to(root)))
-            except OSError:
-                pass
-    return sorted(out)[:200]
 
 
 def _progress(pct: float, label: str):
@@ -392,14 +369,24 @@ def main(argv=None) -> int:
     _progress(78, "Drawing the figures again")
     drawn = redraw(out, family, a.marker, a.threads, Path(a.metadata) if a.metadata else None, print)
     print("  drawn again: " + (", ".join(drawn) if drawn else "nothing (this run has no figure built from the tables)"))
-    stale = not_redrawn(out, t0)
+    _progress(88, "The names inside the pictures")
+    fixed, failed = [], []
+    try:
+        import figure_rename as FR
+        fixed, failed = FR.rename_pictures(out, sub, pairs, t0, print)
+        if fixed:
+            print(f"  {len(fixed)} picture(s) now carry the new name: " + ", ".join(fixed[:6])
+                  + (" …" if len(fixed) > 6 else ""))
+    except Exception as e:
+        print(f"  [WARN] the pictures were not rewritten: {e}")
+    stale = [f"{f} ({why})" for f, why in failed]
     if stale:
-        print(f"  {len(stale)} figure(s) the pipeline drew itself still carry the old name inside the "
-              "picture (their file names were changed): " + ", ".join(stale[:6])
-              + (" …" if len(stale) > 6 else "") + " — Run again rebuilds those.")
+        print(f"  {len(stale)} picture(s) still carry the old name inside the image: "
+              + ", ".join(stale[:6]) + (" …" if len(stale) > 6 else "") + " — Run again rebuilds those.")
     (out / "rename_notes.json").write_text(json.dumps(
         {"renamed": [{"from": o, "to": n} for o, n in pairs], "drawn_again": drawn,
-         "not_redrawn": stale, "when": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1))
+         "pictures_fixed": fixed, "not_redrawn": stale,
+         "when": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1))
     _progress(100, "Complete")
     return 0
 
