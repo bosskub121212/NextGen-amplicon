@@ -373,6 +373,10 @@ def main():
     test_longpcr_fast.main()
     FAILS.extend(test_longpcr_fast.FAILS)
 
+    import test_rename_fast                  # Rename samples in every pipeline (simulated runs)
+    test_rename_fast.main()
+    FAILS.extend(test_rename_fast.FAILS)
+
     import test_longpcr_crispr_fast          # CRISPR/Cas editing at the cut site (simulated reads)
     test_longpcr_crispr_fast.main()
     FAILS.extend(test_longpcr_crispr_fast.FAILS)

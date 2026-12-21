@@ -3577,6 +3577,117 @@ def _wgs_relabel(job_id: str, out: Path, names: dict):
             "grouping_updated": "error" not in plan}
 
 
+class RenameRequest(BaseModel):
+    names: dict                              # {current sample name: new name}
+
+
+_RENAMING: set = set()
+
+
+def _rename_guard(job_id: str):
+    """(results dir, samples, family, None) or (None, None, None, the answer to send)."""
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return None, None, None, JSONResponse(status_code=400, content={"error": "bad job id"})
+    if job_id not in jobs:
+        return None, None, None, JSONResponse(status_code=404, content={"error": "job not found"})
+    out = _job_out(job_id)
+    import sample_rename as SR
+    samples, family = SR.samples_of(out)
+    if not samples:
+        return None, None, None, JSONResponse(status_code=404, content={
+            "error": "this job has no finished result to rename"})
+    if (jobs.get(job_id) or {}).get("status") not in ("completed", "error", "cancelled"):
+        return None, None, None, JSONResponse(status_code=409, content={"error": "the job is not finished"})
+    busy = [t for t in list(TASKS.values()) if t.get("job_id") == job_id and t.get("status") in ("queued", "running")]
+    if busy:
+        return None, None, None, JSONResponse(status_code=409, content={
+            "error": f"{busy[0].get('job_name', 'an add-on')} is still queued or running on this job — "
+                     "rename when it is done"})
+    return out, samples, family, None
+
+
+@app.get("/jobs/{job_id}/rename")
+def jobs_rename_status(job_id: str):
+    """The samples a rename would offer, and the state of a rename already running."""
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return JSONResponse(status_code=400, content={"error": "bad job id"})
+    out = _job_out(job_id)
+    import sample_rename as SR
+    samples, family = SR.samples_of(out)
+    t = TASKS.get(f"{job_id}~rename")
+    return {"samples": samples, "family": family, "task": _task_view(t) if t else None}
+
+
+@app.post("/jobs/{job_id}/rename")
+async def jobs_rename(job_id: str, req: RenameRequest):
+    """Rename the samples of a finished run in place — every pipeline. Nothing is analysed again:
+    the names change inside the results, the figures that come from the tables are drawn again, and
+    the cached downloads go. A WGS job keeps its own path (genome maps, and Re-analyse as a mode)."""
+    if job_id in _RENAMING:
+        return JSONResponse(status_code=409, content={"error": "a rename of this job is already starting"})
+    _RENAMING.add(job_id)
+    try:
+        if not _integrity_ok():
+            return JSONResponse(status_code=403, content={"error": "integrity_violation",
+                                                          "message": "Application integrity check failed."})
+        try:
+            from license import LICENSE_ENABLED, check_license
+            if LICENSE_ENABLED:
+                lic = check_license()
+                if lic.get("status") != "active":
+                    return JSONResponse(status_code=403, content={"error": lic.get("message", "licence not active")})
+        except ImportError:
+            pass
+        out, samples, family, err = _rename_guard(job_id)
+        if err:
+            return err
+        if family == "wgs":
+            return _wgs_relabel(job_id, out, req.names)
+        import sample_rename as SR
+        pairs, why = SR.check(samples, req.names)
+        if why:
+            return JSONResponse(status_code=400, content={"error": why})
+        job = jobs.get(job_id) or {}
+        params = job.get("params") or {}
+        # the metadata file is kept on the job, not in its params; the run also leaves a copy beside
+        # the results. Without it viz_pipeline.R redraws everything ungrouped and the grouped figures
+        # and tables of the run are lost.
+        meta = job.get("metadata_path") or ""
+        if not meta or not Path(meta).exists():
+            meta = str(out / "metadata.csv") if (out / "metadata.csv").is_file() else ""
+        script = Path(__file__).resolve().parent / "sample_rename.py"
+        names_json = json.dumps(dict(pairs), ensure_ascii=False)
+        inp = UPLOAD_DIR / job_id
+
+        work = {"longpcr": "_lpcr_work", "popgen": "_popgen_work", "wgs": "_wgs_work"}.get(family, "")
+        work_dir = inp / work if work and (inp / work).is_dir() else None
+
+        def _work(t):
+            cmd = [sys.executable, script, "--results", out, "--names", names_json,
+                   "--marker", str(params.get("marker") or ""), "--threads", str(params.get("nThreads") or 8)]
+            if inp.is_dir():
+                cmd += ["--upload_dir", inp]
+            if work_dir:                      # the per-sample folders a Resume run would look for
+                cmd += ["--work_dir", work_dir]
+            if meta and Path(meta).exists():
+                cmd += ["--metadata", meta]
+            # a zip build runs in the request thread, so hold its lock: renaming folders under a
+            # half-written Download results / Everything zip would break both
+            with _ZIP_LOCKS.setdefault(job_id, threading.Lock()), \
+                    _ZIP_LOCKS.setdefault(job_id + "~lpcr", threading.Lock()):
+                rc = _run_streaming(t, cmd, out / "rename.log")
+            if rc != 0 and t["status"] == "running":
+                t.update(status="error", step_label="Failed",
+                         error="the rename did not finish — see rename.log in the results")
+
+        t = _submit_task(job_id, "rename", "rename samples", _work, request={"names": dict(pairs)}, light=True)
+        if isinstance(t, JSONResponse):
+            return t
+        return {"ok": True, "task": _task_view(t), "renamed": [{"from": o, "to": n} for o, n in pairs]}
+    finally:
+        _RENAMING.discard(job_id)
+
+
 @app.get("/wgs/{job_id}/rename")
 def wgs_rename_status(job_id: str):
     t = TASKS.get(f"{job_id}~rename")

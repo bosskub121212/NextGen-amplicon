@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Rename samples in every pipeline (sample_rename.py, /jobs/{id}/rename, the console panel) —
+the name checks, the whole-name substitution, what a run's samples are read from, the redraw and
+the CLI. Simulated result folders only (no customer data)."""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "backend"))
+FAILS = []
+
+
+def check(name, cond, detail=""):
+    print(f"  {'ok  ' if cond else 'FAIL'}  {name}" + ("" if cond else f"   {str(detail)[:400]}"))
+    if not cond:
+        FAILS.append(name)
+
+
+def amplicon_run(d: Path, samples=("S1", "S10"), emu=False):
+    """The smallest run that looks like a finished amplicon (or Emu) job."""
+    d.mkdir(parents=True, exist_ok=True)
+    if emu:                                     # Emu / VSEARCH: the id column first
+        (d / "asv_table.csv").write_text("ASV," + ",".join(samples) + "\nASV1," + ",".join("5" for _ in samples) + "\n")
+    else:                                       # DADA2 / ITS / COX1 / PacBio: 'sequence' is a column of its own
+        (d / "asv_table.csv").write_text(",".join(samples) + ",sequence\n"
+                                         + ",".join("5" for _ in samples) + ",ACGT\n")
+    (d / ("taxonomy.csv" if emu else "taxonomy_table.csv")).write_text("ASV,Kingdom\nASV1,Bacteria\n")
+    (d / "read_tracking.csv").write_text("sample,input\n" + "".join(f"{s},100\n" for s in samples))
+    for s in samples:
+        (d / "1.QC" / s).mkdir(parents=True, exist_ok=True)
+        (d / "1.QC" / s / f"{s}_quality.txt").write_text(f"reads of {s}\n")
+    (d / "packages").mkdir(exist_ok=True)
+    (d / "packages" / "old.zip").write_bytes(b"PK")
+    return d
+
+
+def main():
+    print("Rename samples, every pipeline (simulated runs)")
+    tmp = Path(tempfile.mkdtemp(prefix="rename_"))
+    try:
+        import sample_rename as SR
+
+        # ── the substitution ──────────────────────────────────────────────
+        check("whole names only: S1 is not renamed inside S10 or S1A",
+              SR.make_sub([("S1", "X")], ["S1", "S10"], set())(b"S1,S10,S1A") == b"X,S10,S1A",
+              SR.make_sub([("S1", "X")], ["S1", "S10"], set())(b"S1,S10,S1A"))
+        check("a swap A->B B->A is one pass, not two",
+              SR.make_sub([("A1x", "B1x"), ("B1x", "A1x")], ["A1x", "B1x"], set())(b"A1x B1x") == b"B1x A1x",
+              SR.make_sub([("A1x", "B1x"), ("B1x", "A1x")], ["A1x", "B1x"], set())(b"A1x B1x"))
+        check("a protected name that contains a sample name is left alone",
+              SR.make_sub([("S1", "X")], ["S1"], {"S1_R1.fastq.gz"})(b"S1_R1.fastq.gz S1") == b"S1_R1.fastq.gz X",
+              SR.make_sub([("S1", "X")], ["S1"], {"S1_R1.fastq.gz"})(b"S1_R1.fastq.gz S1"))
+
+        # ── the name check ────────────────────────────────────────────────
+        check("a short or all-digit old name is refused", SR.check(["12", "ab"], {"12": "NEW"})[1] != "")
+        check("two samples may not end up with one name", SR.check(["S1xx", "S2xx"], {"S1xx": "S2xx"})[1] != "")
+        check("a new name with a space, comma or bracket is refused",
+              all(SR.check(["S1xx"], {"S1xx": bad})[1] != "" for bad in ("a b", "a,b", "a(b)", "")))
+        check("a good rename passes the check",
+              SR.check(["S1xx", "S2xx"], {"S1xx": "NEW-1"}) == ([("S1xx", "NEW-1")], ""))
+
+        # ── what a run's samples are read from ────────────────────────────
+        amp = amplicon_run(tmp / "amp")
+        check("samples_of reads an amplicon run", SR.samples_of(amp) == (["S1", "S10"], "amplicon"),
+              SR.samples_of(amp))
+        emu = amplicon_run(tmp / "emu", samples=("E1", "E2"), emu=True)
+        check("samples_of reads an Emu run", SR.samples_of(emu) == (["E1", "E2"], "emu"), SR.samples_of(emu))
+        wgs = tmp / "wgs"
+        wgs.mkdir()
+        (wgs / "wgs_results.json").write_text(json.dumps([{"sample": "G1"}, {"sample": "G2"}]))
+        check("samples_of reads a WGS run", SR.samples_of(wgs) == (["G1", "G2"], "wgs"), SR.samples_of(wgs))
+        lp = tmp / "lp"
+        lp.mkdir()
+        (lp / "longpcr_results.json").write_text(json.dumps({"sets": [{"name": "NP1", "samples": ["L1", "L2"]}]}))
+        check("samples_of reads a Long-PCR run", SR.samples_of(lp) == (["L1", "L2"], "longpcr"), SR.samples_of(lp))
+        check("samples_of on a folder that is no run", SR.samples_of(tmp / "amp" / "1.QC") == ([], ""))
+
+        # ── the walk over a result tree ───────────────────────────────────
+        w = amplicon_run(tmp / "walk", samples=("S1xx", "S10xx"))
+        sub = SR.make_sub([("S1xx", "NEW1")], ["S1xx", "S10xx"], set())
+        SR.rewrite_files(w, sub, lambda *a: None)
+        SR.rename_paths(w, sub)
+        txt = (w / "asv_table.csv").read_text()
+        check("rewrite + rename: the table, the folder and the file carry the new name; the other sample is intact",
+              "NEW1" in txt and "S10xx" in txt and "S1xx," not in txt
+              and (w / "1.QC" / "NEW1" / "NEW1_quality.txt").is_file()
+              and (w / "1.QC" / "S10xx" / "S10xx_quality.txt").is_file(),
+              (txt.splitlines()[0], sorted(p.name for p in (w / "1.QC").iterdir())))
+        # ── the redraw and the CLI ────────────────────────────────────────
+        check("redraw on a run with no Rscript and no r_tables says nothing was drawn and does not raise",
+              SR.redraw(amp, "amplicon", "16S", 2, None, log=lambda *a: None) == [])
+        check("redraw of a family that has nothing to draw returns nothing",
+              SR.redraw(lp, "longpcr", "", 2, None, log=lambda *a: None) == [])
+        cli = amplicon_run(tmp / "cli", samples=("S1xx", "S10xx"))
+        (cli / "preview.json").write_text("{}")
+        rc = SR.main(["--results", str(cli), "--names", '{"S1xx": "NEW1"}', "--threads", "2"])
+        txt = (cli / "asv_table.csv").read_text()
+        check("the CLI renames a whole amplicon run: tables, file names, cached download and preview cleared",
+              rc == 0 and "NEW1" in txt and "S1xx," not in txt and "S10xx" in txt
+              and (cli / "1.QC" / "NEW1").is_dir() and not (cli / "packages").exists()
+              and not (cli / "preview.json").exists(),
+              (rc, txt.splitlines()[0], sorted(p.name for p in cli.iterdir())))
+        before = sorted(p.name for p in (cli / "1.QC").iterdir())
+        rc2 = SR.main(["--results", str(cli), "--names", '{"NEW1": "a b"}'])
+        check("the CLI refuses a bad name and changes nothing",
+              rc2 == 2 and sorted(p.name for p in (cli / "1.QC").iterdir()) == before, rc2)
+        check("a second rename starts from the names the first one left",
+              SR.samples_of(cli)[0] == ["NEW1", "S10xx"], SR.samples_of(cli))
+        work = tmp / "work"
+        (work / "S1yy").mkdir(parents=True)
+        SR.move_work(work, [("S1yy", "NEW2")])
+        check("the work folder of a renamed sample follows", (work / "NEW2").is_dir() and not (work / "S1yy").exists())
+
+        # ── the layouts the pipelines really write (v2.78.0 review) ───────
+        dada = tmp / "dada"
+        dada.mkdir()
+        (dada / "asv_table.csv").write_text("S1xx,S2xx,sequence\n5,6,ACGT\n")
+        check("samples_of: a DADA2 table keeps every sample and never offers 'sequence' as one",
+              SR.samples_of(dada) == (["S1xx", "S2xx"], "amplicon"), SR.samples_of(dada))
+        its = tmp / "its"
+        its.mkdir()
+        (its / "asv_table.csv").write_text("sequence,S1xx,S2xx\nACGT,5,6\n")
+        check("samples_of: the ITS layout (sequence first) too",
+              SR.samples_of(its) == (["S1xx", "S2xx"], "amplicon"), SR.samples_of(its))
+        check("'sequence' can never be renamed", SR.check(["S1xx", "S2xx"], {"sequence": "X"})[1] != "")
+        sg = tmp / "sanger"
+        sg.mkdir()
+        (sg / "sanger_results.json").write_text(json.dumps(
+            {"summary": {}, "samples": [{"sample": "SG1"}, {"sample": "SG2"}], "trees": {}}))
+        check("samples_of reads a Sanger run", SR.samples_of(sg) == (["SG1", "SG2"], "sanger"), SR.samples_of(sg))
+        pg = tmp / "popgen"
+        pg.mkdir()
+        (pg / "summary.json").write_text(json.dumps({"samples": ["P1", "P2"], "pops": {"a": ["P1"]}, "fst": {}}))
+        check("samples_of reads a PopGen run (summary.json with pops)",
+              SR.samples_of(pg) == (["P1", "P2"], "popgen"), SR.samples_of(pg))
+        lp2 = tmp / "lp2"
+        lp2.mkdir()
+        (lp2 / "longpcr_results.json").write_text(json.dumps({"sets": [{"samples": ["LP01", "LP02"]},
+                                                                       {"samples": ["LP01", "LP03"]}]}))
+        check("samples_of: a Long-PCR sample in two sets is offered once, so a rename is not blocked",
+              SR.samples_of(lp2)[0] == ["LP01", "LP02", "LP03"]
+              and SR.check(SR.samples_of(lp2)[0], {"LP02": "LP09"}) == ([("LP02", "LP09")], ""),
+              SR.samples_of(lp2))
+
+        # ── a workbook in the results carries the new names (Long-PCR / Sanger deliverables) ──
+        import zipfile
+        xl = tmp / "xlsx"
+        xl.mkdir()
+        (xl / "asv_table.csv").write_text("S1xx,S2xx,sequence\n5,6,ACGT\n")
+        with zipfile.ZipFile(xl / "Summary.xlsx", "w") as z:
+            z.writestr("xl/sharedStrings.xml", "<sst><si><t>S1xx</t></si><si><t>S10xx</t></si></sst>")
+            z.writestr("xl/worksheets/sheet1.xml", "<x>S1xx</x>")
+        SR.main(["--results", str(xl), "--names", '{"S1xx": "NEW1"}'])
+        with zipfile.ZipFile(xl / "Summary.xlsx") as z:
+            ss = z.read("xl/sharedStrings.xml").decode()
+        check("a .xlsx in the results is rewritten too (the delivery workbooks of Long-PCR and Sanger)",
+              "NEW1" in ss and "S1xx" not in ss and "S10xx" in ss, ss)
+
+        # ── a rename that dies half-way leaves nothing hidden ─────────────
+        half = amplicon_run(tmp / "half", samples=("S1xx", "S2xx"))
+        (half / "1.QC" / ".__rn0__LEFTOVER").mkdir()
+        SR.main(["--results", str(half), "--names", '{"S2xx": "NEW2"}'])
+        check("a leftover .__rn entry from a killed rename is put back, not left hidden from the downloads",
+              not list(half.rglob(".__rn*")) and (half / "1.QC" / "LEFTOVER").is_dir(),
+              sorted(p.name for p in (half / "1.QC").iterdir()))
+
+        # ── replot.R is called the way the app calls it, and the panel is honest ──
+        sr_src = (ROOT / "backend" / "sample_rename.py").read_text(encoding="utf-8")
+        check("replot.R is gated on the file the app really writes and called with its own flags",
+              "custom_colors.json" in sr_src and '"--colorsFile"' in sr_src and '"--output",' in sr_src
+              and "chart_colors.json" not in sr_src)
+        check("the marker and the database are protected, and the run's own file list is passed",
+              '"marker"' in sr_src and "db_names" in sr_src and "protected_names(out, " in sr_src
+              and "results_list" in sr_src)
+        pdfrun = amplicon_run(tmp / "pdfs", samples=("S1xx", "S2xx"))
+        (pdfrun / "alpha_diversity.pdf").write_bytes(b"%PDF-1.4 S1xx")
+        out_lines = []
+        SR.main(["--results", str(pdfrun), "--names", '{"S1xx": "NEW9"}'])
+        check("a figure the pipeline drew itself (PDF) is reported as not redrawn, not silently left wrong",
+              (pdfrun / "rename_notes.json").is_file()
+              and "alpha_diversity.pdf" in json.loads((pdfrun / "rename_notes.json").read_text())["not_redrawn"],
+              list((pdfrun).glob("rename_notes.json")))
+
+        # ── a swap on disk (Review Focus 1) ───────────────────────────────
+        sw = amplicon_run(tmp / "swap", samples=("AAA1", "BBB1"))
+        (sw / "1.QC" / "AAA1" / "AAA1_quality.txt").write_text("marker one, sample AAA1\n")
+        (sw / "1.QC" / "BBB1" / "BBB1_quality.txt").write_text("marker two, sample BBB1\n")
+        rcs = SR.main(["--results", str(sw), "--names", '{"AAA1": "BBB1", "BBB1": "AAA1"}'])
+        head = (sw / "asv_table.csv").read_text().splitlines()[0]
+        check("a swap A<->B on disk: each sample's own file moves to the other name, nothing is lost or hidden",
+              rcs == 0 and head.startswith("BBB1,AAA1")
+              and (sw / "1.QC" / "BBB1" / "BBB1_quality.txt").read_text().startswith("marker one")
+              and (sw / "1.QC" / "AAA1" / "AAA1_quality.txt").read_text().startswith("marker two")
+              and not list(sw.rglob(".__rn*")),
+              (head, [(p.name, p.read_text()[:12]) for p in sorted((sw / "1.QC").rglob("*.txt"))]))
+
+        # ── the endpoint (source checks: the repo tests main.py's routes this way) ──
+        src = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        check("GET and POST /jobs/{id}/rename exist, and the WGS route is still there",
+              '@app.get("/jobs/{job_id}/rename")' in src and '@app.post("/jobs/{job_id}/rename")' in src
+              and '@app.post("/wgs/{job_id}/rename")' in src)
+        ep = src[src.index("async def jobs_rename("):][:4500]
+        check("the endpoint checks the licence, that the job is finished and that nothing else runs on it, "
+              "before it starts anything",
+              ep.index("check_license") < ep.index("_rename_guard(") < ep.index("_submit_task")
+              and "sample_rename.py" in src)
+        g = src[src.index("def _rename_guard("):src.index("def _rename_guard(") + 2500]
+        check("the guard answers 404 for a job that is not a finished run, 409 while it is busy",
+              "status_code=404" in g and "status_code=409" in g and '"queued", "running"' in g)
+        check("the metadata file comes from the job (not from params, where it never is) and falls back to "
+              "metadata.csv in the results",
+              'job.get("metadata_path")' in ep and 'out / "metadata.csv"' in ep)
+        check("the work folder of the family is passed, so a later Resume finds the renamed samples",
+              "_lpcr_work" in ep and "_popgen_work" in ep and '"--work_dir"' in ep)
+        check("the rename takes the zip-build lock, so it cannot race Download results",
+              "_ZIP_LOCKS" in ep)
+        check("a WGS job still goes through wgs_rename.py (the genome maps and Re-analyse)",
+              "_wgs_relabel(" in src and 'family == "wgs"' in src)
+
+        # ── the console ───────────────────────────────────────────────────
+        fe = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+        check("the console has one shared rename panel and posts to the generic route",
+              "function renameBox(" in fe and '"/jobs/" + enc + "/rename"' in fe and 'data-rn="' in fe)
+        check("every finished job (not only WGS) offers the button",
+              fe.count('id="rnBtn"') >= 1 and "renameBox(jid" in fe and 'id="rnBox"' in fe)
+        check("closing the panel with the button stops the poll, so it cannot reload the page later",
+              fe.count("box._rnPoll") >= 3 and fe.count("box._wgPoll") >= 3)
+        check("the panel warns that figures the pipeline drew itself keep the old name inside the picture",
+              "Run again" in fe and "inside the picture" in fe)
+        check("the WGS page keeps its own two-button panel",
+              "wgsRenameBox(" in fe and "Rename and re-analyse" in fe)
+        check("the panel says what Rename only does and which characters are allowed",
+              "nothing is analysed again" in fe and "Then build <b>Download results</b> again" in fe)
+
+    except Exception:
+        traceback.print_exc()
+        FAILS.append("exception")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
+    print(("FAILED: " + ", ".join(FAILS)) if FAILS else "All rename checks passed")
+    sys.exit(1 if FAILS else 0)

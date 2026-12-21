@@ -2514,6 +2514,7 @@ svg.pm{overflow:visible}
       if(acts && isLp && M.st === "completed") acts.innerHTML =
           (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
           + '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>'
+          + '<button class="btn" id="rnBtn" title="Change the sample names inside the results already made — nothing is analysed again">Rename samples</button>'
           + '<a class="btn" href="/results/' + ej + '/longpcr_report" target="_blank" rel="noopener">Report</a>'
           + '<a class="btn" href="/results/' + ej + '/longpcr_package" title="Final_Report_All_Sets: every set and sample, summaries, README">Download results (.zip)</a>'
           + '<a class="btn" href="/download/' + ej + '" title="Every file of the job, as the pipeline wrote it">Everything (.zip)</a>'
@@ -2521,6 +2522,7 @@ svg.pm{overflow:visible}
       else if(acts && isPg) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + '<a class="btn" href="/popgen/' + ej + '/report.html" target="_blank" title="Opens in a new tab">HTML report</a>'
+            + '<button class="btn" id="rnBtn" title="Change the sample names inside the results already made — nothing is analysed again">Rename samples</button>'
             + '<button class="btn" id="ampPdf" title="PDF or editable Word file, with your own title">Report (PDF / Word)</button>'
             + '<a class="btn pri" href="/download/' + ej + '" title="Every result folder (1.QC … 7.Population_stats) and the report">Everything (.zip)</a>'
           : M.live
@@ -2532,6 +2534,7 @@ svg.pm{overflow:visible}
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + (isWgs ? '<button class="btn" id="wgReJob" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
                      : '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>')
+            + (isWgs ? "" : '<button class="btn" id="rnBtn" title="Change the sample names inside the results already made — nothing is analysed again">Rename samples</button>')
             + '<button class="btn" id="ampPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
             + '<button class="btn" id="dlRes" title="Pick samples: one zip per sample (folders + report) or one zip">Download results</button>'
             + '<a class="btn" href="/download/' + encodeURIComponent(jid) + '" title="Every file of the job, as the pipeline wrote it">Everything (.zip)</a>'
@@ -2553,7 +2556,7 @@ svg.pm{overflow:visible}
             + '<button class="btn" id="resBtn">View any results</button>'
             + '<a class="btn" href="/classic?job=' + encodeURIComponent(jid) + '">Open in the classic UI</a>';
       body.innerHTML =
-          (M.live ? "" : '<div id="delBox"></div><div id="repBox"></div><div id="dlBox"></div>')
+          (M.live ? "" : '<div id="delBox"></div><div id="rnBox"></div><div id="repBox"></div><div id="dlBox"></div>')
         + '<div class="runhead"><div class="kpis">' + M.kpis.map(function(x){
               return '<div class="kpi"><b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span></div>'; }).join("")
         + '</div><div class="pp" id="pipeBox"></div></div>'
@@ -2617,6 +2620,8 @@ svg.pm{overflow:visible}
       if(wpd) wpd.addEventListener("click", function(){ wgsPdf(jid, wpd); });
       var wdc = document.getElementById("wgDocJob");
       if(wdc) wdc.addEventListener("click", function(){ wgsPdf(jid, wdc, "docx"); });
+      var rnb = document.getElementById("rnBtn");
+      if(rnb) rnb.addEventListener("click", function(){ renameBox(jid, document.getElementById("rnBox")); });
       var apd = document.getElementById("ampPdf");
       if(apd) apd.addEventListener("click", function(){ openReport(jid, "repBox"); });
       var pgr = document.getElementById("pgResume");
@@ -10942,9 +10947,79 @@ svg.pm{overflow:visible}
   /* v2.71 — rename the samples of a finished ONT-WGS job: POST /wgs/{id}/rename gives the upload's samples
      the new names (the assemblies' work folders follow) and starts Re-analyse, so every file, table, tree
      and report after polishing is made again under the new names. Nothing is assembled again. */
+  /* ── Rename samples, every pipeline (v2.78.0) ────────────────────────────────────────────────
+     The names are changed inside the results already made; the figures that come from the tables are
+     drawn again and the cached downloads go. WGS keeps wgsRenameBox (genome maps + Re-analyse). */
+  function renameBox(id, box){
+    var enc = encodeURIComponent(id);
+    if(box.innerHTML){                                        /* the button toggles the box */
+      if(box._rnPoll){ clearInterval(box._rnPoll); box._rnPoll = null; }
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = '<div class="panel" style="margin-bottom:10px"><div class="skel">Reading the samples…</div></div>';
+    api("/jobs/" + enc + "/rename").then(function(D){
+      var S = D.samples || [];
+      if(!S.length){
+        box.innerHTML = '<div class="note hold">This run has no sample list to rename yet.</div>';
+        return;
+      }
+      box.innerHTML = '<div class="panel" style="margin-bottom:10px"><div class="sechdr"><h3>Rename samples</h3>'
+        + '<span class="hint">new names in the tables, figures, files and report of this run</span></div>'
+        + '<div style="padding:10px 14px">'
+        + '<table class="dtab"><thead><tr><th style="width:40%">Now</th><th>New name</th></tr></thead><tbody>'
+        + S.map(function(n){ return '<tr><td class="mono">' + esc(n) + '</td><td><input style="width:100%" data-rn="'
+            + esc(n) + '" value="' + esc(n) + '"></td></tr>'; }).join("")
+        + '</tbody></table>'
+        + '<div class="what" style="margin:8px 0"><b>Rename only</b> (a minute or two): the names are changed inside '
+        + 'the results already made — tables, figures, files and the report — and nothing is analysed again. '
+        + 'Letters, digits, <span class="mono">. _ -</span> only. Then build <b>Download results</b> again. '
+        + 'Figures the pipeline drew itself (PDF / PNG) keep the old name <i>inside the picture</i> — their file '
+        + 'names change, and <b>Run again</b> rebuilds them.</div>'
+        + '<div class="what" id="rnSt" hidden></div>'
+        + '<button class="btn pri" id="rnGo">Rename only</button> '
+        + '<button class="btn" id="rnX">Cancel</button><div class="err" id="rnErr" hidden></div></div></div>';
+      document.getElementById("rnX").addEventListener("click", function(){
+        if(box._rnPoll){ clearInterval(box._rnPoll); box._rnPoll = null; }
+        box.innerHTML = "";
+      });
+      var go_ = document.getElementById("rnGo"), er = document.getElementById("rnErr"), st = document.getElementById("rnSt");
+      function fail(e){ go_.disabled = false; er.hidden = false; er.textContent = e.message || String(e); }
+      go_.addEventListener("click", function(){
+        var nm = {}, n = 0;
+        Array.prototype.forEach.call(box.querySelectorAll("[data-rn]"), function(el){
+          var v = el.value.trim();
+          if(v && v !== el.dataset.rn){ nm[el.dataset.rn] = v; n++; }
+        });
+        if(!n){ er.hidden = false; er.textContent = "no name was changed"; return; }
+        er.hidden = true; go_.disabled = true;
+        fetch("/jobs/" + enc + "/rename", {method:"POST", headers:{"Content-Type":"application/json"},
+              body: JSON.stringify({names: nm})})
+          .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || d.message || ("HTTP " + r.status)); return d; }); })
+          .then(function(){
+            st.hidden = false; st.textContent = "Queued…";
+            box._rnPoll = setInterval(function(){
+              if(!box.isConnected || !box.innerHTML){ clearInterval(box._rnPoll); box._rnPoll = null; return; }
+              api("/jobs/" + enc + "/rename").then(function(R){
+                var t = R.task || {};
+                st.textContent = (t.status === "error" ? (t.error || "failed") : (t.step_label || t.status || ""))
+                  + (t.progress ? " · " + t.progress + " %" : "");
+                if(t.status === "done" || t.status === "completed"){ clearInterval(box._rnPoll); box._rnPoll = null; go({name:"job", id:id}); }
+                else if(t.status === "error" || t.status === "cancelled"){ clearInterval(box._rnPoll); box._rnPoll = null; fail(new Error(t.error || t.status)); }
+              }).catch(function(){});
+            }, 2000);
+          }).catch(fail);
+      });
+    }).catch(function(e){ box.innerHTML = '<div class="note bad">' + esc(e.message || String(e)) + '</div>'; });
+  }
+
   function wgsRenameBox(id, box){
-    var enc = encodeURIComponent(id), poll = null;
-    if(box.innerHTML){ box.innerHTML = ""; return; }          /* the button toggles the box */
+    var enc = encodeURIComponent(id);
+    if(box.innerHTML){                                        /* the button toggles the box */
+      if(box._wgPoll){ clearInterval(box._wgPoll); box._wgPoll = null; }
+      box.innerHTML = "";
+      return;
+    }
     box.innerHTML = '<div class="panel" style="margin-bottom:10px"><div class="skel">Reading the samples…</div></div>';
     api("/wgs/" + enc + "/samples").then(function(D){
       var S = D.samples || [];
@@ -10964,7 +11039,10 @@ svg.pm{overflow:visible}
         + '<button class="btn pri" id="wgRnGo">Rename only</button> '
         + '<button class="btn" id="wgRnRe"' + (D.upload_kept ? "" : ' disabled title="the upload folder of this job is gone"') + '>Rename and re-analyse</button> '
         + '<button class="btn" id="wgRnX">Cancel</button><div class="err" id="wgRnErr" hidden></div></div></div>';
-      document.getElementById("wgRnX").addEventListener("click", function(){ if(poll) clearInterval(poll); box.innerHTML = ""; });
+      document.getElementById("wgRnX").addEventListener("click", function(){
+        if(box._wgPoll){ clearInterval(box._wgPoll); box._wgPoll = null; }
+        box.innerHTML = "";
+      });
       var go_ = document.getElementById("wgRnGo"), re_ = document.getElementById("wgRnRe"),
           er = document.getElementById("wgRnErr"), st = document.getElementById("wgRnSt");
       function names(){
@@ -10986,13 +11064,13 @@ svg.pm{overflow:visible}
         var nm = names(); if(!nm){ er.hidden = false; er.textContent = "no name was changed"; return; }
         post("relabel", nm).then(function(){
           st.hidden = false; st.textContent = "Queued…";
-          poll = setInterval(function(){
-            if(!box.isConnected){ clearInterval(poll); return; }
+          box._wgPoll = setInterval(function(){
+            if(!box.isConnected || !box.innerHTML){ clearInterval(box._wgPoll); box._wgPoll = null; return; }
             api("/wgs/" + enc + "/rename").then(function(R){
               var t = R.task || {};
               st.textContent = (t.status === "error" ? (t.error || "failed") : (t.step_label || t.status || "")) + (t.progress ? " · " + t.progress + " %" : "");
-              if(t.status === "done" || t.status === "completed"){ clearInterval(poll); go({name:"results", id:id}); }
-              else if(t.status === "error" || t.status === "cancelled"){ clearInterval(poll); fail(new Error(t.error || t.status)); }
+              if(t.status === "done" || t.status === "completed"){ clearInterval(box._wgPoll); box._wgPoll = null; go({name:"results", id:id}); }
+              else if(t.status === "error" || t.status === "cancelled"){ clearInterval(box._wgPoll); box._wgPoll = null; fail(new Error(t.error || t.status)); }
             }).catch(function(){});
           }, 2000);
         }).catch(fail);
@@ -12729,7 +12807,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.77.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.78.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
