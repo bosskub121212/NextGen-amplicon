@@ -299,6 +299,41 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .stepnav{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:12px}
 .stepnav .s{font-size:12px;color:var(--fg-3)}
 .stepnav .sp{flex:1}
+/* ── the job wizard (Cosmic): the stage rail, its nav and the read-back before Start ── */
+.wzrail{display:flex;align-items:center;gap:6px;margin:0 0 16px;flex-wrap:wrap}
+.wzrail .wzgap{flex:1;height:1px;min-width:14px;background:var(--line-strong);opacity:.6}
+.wzorb{display:flex;align-items:center;gap:10px;background:transparent;border:0;padding:4px 6px;
+  color:var(--fg-2);cursor:pointer;border-radius:12px;text-align:left;font:inherit}
+.wzorb:hover{color:var(--fg)}
+.wzorb .o{flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+  border:1px solid var(--line-strong);background:var(--surface-2);font:600 13px var(--mono)}
+.wzorb .t{display:flex;flex-direction:column;line-height:1.25}
+.wzorb .t b{font-size:13px;font-weight:600}
+.wzorb .t span{font-size:11px;color:var(--fg-3)}
+.wzorb.on{color:var(--fg)}
+.wzorb.on .o{border-color:var(--accent);color:var(--accent-ink);
+  background:var(--accent);box-shadow:0 0 0 5px var(--accent-soft),0 0 22px -4px var(--accent)}
+.wzorb.done .o{border-color:var(--ok);color:var(--ok)}
+.wzorb.done .o i{display:none}
+.wzorb.done .o::after{content:"✓";font-size:15px;line-height:1}
+.wznav{display:flex;gap:10px;align-items:center;margin-top:16px}
+.wznav .sp{flex:1}
+.wznav .s{font-size:12.5px;color:var(--fg-3)}
+.wznav .s.bad{color:var(--warn)}
+.wzrev{background:var(--surface);border:1px solid var(--line);border-radius:var(--rc);margin-bottom:12px}
+.wzrgs{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;padding:14px}
+.wzrg h4{display:flex;align-items:center;gap:10px;margin:0 0 8px;font-size:12px;font-weight:600;
+  font-family:var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2)}
+.wzrg h4 .btn{margin-left:auto;padding:3px 9px;font-size:11.5px}
+.wzrg ul{list-style:none;margin:0;padding:0}
+.wzrg li{display:flex;gap:10px;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.wzrg li:last-child{border-bottom:0}
+.wzrg li span{color:var(--fg-2)}
+.wzrg li b{font-weight:600;text-align:right;word-break:break-word}
+.wzrg[data-k="settings"]{grid-column:1/-1}
+.wzrg[data-k="settings"] ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:0 22px}
+:root[data-skin="cosmic"] .wzrev{background:var(--cm-glass);border-color:var(--cm-edge);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 .advbody.stepped .stepgrp{margin-bottom:0}
 .advbody.stepped .stepgrp .grid2 label{font-size:13px}
 .advbody.stepped .stepgrp input[type=text],.advbody.stepped .stepgrp select{font-size:14px;min-height:40px}
@@ -997,6 +1032,117 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 :root[data-skin="nebula"] #ngLoad .planet .orb{transform-origin:39px 39px;animation:ngSpin 2.4s linear infinite}
 :root[data-skin="nebula"] #ngLoad .bar2{background:rgba(124,58,237,.15)}
 :root[data-skin="nebula"] #ngLoad .bar2 i{background:var(--nb-grad)}
+/* ══ skin: Cosmic — a dark constellation (desktop program, v2.79) ══════════════════════════════
+   Deep green-black, two aurora blooms and a star field, frosted glass panels edged in pale teal,
+   gold for what is lit. Its own pipeline map (pmCosmic) and the step-by-step job wizard belong to
+   this skin. Less motion stills the sky and drops the blur. */
+:root[data-skin="cosmic"]{
+  --bg:#03100d; --surface:#0a1a18; --surface-2:#0e221f; --surface-3:#071512;
+  --line:#16302c; --line-strong:#255048;
+  --fg:#e9f4f0; --fg-2:#a7c2bb; --fg-3:#6d8a84;
+  --accent:#e8c37a; --accent-ink:#13100a; --accent-soft:#2a2314; --accent-line:#7c6636;
+  --ok:#5fd3a2; --ok-soft:#0d2a21; --warn:#e8b45c; --warn-soft:#2b2314; --err:#ff7a6b; --err-soft:#311a17;
+  --lock:#5d7a74; --acc2:#b794f6;
+  --cm-glass:rgba(10,26,24,.62); --cm-edge:rgba(154,230,210,.16);
+  --cm-shadow:0 18px 44px -26px rgba(0,0,0,.9),0 2px 8px -4px rgba(0,0,0,.6);
+  --sans:"Segoe UI",Inter,"IBM Plex Sans",system-ui,sans-serif;
+  --mono:Consolas,"Cascadia Mono","IBM Plex Mono",monospace;
+  --r:12px; color-scheme:dark;
+}
+:root[data-skin="cosmic"] body{background:
+  radial-gradient(1200px 760px at 50% 46%,rgba(20,86,74,.40),transparent 66%),
+  radial-gradient(900px 560px at 88% -6%,rgba(183,148,246,.12),transparent 62%),
+  radial-gradient(1000px 640px at -6% 104%,rgba(232,195,122,.09),transparent 60%),
+  linear-gradient(165deg,#04120f 0%,#030d0c 52%,#02080a 100%);
+  background-attachment:fixed}
+/* the sky: two layers of stars, drifting; a few twinkle */
+:root[data-skin="cosmic"] body::before,:root[data-skin="cosmic"] body::after{content:"";position:fixed;inset:-10%;
+  pointer-events:none;z-index:0}
+:root[data-skin="cosmic"] body::before{
+  background:
+    radial-gradient(1.3px 1.3px at 14% 22%,rgba(255,255,255,.75) 60%,transparent 70%),
+    radial-gradient(1.1px 1.1px at 36% 68%,rgba(154,230,210,.75) 60%,transparent 70%),
+    radial-gradient(1.5px 1.5px at 61% 31%,rgba(255,255,255,.6) 60%,transparent 70%),
+    radial-gradient(1.2px 1.2px at 82% 59%,rgba(232,195,122,.7) 60%,transparent 70%),
+    radial-gradient(1.4px 1.4px at 92% 16%,rgba(255,255,255,.55) 60%,transparent 70%),
+    radial-gradient(1px 1px at 48% 92%,rgba(183,148,246,.7) 60%,transparent 70%);
+  background-size:360px 320px;opacity:.5;animation:cmDrift 190s linear infinite}
+:root[data-skin="cosmic"] body::after{
+  background:
+    radial-gradient(2.2px 2.2px at 24% 36%,#fff 55%,transparent 70%),
+    radial-gradient(1.9px 1.9px at 66% 14%,#fff 55%,transparent 70%),
+    radial-gradient(2.4px 2.4px at 86% 80%,#ffeec9 55%,transparent 70%),
+    radial-gradient(1.7px 1.7px at 42% 60%,#bff3e4 55%,transparent 70%);
+  background-size:560px 500px;opacity:.75;filter:drop-shadow(0 0 4px rgba(232,195,122,.55));
+  animation:cmTwinkle 6.5s ease-in-out infinite,cmDrift 260s linear infinite reverse}
+@keyframes cmDrift{to{transform:translate3d(-140px,-70px,0)}}
+@keyframes cmTwinkle{50%{opacity:.3}}
+:root[data-skin="cosmic"] .shell{position:relative;z-index:1}
+/* frosted glass */
+:root[data-skin="cosmic"] .hdr{background:rgba(4,18,15,.66);border-bottom:1px solid var(--cm-edge);
+  -webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3)}
+:root[data-skin="cosmic"] .nav{background:rgba(4,18,15,.5);border-right:1px solid var(--cm-edge);
+  -webkit-backdrop-filter:blur(18px) saturate(1.2);backdrop-filter:blur(18px) saturate(1.2)}
+:root[data-skin="cosmic"] .panel,:root[data-skin="cosmic"] .stepgrp{background:var(--cm-glass);
+  border:1px solid var(--cm-edge);border-radius:16px;box-shadow:var(--cm-shadow);
+  -webkit-backdrop-filter:blur(22px) saturate(1.25);backdrop-filter:blur(22px) saturate(1.25)}
+:root[data-skin="cosmic"] .sechdr{border-bottom-color:rgba(154,230,210,.12)}
+:root[data-skin="cosmic"] .sechdr h3,:root[data-skin="cosmic"] .grp{
+  font:600 11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--fg-2)}
+:root[data-skin="cosmic"] .crumb{font:10.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--fg-3)}
+:root[data-skin="cosmic"] .ttl{font-size:23px;font-weight:600;letter-spacing:-.01em;
+  background:linear-gradient(90deg,#f4e7c6,#e8c37a 55%,#9ae6d2);-webkit-background-clip:text;background-clip:text;color:transparent}
+:root[data-skin="cosmic"] .newjob{background:linear-gradient(90deg,rgba(232,195,122,.26),rgba(154,230,210,.10));
+  border:1px solid rgba(232,195,122,.5);color:#f6ecd6;border-radius:12px;
+  box-shadow:0 8px 24px -14px rgba(232,195,122,.8)}
+:root[data-skin="cosmic"] .btn.pri{background:linear-gradient(135deg,rgba(232,195,122,.28),rgba(232,195,122,.12));
+  border-color:var(--accent);color:#fdf4e0;box-shadow:0 6px 18px -10px rgba(232,195,122,.9)}
+:root[data-skin="cosmic"] .btn,:root[data-skin="cosmic"] .iconbtn{border-radius:10px}
+:root[data-skin="cosmic"] .navbtn,:root[data-skin="cosmic"] .lic{background:rgba(10,26,24,.5);
+  border-color:var(--cm-edge);border-radius:12px}
+:root[data-skin="cosmic"] .pipes{border-left-color:rgba(154,230,210,.16)}
+:root[data-skin="cosmic"] .pipe{border-radius:10px}
+:root[data-skin="cosmic"] .pipe[aria-current="true"]{background:rgba(232,195,122,.13);color:#fdf4e0}
+:root[data-skin="cosmic"] .pipe .dot{box-shadow:0 0 8px var(--accent)}
+:root[data-skin="cosmic"] .pipe.locked .dot{box-shadow:none}
+:root[data-skin="cosmic"] .kpis{background:transparent;border:0;gap:10px;overflow:visible}
+:root[data-skin="cosmic"] .kpi{border-radius:14px;border:1px solid var(--cm-edge);box-shadow:var(--cm-shadow);
+  background:linear-gradient(135deg,rgba(232,195,122,.14),rgba(10,26,24,.6) 70%)}
+:root[data-skin="cosmic"] .kpi:nth-child(4n+2){background:linear-gradient(135deg,rgba(154,230,210,.14),rgba(10,26,24,.6) 70%)}
+:root[data-skin="cosmic"] .kpi:nth-child(4n+3){background:linear-gradient(135deg,rgba(183,148,246,.14),rgba(10,26,24,.6) 70%)}
+:root[data-skin="cosmic"] .kpi:nth-child(4n+4){background:linear-gradient(135deg,rgba(244,114,182,.12),rgba(10,26,24,.6) 70%)}
+:root[data-skin="cosmic"] .bar i,:root[data-skin="cosmic"] .pp-bar i{
+  background:linear-gradient(90deg,#e8c37a,#9ae6d2);box-shadow:0 0 12px rgba(232,195,122,.55)}
+:root[data-skin="cosmic"] .job{border-radius:12px}
+:root[data-skin="cosmic"] .chip{border-radius:999px}
+/* Home: the constellation */
+:root[data-skin="cosmic"] .home{--hub:#e8c37a;--hub2:#9ae6d2;--spark:#fff3d6;color:#e9f4f0;
+  --g2:#b794f6;--g3:#67c8f6;--g4:#5fd3a2;--g5:#f472b6;
+  --nodebg:rgba(4,18,15,.78);--pmline:rgba(154,230,210,.18);
+  --hubbg:radial-gradient(1000px 680px at 46% 52%,rgba(17,74,64,.55),transparent 70%),
+    radial-gradient(620px 420px at 82% 14%,rgba(183,148,246,.12),transparent 70%),#030e0c}
+:root[data-skin="cosmic"] .homeside{background:rgba(5,20,17,.62);border-left:1px solid var(--cm-edge);
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+:root[data-skin="cosmic"] .homeside .homehead{border-bottom-color:rgba(154,230,210,.12)}
+:root[data-skin="cosmic"] .homeinfo li{border-bottom-color:rgba(154,230,210,.1)}
+:root[data-skin="cosmic"] .homeinfo .go{background:linear-gradient(135deg,rgba(232,195,122,.3),rgba(232,195,122,.12));
+  border-color:var(--accent);color:#fdf4e0}
+.skinpv-cosmic{background:
+  radial-gradient(1.6px 1.6px at 22% 28%,#fff 60%,transparent 70%) 0 0/30px 26px,
+  radial-gradient(circle at 50% 54%,rgba(232,195,122,.95) 0 6%,rgba(232,195,122,.25) 7% 12%,transparent 13%),
+  radial-gradient(90px 60px at 50% 54%,rgba(232,195,122,.3),transparent 70%),
+  radial-gradient(120px 80px at 28% 86%,rgba(154,230,210,.25),transparent 70%),
+  linear-gradient(160deg,#04120f,#02080a)}
+/* Less motion: no drifting sky, no blur */
+:root.calm[data-skin="cosmic"] body::before,:root.calm[data-skin="cosmic"] body::after{animation:none}
+:root.calm[data-skin="cosmic"] .panel,:root.calm[data-skin="cosmic"] .hdr,:root.calm[data-skin="cosmic"] .nav,
+:root.calm[data-skin="cosmic"] .homeside,:root.calm[data-skin="cosmic"] .stepgrp{
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+:root.calm[data-skin="cosmic"] .panel,:root.calm[data-skin="cosmic"] .stepgrp{background:rgba(8,22,20,.96)}
+/* the loader in Cosmic */
+:root[data-skin="cosmic"] #ngLoad{--ngl-bg:radial-gradient(70vmax 50vmax at 50% 52%,#0d3b33 0%,#06201c 55%,#02080a 100%);
+  --ngl-fg:#e8c37a}
+
 /* ══ v2.75 — the modern shell (every look: Original light / dark, Orbit, Classic indigo, Nebula) ══
    The shape lives here, the colours stay with each look: a floating rounded rail, soft cards, rounded
    pills and buttons, a soft glow behind the page. Radius and shadow are variables, set per look. */
@@ -1158,6 +1304,18 @@ svg.pm{overflow:visible}
 .pm .pm-leg text{opacity:.75}
 .pm .pm-bg{fill:var(--nodebg);stroke-width:2.5}
 .pm .pm-core{fill:var(--hub)}
+/* cosmic: the month rail, the constellation lines and the rays from the core */
+.pm .pm-rail line{stroke:var(--pmline);stroke-width:1.2}
+.pm .pm-mo rect{fill:transparent;stroke:var(--pmline);stroke-width:1}
+.pm .pm-mo text{font-size:13px;fill:currentColor;opacity:.68}
+.pm .pm-mo .pm-mon{font-weight:600}
+.pm .pm-mo.on rect{fill:var(--hub);fill-opacity:.16;stroke:var(--hub)}
+.pm .pm-mo.on text{opacity:1;fill:var(--hub)}
+.pm .pm-cline{stroke-width:1;stroke-opacity:.18;stroke-dasharray:3 6}
+.pm .pm-ray{stroke-width:1.1;stroke-opacity:.15}
+.pm .pm-ray.hot{stroke-opacity:.5;stroke-width:1.8}
+.pm-cosmic .pn{transition:opacity .25s}
+.pm.cm-filter .pm-ray,.pm.cm-filter .pm-cline{opacity:.25}
 .pm .pm-ck{fill:var(--nodebg);font-family:var(--sans)}
 .pm .pm-star{fill:currentColor}
 .pm .pm-dot{fill:#fff}
@@ -1173,6 +1331,7 @@ svg.pm{overflow:visible}
 .pm [data-hn] .lift{transition:transform .22s cubic-bezier(.3,1.4,.5,1),opacity .2s;transform-box:fill-box;transform-origin:center}
 .pm [data-hn]:hover .lift,.pm [data-hn].hov .lift{transform:scale(1.09)}
 .pm .pn.locked{opacity:.4}
+.pm-cosmic.cm-filter .pn.dim,.pm-cosmic.cm-filter .pn.locked.dim{opacity:.16}
 .homestage.hovering .pm .pn:not(.hov){opacity:.4}
 :root.calm .pm [data-hn] .lift{transition:none}
 .pmleg{position:absolute;left:14px;top:12px;z-index:4;display:flex;flex-wrap:wrap;gap:4px 12px;max-width:calc(100% - 28px);
@@ -7818,6 +7977,192 @@ svg.pm{overflow:visible}
     show(0);
   }
 
+  /* ══ the job wizard (v2.79 — the Cosmic skin only) ════════════════════════════════════════════
+     The New-job page walked one stage at a time instead of scrolled. A stage is nothing new: it is
+     the blocks the form already rendered, marked data-wz ("reads", "samples", "settings", "start").
+     The wizard only hides and shows them, so every field, every check in preflight() and the Start
+     button are the same ones every other skin uses — the two can never disagree about a run.
+     The last stage puts a read-back of the whole form above the Start bar. */
+  var WZ_NAME = {reads: ["Reads", "the files to analyse"], samples: ["Samples", "what was found in them"],
+                 settings: ["Settings", "how the pipeline runs"], start: ["Review & start", "check, then run"]};
+  function wzLabel(f){
+    var id = f.id, lab = null;
+    if(id && window.CSS && CSS.escape) lab = document.querySelector('label[for="' + CSS.escape(id) + '"]');
+    if(!lab && f.closest) lab = f.closest("label");
+    if(!lab && f.closest){
+      var fw = f.closest(".f");
+      if(fw) lab = fw.querySelector("label");
+    }
+    if(!lab && f.closest){                                 /* a drop box / layout box titles itself */
+      var d = f.closest(".drop, .lay");
+      if(d) lab = d.querySelector(".t, .lab");
+    }
+    var t = lab ? (lab.textContent || "").replace(/\s+/g, " ").trim() : "";
+    return t.length > 46 ? t.slice(0, 45) + "…" : t;
+  }
+  function wzSkip(f, root){
+    /* a field in a box the form itself has hidden is not part of this run (OTU identity on an
+       Illumina run, the merge folder when files are picked one by one). A step card hidden by the
+       step bar IS part of it — it is only on another step. */
+    for(var el = f; el && el !== root; el = el.parentElement)
+      if(el.hasAttribute && el.hasAttribute("hidden") && !el.classList.contains("stepgrp")) return true;
+    return false;
+  }
+  var WZ_TICK = null;
+  function mountWizard(){
+    if(WZ_TICK){ clearInterval(WZ_TICK); WZ_TICK = null; }
+    if(skinName() !== "cosmic") return;
+    var w = work;
+    if(!w || w.querySelector(".wzrail")) return;
+    var gs = [];
+    Array.prototype.slice.call(w.children).forEach(function(el){
+      var k = el.getAttribute && el.getAttribute("data-wz");
+      if(k){
+        if(!gs.length || gs[gs.length - 1].k !== k) gs.push({k: k, els: []});
+        gs[gs.length - 1].els.push(el);
+      } else if(gs.length) gs[gs.length - 1].els.push(el);   /* an unmarked block belongs to the stage before it */
+    });
+    if(gs.length < 2) return;
+    /* #runErr is where all four forms put the reason an upload or a "Use this folder" failed, and
+       that happens while the reads stage is up. Lift it out of its stage so it is seen wherever
+       the user is, instead of being hidden on the stage it happens to be marked with. */
+    var er = w.querySelector("#runErr");
+    if(er) gs.forEach(function(g){
+      g.els = g.els.filter(function(e){ return e !== er; });
+    });
+    gs = gs.filter(function(g){ return g.els.length; });
+    if(gs.length < 2) return;
+    var cur = 0;
+    var rail = document.createElement("div");
+    rail.className = "wzrail";
+    rail.setAttribute("aria-label", "Steps to start this run");
+    rail.innerHTML = gs.map(function(g, i){
+      var nm = WZ_NAME[g.k] || [g.k, ""];
+      return '<button type="button" class="wzorb" data-wz-go="' + i + '">'
+        + '<span class="o"><i>' + (i + 1) + '</i></span>'
+        + '<span class="t"><b>' + esc(nm[0]) + '</b><span>' + esc(nm[1]) + '</span></span></button>';
+    }).join('<span class="wzgap"></span>');
+    gs[0].els[0].parentNode.insertBefore(rail, gs[0].els[0]);
+    if(er) rail.parentNode.insertBefore(er, rail);         /* above the rail: visible on every stage */
+    var rev = document.createElement("div");
+    rev.className = "wzrev";
+    rev.hidden = true;
+    gs[gs.length - 1].els[0].parentNode.insertBefore(rev, gs[gs.length - 1].els[0]);
+    gs[gs.length - 1].els.unshift(rev);
+    var nav = document.createElement("div");
+    nav.className = "wznav";
+    nav.innerHTML = '<button type="button" class="btn" data-wz-nav="-1">‹ Back</button>'
+      + '<span class="s" id="wzMsg"></span><span class="sp"></span>'
+      + '<button type="button" class="btn pri" data-wz-nav="1">Next ›</button>';
+    var last = gs[gs.length - 1].els[gs[gs.length - 1].els.length - 1];
+    last.parentNode.insertBefore(nav, last.nextSibling);
+
+    function samplesSeen(){
+      var g = gs.filter(function(x){ return x.k === "samples"; })[0];
+      if(g) return g.els.some(function(e){ return (e.textContent || "").trim().length > 0; });
+      /* Long-PCR shows what it found in the reads stage itself (.pre), not in a stage of its own */
+      var r = gs.filter(function(x){ return x.k === "reads"; })[0];
+      if(!r) return true;
+      return r.els.some(function(e){
+        return Array.prototype.some.call(e.querySelectorAll(".pre, .files"), function(b){
+          return (b.textContent || "").trim().length > 0 || b.children.length > 0; });
+      });
+    }
+    function review(){
+      var out = [];
+      gs.forEach(function(g, i){
+        if(i === gs.length - 1) return;
+        var rows = [], seen = {};
+        g.els.forEach(function(el){
+          Array.prototype.forEach.call(el.querySelectorAll("input, select, textarea"), function(f){
+            if(f.type === "hidden" || f.type === "file" || f.type === "button" || f.disabled) return;
+            if(wzSkip(f, el)) return;
+            var lab = wzLabel(f);
+            var v = f.type === "checkbox" ? (f.checked ? "yes" : "no")
+                  : f.tagName === "SELECT" && f.selectedIndex >= 0 ? f.options[f.selectedIndex].text : f.value;
+            if(!lab || v === "" || v === null || v === undefined) return;
+            var key = lab + "|" + v + "|" + (f.id || rows.length);
+            if(seen[key]) return;
+            seen[key] = 1;
+            v = String(v);
+            rows.push('<li><span>' + esc(lab) + '</span><b title="' + esc(v) + '">'
+              + esc(v.length > 60 ? v.slice(0, 59) + "…" : v) + '</b></li>');
+          });
+        });
+        var nm = WZ_NAME[g.k] || [g.k, ""];
+        if(g.k === "samples"){                             /* a table of samples, not a set of fields */
+          var names = [];
+          g.els.forEach(function(el){
+            Array.prototype.forEach.call(el.querySelectorAll("tbody tr"), function(tr){
+              var c = tr.querySelector("input[type=text]") || tr.querySelector("td");
+              var t = ((c && (c.value !== undefined ? c.value : c.textContent)) || "").trim();
+              if(t) names.push(t);
+            });
+          });
+          if(names.length)
+            rows.unshift('<li><span>' + names.length + ' sample' + (names.length === 1 ? '' : 's')
+              + '</span><b title="' + esc(names.join(", ")) + '">'
+              + esc(names.slice(0, 4).join(", ") + (names.length > 4 ? " …" : "")) + '</b></li>');
+        }
+        out.push('<div class="wzrg" data-k="' + esc(g.k) + '"><h4>' + esc(nm[0])
+          + '<button type="button" class="btn" data-wz-go="' + i + '">Change</button></h4>'
+          + (rows.length ? '<ul>' + rows.join("") + '</ul>' : '<p class="s">nothing filled in here</p>') + '</div>');
+      });
+      rev.innerHTML = '<div class="sechdr"><h3>What will be sent</h3>'
+        + '<span class="hint">read back from the form — the Start button below is the same one as always</span></div>'
+        + '<div class="wzrgs">' + out.join("") + '</div>';
+    }
+    function show(i, why){
+      cur = Math.max(0, Math.min(gs.length - 1, i));
+      gs.forEach(function(g, k){ g.els.forEach(function(el){ el.hidden = k !== cur; }); });
+      if(gs[cur].k === "start"){ review(); rev.hidden = false; }
+      /* The form goes on writing into its own fields after the read-back is drawn (a job name
+         taken from the request form when an upload lands, a database found). While the Start
+         button and the read-back are on the same screen, what is read must be what is sent. */
+      if(WZ_TICK){ clearInterval(WZ_TICK); WZ_TICK = null; }
+      if(gs[cur].k === "start") WZ_TICK = setInterval(function(){
+        if(!rail.isConnected || rev.hidden){ clearInterval(WZ_TICK); WZ_TICK = null; return; }
+        review();
+      }, 1200);
+      Array.prototype.forEach.call(rail.querySelectorAll(".wzorb"), function(b, k){
+        b.classList.toggle("on", k === cur);
+        /* a tick means "this one is in order", not merely "we walked past it" */
+        b.classList.toggle("done", k < cur
+          && (gs[k].k === "reads" || gs[k].k === "samples" ? samplesSeen() : true));
+      });
+      var back = nav.querySelector('[data-wz-nav="-1"]'), next = nav.querySelector('[data-wz-nav="1"]');
+      back.disabled = cur === 0;
+      next.hidden = cur === gs.length - 1;
+      next.textContent = (gs[cur + 1] && gs[cur + 1].k === "start" ? "Review ›" : "Next ›");
+      var msg = nav.querySelector("#wzMsg");
+      msg.textContent = why || "";
+      msg.className = why ? "s bad" : "s";
+      try{ w.scrollTop = 0; window.scrollTo(0, 0); }catch(e){}
+    }
+    w.addEventListener("input", function(){ if(gs[cur].k === "start" && !rev.hidden) review(); });
+    w.addEventListener("change", function(){ if(gs[cur].k === "start" && !rev.hidden) review(); });
+    function step(d){
+      if(d > 0 && gs[cur].k === "reads" && !samplesSeen())
+        return show(cur, "Upload the reads first — the samples are read from the files.");
+      show(cur + d);
+    }
+    /* the rail jumps anywhere — looking ahead at the settings while a file uploads is normal.
+       Only Next is held back, and the Start button is disabled by preflight either way. */
+    rail.addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-wz-go]");
+      if(b) show(Number(b.getAttribute("data-wz-go")));
+    });
+    rev.addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-wz-go]");
+      if(b) show(Number(b.getAttribute("data-wz-go")));
+    });
+    nav.addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-wz-nav]");
+      if(b) step(Number(b.getAttribute("data-wz-nav")));
+    });
+    show(0);
+  }
+
   function renderForm(it){
     var dbOpts = databaseOptions(it.key);
     var dbCount = dbOpts.length;
@@ -7845,7 +8190,7 @@ svg.pm{overflow:visible}
       + '<p class="sub">Upload the reads, check the detected samples, then start. '
       + 'Every setting below is sent exactly as shown and recorded with the run.</p>'
 
-      + '<div class="panel">'
+      + '<div class="panel" data-wz="reads">'
         + '<div class="sechdr"><h3>Input</h3><span class="hint">FASTQ pairs and sample metadata</span></div>'
         + '<div class="grid2" style="padding-bottom:0">'
           + '<div class="f span2"><label for="jn">Job name</label>'
@@ -7930,11 +8275,11 @@ svg.pm{overflow:visible}
         + '<div class="pre" id="pre"></div>'
       + '</div>'
 
-      + '<div id="sampleBox"></div>'
-      + '<div id="qcBox"></div>'
+      + '<div id="sampleBox" data-wz="samples"></div>'
+      + '<div id="qcBox" data-wz="samples"></div>'
 
 
-      + '<div class="panel adv">'
+      + '<div class="panel adv" data-wz="settings">'
         + '<button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="advBody">'
           + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
           + 'Pipeline settings'
@@ -7945,8 +8290,8 @@ svg.pm{overflow:visible}
         + '</div>'
       + '</div>'
 
-      + '<div id="runErr"></div>'
-      + '<div class="runbar">'
+      + '<div id="runErr" data-wz="start"></div>'
+      + '<div class="runbar" data-wz="start">'
         + '<span class="msg" id="runMsg"></span><span class="sp"></span>'
         + '<button class="btn pri" id="runBtn" disabled>'
           + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l14 8-14 8z"/></svg>'
@@ -7956,6 +8301,7 @@ svg.pm{overflow:visible}
     wireForm(dbOpts, dbCount);
     preflight(dbOpts, dbCount);
     mountStepper("advBody");
+    mountWizard();
   }
 
   function setVal(id, v){
@@ -9121,7 +9467,7 @@ svg.pm{overflow:visible}
       + 'read type is recognised from its reads. Long and short reads of the same isolate (same sample folder or name) '
       + 'are assembled together (hybrid). Not for 16S amplicon kits: use ONT 16S for those.</p>'
 
-      + '<div class="panel">'
+      + '<div class="panel" data-wz="reads">'
         + '<div class="sechdr"><h3>Input</h3><span class="hint" id="wgInHint">a MinKNOW delivery, as it came</span></div>'
         + '<div class="grid2" style="padding-bottom:0">'
           + '<div class="f"><label for="jn">Job name</label>'
@@ -9163,10 +9509,10 @@ svg.pm{overflow:visible}
         + '<div class="pre" id="wgPre"></div>'
       + '</div>'
 
-      + '<div id="wgSamples"></div>'
-      + '<div id="wgDbs"></div>'
+      + '<div id="wgSamples" data-wz="samples"></div>'
+      + '<div id="wgDbs" data-wz="settings"></div>'
 
-      + '<div class="panel adv">'
+      + '<div class="panel adv" data-wz="settings">'
         + '<button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="wgsBody">'
           + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
           + 'Pipeline settings'
@@ -9177,8 +9523,8 @@ svg.pm{overflow:visible}
         + '</div>'
       + '</div>'
 
-      + '<div id="runErr"></div>'
-      + '<div class="runbar">'
+      + '<div id="runErr" data-wz="start"></div>'
+      + '<div class="runbar" data-wz="start">'
         + '<span class="msg" id="runMsg"></span><span class="sp"></span>'
         + '<button class="btn pri" id="runBtn" disabled>'
           + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l14 8-14 8z"/></svg>'
@@ -9240,6 +9586,7 @@ svg.pm{overflow:visible}
     wgDatabases();
     wgPreflight();
     mountStepper("wgsBody");
+    mountWizard();
   }
 
   function wgChoose(fileList, fromFolder){
@@ -10209,7 +10556,7 @@ svg.pm{overflow:visible}
       + '<p class="sub">Sanger chromatograms (.ab1) of any primer pair. Add the request form (.xlsx) to the folder and the '
       + 'sample names, primer pairs and reference accession numbers are read from it; otherwise samples are paired from '
       + 'the file names (54-1-rbcL_1F + 54-1-rbcL724_R → sample 54-1, rbcL). Zip files of .ab1 are opened.</p>'
-      + '<div class="panel"><div class="sechdr"><h3>Input</h3><span class="hint">.ab1 files, the request form, or zips of them</span></div>'
+      + '<div class="panel" data-wz="reads"><div class="sechdr"><h3>Input</h3><span class="hint">.ab1 files, the request form, or zips of them</span></div>'
         + '<div class="grid2" style="padding-bottom:0"><div class="f"><label for="jn">Job name</label>'
         + '<input type="text" id="jn" placeholder="e.g. U2BI-194"></div></div>'
         + '<div class="up"><div class="drop"><div class="t">Folder on this computer</div>'
@@ -10221,19 +10568,19 @@ svg.pm{overflow:visible}
           + '<button class="btn pri" id="sgPick">Choose files</button><button class="btn" id="sgUp" disabled>Upload</button></div>'
           + '<div class="s" id="sgUpState">Nothing chosen yet</div></div></div>'
         + '<div class="pre" id="sgPre"></div></div>'
-      + '<div id="sgSamples"></div>'
-      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Reference accessions for the trees</h3>'
+      + '<div id="sgSamples" data-wz="samples"></div>'
+      + '<div class="panel" style="margin-top:12px" data-wz="settings"><div class="sechdr"><h3>Reference accessions for the trees</h3>'
         + '<span class="hint" id="sgAccHint">optional — filled from the request form when it lists any</span></div>'
         + '<div class="grid2"><div class="f wide"><label for="sgAcc">Accession numbers</label>'
         + '<textarea id="sgAcc" rows="2" class="mono" placeholder="CP114281.1, GU475462.1   — or per locus:  rbcL: MK123456.1, AB000001.1; matK: …"></textarea>'
         + '<span class="note">Fetched from NCBI and trimmed to the region your samples cover (whole genomes too). Duplicates are dropped.</span></div>'
         + '<div class="f"><label for="sgOut">Outgroup accession(s)</label><input type="text" id="sgOut" class="mono" placeholder="optional, e.g. NR_024570.1">'
         + '<span class="note">Roots the tree; without one the tree is shown midpoint-rooted.</span></div></div></div>'
-      + '<div class="panel adv"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="sgBody">'
+      + '<div class="panel adv" data-wz="settings"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="sgBody">'
         + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
         + 'Pipeline settings<span class="hint">every value is recorded with the run</span></button>'
         + '<div class="advbody" id="sgBody">' + sangerSpec().map(function(st){ return stepCard(st, [], it.key); }).join("") + '</div></div>'
-      + '<div id="runErr"></div><div class="runbar"><span class="msg" id="runMsg"></span><span class="sp"></span>'
+      + '<div id="runErr" data-wz="start"></div><div class="runbar" data-wz="start"><span class="msg" id="runMsg"></span><span class="sp"></span>'
         + '<button class="btn pri" id="runBtn" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l14 8-14 8z"/></svg>Start analysis</button></div>';
     var ab = document.getElementById("advBtn"), abody = document.getElementById("sgBody");
     ab.addEventListener("click", function(){
@@ -10253,6 +10600,7 @@ svg.pm{overflow:visible}
     document.getElementById("runBtn").addEventListener("click", sgRun);
     sgPreflight();
     mountStepper("sgBody");
+    mountWizard();
   }
 
   function sgAccept(j){
@@ -10453,7 +10801,7 @@ svg.pm{overflow:visible}
       + '<p class="sub">Long PCR products sequenced on Oxford Nanopore — one FASTQ (.fastq.gz) per sample. Put the request form '
       + '(.xlsx, sheet <i>Sample Info</i>: Sample Name and PCR product size) next to the reads: sample names and target sizes '
       + 'are read from it, and each order (NPxxxxx) becomes one set. Several order folders can go in one job.</p>'
-      + '<div class="panel"><div class="sechdr"><h3>Input</h3><span class="hint">FASTQ, request forms, a reference FASTA, or zips of them</span></div>'
+      + '<div class="panel" data-wz="reads"><div class="sechdr"><h3>Input</h3><span class="hint">FASTQ, request forms, a reference FASTA, or zips of them</span></div>'
         + '<div class="grid2" style="padding-bottom:0"><div class="f"><label for="jn">Job name</label>'
         + '<input type="text" id="jn" placeholder="e.g. NP25022 or U2BI-200"></div></div>'
         + '<div class="up"><div class="drop"><div class="t">Folder on this computer</div>'
@@ -10465,7 +10813,7 @@ svg.pm{overflow:visible}
           + '<button class="btn pri" id="lpPick">Choose files</button><button class="btn" id="lpUp" disabled>Upload</button></div>'
           + '<div class="s" id="lpUpState">Nothing chosen yet</div></div></div>'
         + '<div class="pre" id="lpPre"></div></div>'
-      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Mutation points</h3><span class="hint">what the variants are reported against</span></div>'
+      + '<div class="panel" style="margin-top:12px" data-wz="settings"><div class="sechdr"><h3>Mutation points</h3><span class="hint">what the variants are reported against</span></div>'
         + '<div class="grid2"><div class="f"><label for="lpMode">Report variants against</label><select id="lpMode">'
           + '<option value="consensus">the sample\'s own consensus — within-sample variation / mixtures (as the lab\'s V10)</option>'
           + '<option value="reference">a reference / wild type — mutations in reference coordinates (+ VCF)</option>'
@@ -10480,7 +10828,7 @@ svg.pm{overflow:visible}
           + '<textarea id="lpRef" rows="2" class="mono" placeholder="MN908947.3   — or per sample:  L55=MN908947.3; L75=AB000001.1"></textarea>'
           + '<span class="note">NCBI accessions, and/or a FASTA in the input whose file name contains ref / wt. Each target consensus is aligned to the references and the best one is used; '
           + 'only the region the product covers is analysed.</span></div></div></div>'
-      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>CRISPR/Cas editing</h3><span class="hint">% insertion / deletion / substitution at the cut site</span></div>'
+      + '<div class="panel" style="margin-top:12px" data-wz="settings"><div class="sechdr"><h3>CRISPR/Cas editing</h3><span class="hint">% insertion / deletion / substitution at the cut site</span></div>'
         + '<div class="grid2"><div class="f wide"><label for="lpGuide">Guide (protospacer, 20 nt)</label>'
           + '<textarea id="lpGuide" rows="2" class="mono" placeholder="GACCCCAAAATTTGCAACTA   — or per sample:  S1=GACC…; S2=TTGC…"></textarea>'
           + '<span class="note">Leave it empty for no CRISPR analysis. The protospacer without the PAM; it is searched in the unedited (wild-type) sequence on both strands and the cut site is taken 3 bp before the PAM (SpCas9). The wild type is the reference above — an accession or a FASTA whose file name contains ref / wt.</span></div>'
@@ -10496,11 +10844,11 @@ svg.pm{overflow:visible}
           + '<span class="note">Only insertions, deletions and substitutions inside this window around the cut are counted (CRISPResso uses \u00b110 too).</span></div>'
         + '<div class="f"><label for="lpCtrl">Unedited control sample</label><input type="text" id="lpCtrl" class="mono" placeholder="WT, or NP25011">'
           + '<span class="note">Nanopore reads carry base error, so the report also gives the values with this sample subtracted. Empty: a sample named WT / control / unedited is used if there is one.</span></div></div></div>'
-      + '<div class="panel adv"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="lpBody">'
+      + '<div class="panel adv" data-wz="settings"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="lpBody">'
         + '<svg class="chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>'
         + 'Pipeline settings<span class="hint">every value is recorded with the run</span></button>'
         + '<div class="advbody" id="lpBody">' + lpcrSpec().map(function(st){ return stepCard(st, [], it.key); }).join("") + '</div></div>'
-      + '<div id="runErr"></div><div class="runbar"><span class="msg" id="runMsg"></span><span class="sp"></span>'
+      + '<div id="runErr" data-wz="start"></div><div class="runbar" data-wz="start"><span class="msg" id="runMsg"></span><span class="sp"></span>'
         + '<button class="btn pri" id="runBtn" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l14 8-14 8z"/></svg>Start analysis</button></div>';
     var ab = document.getElementById("advBtn"), abody = document.getElementById("lpBody");
     ab.addEventListener("click", function(){
@@ -10523,6 +10871,7 @@ svg.pm{overflow:visible}
     document.getElementById("runBtn").addEventListener("click", lpRun);
     lpPreflight();
     mountStepper("lpBody");
+    mountWizard();
   }
 
   function lpAccept(j){
@@ -12483,7 +12832,8 @@ svg.pm{overflow:visible}
     {key:"original", name:"Original", desc:"The console as it has always been: light or dark, teal."},
     {key:"orbit",    name:"Orbit",    desc:"Dark, thin lines, orange glow — pipelines around a core, steps as a ring."},
     {key:"indigo",   name:"Classic indigo", desc:"The colours of the classic UI: indigo rail, white pages, cyan accents."},
-    {key:"nebula",   name:"Nebula", desc:"Light purple space — frosted glass over a lilac sky, a lit pill that glides through the menu."}
+    {key:"nebula",   name:"Nebula", desc:"Light purple space — frosted glass over a lilac sky, a lit pill that glides through the menu."},
+    {key:"cosmic",   name:"Cosmic", desc:"A dark constellation — gold core, glowing pipelines, and a new job walked one step at a time."}
   ];
   var homeKey = "";
 
@@ -12808,7 +13158,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.78.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.79.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
@@ -13214,15 +13564,18 @@ svg.pm{overflow:visible}
      ring  — the classic ring with DNA strands
      3d    — the WebGL helix (desktop program, when the PC has WebGL)
      Every design marks its pipelines [data-hn] so hovering and clicking work the same way. */
-  var PM_LIST = [["orbit", "Orbit"], ["hive", "Hive"], ["metro", "Metro"], ["ring", "Classic"], ["3d", "3D helix"]];
-  var PM_VB = {orbit: "0 0 1000 620", hive: "110 96 780 520", metro: "0 64 1000 690", ring: "-10 -10 1020 1080"};
+  var PM_LIST = [["orbit", "Orbit"], ["hive", "Hive"], ["metro", "Metro"], ["cosmic", "Cosmic"], ["ring", "Classic"], ["3d", "3D helix"]];
+  var PM_VB = {orbit: "0 0 1000 620", hive: "110 96 780 520", metro: "0 64 1000 690", cosmic: "0 0 1000 620", ring: "-10 -10 1020 1080"};
   var PM_GRP = ["Short-read", "Long-read", "Whole genome", "Sanger", "Pop. genomics"];
   function pm3dOk(){ return DESKTOP && !H3D_FAILED && !!window.WebGLRenderingContext; }
   function pmStyle(){
     var v = "";
     try{ v = localStorage.getItem("nga-pmap") || ""; }catch(e){}
     if(v === "3d" && !pm3dOk()) v = "";
-    return PM_LIST.some(function(x){ return x[0] === v; }) ? v : "orbit";
+    /* The Cosmic skin opens on its own map; any other skin keeps Orbit. A map the user picked
+       himself is kept whatever the skin — the default only fills in what was never chosen. */
+    var dflt = skinName() === "cosmic" ? "cosmic" : "orbit";
+    return PM_LIST.some(function(x){ return x[0] === v; }) ? v : dflt;
   }
   function pmItems(){
     var out = [];
@@ -13423,7 +13776,10 @@ svg.pm{overflow:visible}
     var key = style + "|" + items.map(function(it){
       return it.key + (STATE.unlocked[it.key] ? "+" : "-") + (run[it.key] || []).map(function(j){
         return j.job_id + ":" + Math.round((Number(j.progress) || 0) / 5); }).join(",");
-    }).join("|") + (still ? "~" : "");
+    }).join("|") + (still ? "~" : "")
+      /* Cosmic counts finished runs and the months, so a change to the list with nothing running
+         (a run deleted, a run finished on another computer, midnight on the 1st) must repaint */
+      + "|" + STATE.jobs.length + "|" + new Date().getMonth();
     var nRun = Object.keys(run).reduce(function(a, k){ return a + run[k].length; }, 0);
     var sub = document.getElementById("homeSub");
     if(sub) sub.textContent = nRun
@@ -13434,11 +13790,146 @@ svg.pm{overflow:visible}
       svg.setAttribute("viewBox", PM_VB[style]);
       svg.setAttribute("class", "pm pm-" + style);
       var st = document.getElementById("homeStage"); if(st) st.setAttribute("data-pm", style);
-      svg.innerHTML = (style === "hive" ? pmHive : style === "metro" ? pmMetro : pmOrbit)(px, run, still);
+      svg.innerHTML = (style === "hive" ? pmHive : style === "metro" ? pmMetro
+                      : style === "cosmic" ? pmCosmic : pmOrbit)(px, run, still);
       pmWire(svg);
+      if(style === "cosmic") cmWireMonths(svg);
     }
     pmAfter(svg, run);
   }
+  /* ══ cosmic — the constellation (v2.79) ═══════════════════════════════════════════════════════
+     A gold core beams out to every pipeline; each pipeline is a glowing orb with its name and how
+     many runs it has finished. Down the left edge, the last six months with their run counts —
+     pointing at a month dims the pipelines that had no run in it. Every figure comes from
+     STATE.jobs; nothing here is decorative-but-made-up. */
+  /* One row per family, in CATALOG's order, and enough slots for every pipeline in it: a family
+     with more pipelines than slots wraps, and a wrapped orb is only offset — add slots here when a
+     pipeline is added to CATALOG. */
+  var CM_SLOT = [
+    [[340, 182], [300, 420], [470, 140], [500, 508], [660, 166], [690, 430]],   /* short-read */
+    [[800, 124], [866, 292], [812, 452]],                                       /* long-read */
+    [[186, 300]],                                                               /* whole genome */
+    [[252, 544]],                                                               /* Sanger */
+    [[948, 534]]                                                                /* pop. genomics */
+  ];
+  function cmMonths(items, n){
+    var now = new Date(), out = [];
+    for(var i = n - 1; i >= 0; i--){
+      var d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      out.push({y: d.getFullYear(), m: d.getMonth(), lab: d.toLocaleDateString("en-GB", {month: "short"}).slice(0, 3),
+                n: 0, keys: {}});
+    }
+    STATE.jobs.forEach(function(j){
+      var t = Number(j.finished_at) || Number(j.started_at) || Number(j.created_at) || 0;
+      if(!t) return;
+      var d = new Date(t * 1000);
+      for(var i = 0; i < out.length; i++){
+        if(out[i].y === d.getFullYear() && out[i].m === d.getMonth()){
+          out[i].n++;
+          var it = pipeOf(j, items);
+          if(it) out[i].keys[it.key] = 1;
+          break;
+        }
+      }
+    });
+    return out;
+  }
+  function cmDone(items){
+    var c = {};
+    STATE.jobs.forEach(function(j){
+      if(j.status !== "completed") return;
+      var it = pipeOf(j, items);
+      if(it) c[it.key] = (c[it.key] || 0) + 1;
+    });
+    return c;
+  }
+  function pmCosmic(items, run, still){
+    var cx = 520, cy = 318, o = [pmDefs(), pmStars(96, 1000, 620, still)];
+    var its = items.map(function(x){ return x.it; });
+    var done = cmDone(its), months = cmMonths(its, 6);
+    /* the month rail */
+    var ry = 112, rstep = 74;
+    o.push('<g class="pm-rail">');
+    o.push('<line x1="56" y1="' + (ry - 26) + '" x2="56" y2="' + (ry + rstep * (months.length - 1) + 26) + '"/>');
+    months.forEach(function(mo, i){
+      var y = ry + i * rstep, cur = i === months.length - 1;
+      o.push('<g class="pm-mo' + (cur ? ' on' : '') + '" data-cm-mo="' + i + '">'
+        + '<title>' + esc(mo.lab) + ': ' + mo.n + ' run' + (mo.n === 1 ? '' : 's') + '</title>'
+        + '<rect x="16" y="' + (y - 15) + '" width="80" height="30" rx="15"/>'
+        + '<text x="36" y="' + (y + 4) + '" class="pm-mol">' + esc(mo.lab) + '</text>'
+        + '<text x="84" y="' + (y + 4) + '" text-anchor="end" class="pm-mon">' + mo.n + '</text></g>');
+    });
+    o.push('</g>');
+    /* where each pipeline sits */
+    var nodes = [];
+    items.forEach(function(x){
+      var slots = CM_SLOT[x.gi] || CM_SLOT[0];
+      var k = nodes.filter(function(n){ return n.x.gi === x.gi; }).length;
+      var pt = slots[k % slots.length], lap = Math.floor(k / slots.length);
+      nodes.push({x: x, px: pt[0] + lap * 74, py: pt[1] + lap * 84});
+    });
+    /* constellation lines inside a family, then the beams from the core */
+    [0, 1, 2, 3, 4].forEach(function(gi){
+      var mem = nodes.filter(function(n){ return n.x.gi === gi; });
+      for(var i = 1; i < mem.length; i++)
+        o.push('<line class="pm-cline" x1="' + mem[i - 1].px + '" y1="' + mem[i - 1].py + '" x2="' + mem[i].px
+          + '" y2="' + mem[i].py + '" style="stroke:' + pmCol(gi) + '"/>');
+    });
+    nodes.forEach(function(n){
+      var on = !!run[n.x.it.key], col = pmCol(n.x.gi);
+      o.push('<line class="pm-ray' + (on ? ' hot' : '') + '" x1="' + cx + '" y1="' + cy + '" x2="' + n.px + '" y2="' + n.py
+        + '" style="stroke:' + col + '"/>');
+      if(on) o.push('<line class="pm-beam" x1="' + cx + '" y1="' + cy + '" x2="' + n.px + '" y2="' + n.py
+        + '" style="stroke:' + col + '">'
+        + (still ? '' : '<animate attributeName="stroke-dashoffset" from="0" to="-40" dur="1s" repeatCount="indefinite"/>')
+        + '</line>');
+    });
+    o.push(pmCore(cx, cy, 58, still));
+    nodes.sort(function(a, b){ return a.py - b.py; }).forEach(function(n){
+      var it = n.x.it, col = pmCol(n.x.gi), on = run[it.key], open = !!STATE.unlocked[it.key];
+      var pct = on ? Math.max(3, Math.min(100, Number(on[0].progress) || 0)) : 0;
+      var mos = months.map(function(mo, i){ return mo.keys[it.key] ? i : -1; })
+                      .filter(function(i){ return i >= 0; }).join(",");
+      var nd = done[it.key] || 0;
+      o.push('<g class="pn cm' + (open ? '' : ' locked') + (on ? ' run' : '') + '" data-hn="' + esc(it.key)
+        + '" data-cm-mos="' + mos + '" transform="translate(' + n.px + ' ' + n.py + ')"><g class="lift">'
+        + '<title>' + esc(it.label) + '</title>'
+        + '<circle r="' + (on ? 56 : 42) + '" style="fill:' + col + '" opacity="' + (on ? '.34' : '.16')
+        + '" filter="url(#pmBlur)">'
+        + (on && !still ? '<animate attributeName="r" values="48;64;48" dur="2.3s" repeatCount="indefinite"/>' : '')
+        + '</circle>'
+        + '<circle r="30" class="pm-bg" style="stroke:' + col + '"/>'
+        + '<circle r="30" style="fill:' + col + '" fill-opacity=".30"/>'
+        + '<circle r="11" cx="-9" cy="-10" fill="#fff" opacity=".22"/>'
+        + (on ? '<circle r="38" fill="none" style="stroke:' + col + '" stroke-width="4" stroke-linecap="round" pathLength="100" stroke-dasharray="'
+              + pct + ' 100" transform="rotate(-90)"/>' : '')
+        + '<text class="pm-sh" text-anchor="middle" y="52" font-size="15">' + esc(PIPE_SHORT[it.key] || it.key) + '</text>'
+        + '<text class="pm-lb" text-anchor="middle" y="68" font-size="12">'
+        + (open ? (nd ? nd + ' run' + (nd === 1 ? '' : 's') : (on ? 'first run' : 'no run yet')) : 'locked') + '</text>'
+        + (on ? pmPct(it.key, 86) : '')
+        + '</g></g>');
+    });
+    return o.join("");
+  }
+  /* pointing at a month dims the pipelines that had no run in it */
+  function cmWireMonths(svg){
+    var mos = svg.querySelectorAll("[data-cm-mo]");
+    Array.prototype.forEach.call(mos, function(g){
+      var i = g.getAttribute("data-cm-mo");
+      g.addEventListener("mouseenter", function(){
+        svg.classList.add("cm-filter");
+        Array.prototype.forEach.call(svg.querySelectorAll("[data-cm-mos]"), function(n){
+          var list = (n.getAttribute("data-cm-mos") || "").split(",");
+          n.classList.toggle("dim", list.indexOf(i) === -1);
+        });
+      });
+      g.addEventListener("mouseleave", function(){
+        svg.classList.remove("cm-filter");
+        Array.prototype.forEach.call(svg.querySelectorAll("[data-cm-mos]"), function(n){ n.classList.remove("dim"); });
+      });
+    });
+  }
+
   function pmSwitcher(){
     var cur = pmStyle();
     return PM_LIST.filter(function(x){ return x[0] !== "3d" || pm3dOk(); }).map(function(x){

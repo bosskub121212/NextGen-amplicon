@@ -377,6 +377,10 @@ def main():
     test_rename_fast.main()
     FAILS.extend(test_rename_fast.FAILS)
 
+    import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
+    test_cosmic_fast.main()
+    FAILS.extend(test_cosmic_fast.FAILS)
+
     import test_longpcr_crispr_fast          # CRISPR/Cas editing at the cut site (simulated reads)
     test_longpcr_crispr_fast.main()
     FAILS.extend(test_longpcr_crispr_fast.FAILS)
