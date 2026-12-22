@@ -8011,6 +8011,8 @@ svg.pm{overflow:visible}
     function ready(list){
       sel._k2 = list;                                      /* before the first k2Pick, or it has nothing to read */
       sel.addEventListener("change", k2Pick);
+      var t = document.getElementById("f_sg_kraken_dbCustom");
+      if(t) t.addEventListener("input", function(){ if(FORM && FORM.pf) FORM.pf(); });
       k2Pick();
     }
     function k2Note(html){
@@ -8026,7 +8028,9 @@ svg.pm{overflow:visible}
                         + (MACHINE.ram_gb && MACHINE.ram_gb < x.ram_hint_gb
                            ? ' — this computer reports ' + MACHINE.ram_gb + ' GB. Turn on "Read the index from disk" above, or pick a smaller index.'
                            : "") + ". <span class='mono'>" + esc(x.path) + "</span>");
-      else k2Note("");
+      else if((sel._k2 || []).length) k2Note("");        /* an empty list keeps the install hint */
+      if(FORM && FORM.pf) FORM.pf();                       /* the list arrives after the form is drawn: the
+                                                              pill and the Start button must hear of it */
     }
   }
 
@@ -9363,6 +9367,8 @@ svg.pm{overflow:visible}
     var k2Sel = document.getElementById("f_sg_kraken_db");
     var k2Txt = document.getElementById("f_sg_kraken_dbCustom");
     if(isMgx) dbOk = !!(k2Sel && (k2Sel.value === "__custom__" ? (k2Txt && k2Txt.value.trim()) : k2Sel.value));
+    var k2Wait = isMgx && k2Sel && !k2Sel._k2;             /* /databases has not answered yet */
+    var k2Path = isMgx && k2Sel && k2Sel.value === "__custom__";
 
     el.innerHTML =
         pf((FORM.files.length || FORM.jobId) ? (!!FORM.jobId && n > 0) : null,
@@ -9378,7 +9384,9 @@ svg.pm{overflow:visible}
            "Metadata does not match the samples",
            "No metadata (optional)")
       + (ncbiNames ? pf(true, "Names from NCBI nt (internet) — no database file needed", "", "")
-      : isMgx ? pf(dbOk, "Kraken 2 index chosen", "No Kraken 2 index on this computer — run setup_shotgun.sh", "")
+      : isMgx ? pf(k2Wait ? null : dbOk, "Kraken 2 index chosen",
+                   k2Path ? "Type the Kraken 2 index folder" : "No Kraken 2 index on this computer — run setup_shotgun.sh",
+                   "Reading the Kraken 2 indexes…")
 
       : isPg ? pf(dbOk, "Reference genome given", "No reference genome yet", "")
       : pf(dbOk, "Database selected",
@@ -13408,7 +13416,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.80.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.80.1";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

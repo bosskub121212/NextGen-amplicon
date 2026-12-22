@@ -171,6 +171,7 @@ def _behaviour():
           '"SHOTGUN")' in (ROOT / "backend" / "main.py").read_text().split(
               "DADA2_TAXONOMY_MARKERS_EXCLUDED", 1)[1][:260])
     _package()
+    _index_pill()
 
 
 def _bracken(M, p) -> str:
@@ -196,6 +197,108 @@ def _package():
             check("the package calls it Kraken 2, not Emu", getattr(run, "engine", "") == "shotgun")
     except Exception:
         check("the delivered package reads a shotgun run", False, traceback.format_exc()[-500:])
+
+
+def _index_pill():
+    """The preflight pill follows the index list, which arrives AFTER the form is drawn (v2.80.1:
+    it was painted once, before the answer, and kept saying "No Kraken 2 index" on a computer that
+    had one). Real page, real browser, /databases answered late."""
+    name = "the Kraken 2 pill follows the index list"
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        check(name + " (skipped — Playwright is not installed here)", True)
+        return
+    import http.server, json, threading, time
+    idx = {"path": "/db/k2_pluspf_16", "name": "k2_pluspf_16", "size_gb": 14.9, "registered": True, "ram_hint_gb": 21}
+    state = {"list": [idx], "fail": False}
+    root = str(Path(__file__).resolve().parent.parent / "frontend-beta")
+
+    class H(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=root, **k)
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path.endswith((".html", ".js", ".css")):
+                return super().do_GET()
+            ans, code = {}, 200
+            if path == "/databases":
+                time.sleep(0.7)
+                ans = {"databases": {}, "available": [], "kraken2_indexes": state["list"],
+                       "humann": {"ready": False, "reason": "not here"}}
+                code = 500 if state["fail"] else 200
+            elif path == "/license/status":
+                ans = {"valid": True, "licensed_to": "T", "company": "T", "mode": "full",
+                       "days_remaining": 999, "pipelines": ["16S", "Shotgun"]}
+            elif path == "/version":
+                ans = {"version": "test"}
+            elif path == "/jobs":
+                ans = {"jobs": []}
+            elif path == "/queue":
+                ans = {"queue": []}
+            b = json.dumps(ans).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        do_POST = do_GET
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as pw:
+            try:
+                b = pw.chromium.launch()
+            except Exception as e:
+                check(name + " (skipped — no browser here)", True, str(e)[:60])
+                return
+
+            def form():
+                pg = b.new_page(viewport={"width": 1500, "height": 1000})
+                pg.set_default_timeout(15000)
+                pg.goto(f"http://127.0.0.1:{srv.server_address[1]}/index.html?app=desktop", wait_until="networkidle")
+                pg.evaluate("() => Array.from(document.querySelectorAll('.pipe'))"
+                            ".find(x => /Shotgun/.test(x.textContent)).click()")
+                pg.wait_for_selector("#f_sg_kraken_db", state="attached")
+                return pg
+
+            def pill(pg):
+                return pg.evaluate("() => document.getElementById('pre').textContent")
+            pg = form()
+            check("while the list is on its way the pill says so, not that there is none",
+                  "No Kraken 2 index" not in pill(pg) and "Reading the Kraken 2 indexes" in pill(pg), pill(pg)[-90:])
+            pg.wait_for_timeout(1800)
+            check("a computer with an index says so once the list is in, with nothing touched",
+                  "Kraken 2 index chosen" in pill(pg), pill(pg)[-90:])
+            pg.evaluate("() => { var s = document.getElementById('f_sg_kraken_db'); s.value = '__custom__';"
+                        " s.dispatchEvent(new Event('change')); }")
+            check("choosing 'Type a path' with no path yet asks for the path",
+                  "Type the Kraken 2 index folder" in pill(pg), pill(pg)[-90:])
+            pg.evaluate("() => { var t = document.getElementById('f_sg_kraken_dbCustom'); t.value = '/x/y';"
+                        " t.dispatchEvent(new Event('input')); }")
+            check("typing the path turns the pill green", "Kraken 2 index chosen" in pill(pg), pill(pg)[-90:])
+            state["list"] = []
+            pg = form()
+            pg.wait_for_timeout(1800)
+            check("a computer with no index is still told to install one",
+                  "No Kraken 2 index on this computer" in pill(pg), pill(pg)[-90:])
+            state["fail"] = True
+            pg = form()
+            pg.wait_for_timeout(1800)
+            check("a list that could not be read is not reported as 'no index'",
+                  "No Kraken 2 index" not in pill(pg) and "Type the Kraken 2 index folder" in pill(pg), pill(pg)[-90:])
+            b.close()
+    except Exception as e:
+        check(name, False, repr(e)[:200])
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def _imports() -> bool:
