@@ -438,13 +438,15 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     root.mkdir(parents=True)
     notes, N = [], 6
     engine = getattr(run, "engine", run.kind)
-    feat = {"emu": "Taxa_table", "vsearch": "OTU"}.get(engine, "ASV")
-    step3 = {"emu": "Emu", "vsearch": "VSEARCH"}.get(engine, "DADA2")
+    feat = {"emu": "Taxa_table", "vsearch": "OTU", "shotgun": "Taxa_table"}.get(engine, "ASV")
+    step3 = {"emu": "Emu", "vsearch": "VSEARCH", "shotgun": "Kraken2"}.get(engine, "DADA2")
     _refresh_read_qc(run_dir, upload_dir, notes)
     rrun = RB.Run(run_dir, RB.KITOME, job_label or name, samples=sel if subset else None)
     long_read = run.kind == "emu" or engine == "pacbio" or (engine == "vsearch" and not getattr(rrun, "paired", False))
-    tech = "ONT" if run.kind == "emu" or (engine == "vsearch" and long_read) else "PacBio" if engine == "pacbio" \
-        else "Illumina"
+    tech = ("ONT" if (run.kind == "emu" and engine != "shotgun") or (engine == "vsearch" and long_read)
+            else "PacBio" if engine == "pacbio"
+            else str(run.summary.get("platform") or "").upper() or "Illumina" if engine == "shotgun"
+            else "Illumina")
     D = {"qc": root / "1.QC", "filt": root / ("2.Filter" if long_read else "2.Cutadapt"), "s3": root / f"3.{step3}",
          "feat": root / f"4.{feat}", "taxa": root / "5.Taxonomy_Identification",
          "alpha": root / "6.Diversity" / "Alpha", "beta": root / "6.Diversity" / "Beta",
@@ -616,7 +618,8 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     tot = {s: sum(a["counts"].get(s, 0) for a in run.asvs) for s in sel}
     emu = run.kind == "emu"     # Emu: its tax_id beside the ID, so the unassigned rows are named, not blank
     # Emu's tax_id / VSEARCH's OTU name beside the ID: the pipeline's own name of each row
-    idcol = "Emu_tax_id" if engine == "emu" else "OTU_id" if engine == "vsearch" else None
+    idcol = "Emu_tax_id" if engine == "emu" else "OTU_id" if engine == "vsearch" \
+        else "NCBI_tax_id" if engine == "shotgun" else None
     _csv(D["feat"] / f"{feat}_count_table_named.csv", ["ID"] + ([idcol] if idcol else []) + AD.RANKS + sel
          + ["Total"] + (["Sequence"] if not emu else []),
          [[a["sv"]] + ([a.get("id", "")] if idcol else [])

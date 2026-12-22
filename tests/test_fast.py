@@ -88,6 +88,23 @@ def make_result(d: Path, kind: str):
                     f"Musca{i}_7369", f"Musca{i} domestica_7370"] for i, a in enumerate(ids)])
         (d / "pipeline_summary.json").write_text("{}")
         (d / "run_params.json").write_text(json.dumps({"marker": "COX1"}))
+    elif kind == "shotgun":
+        # shotgun_pipeline.py: one row per species (tax_id), Bracken read counts, its own tracking
+        ids = [str(1000 + i) for i in range(6)]
+        write_csv(d / "asv_table.csv", ["tax_id"] + S, [[a] + c for a, c in zip(ids, counts)])
+        write_csv(d / "taxonomy.csv", ["tax_id", "Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species"],
+                  [[a, "Bacteria", "Bacillota", "Bacilli", "Bacillales", "Bacillaceae", f"Genus{i}",
+                    f"Genus{i} sp."] for i, a in enumerate(ids)])
+        write_csv(d / "read_tracking.csv",
+                  ["sample", "input", "after_qc", "host_removed", "classified", "unclassified",
+                   "host_classified", "below_min_abundance", "final"],
+                  [[s, 200, 190, 5, 170, 15, 0, 2, sum(c[j] for c in counts)] for j, s in enumerate(S)])
+        (d / "summary.json").write_text(json.dumps(
+            {"pipeline": "shotgun", "platform": "illumina", "beta": True, "kraken_db_name": "k2_pluspf_16",
+             "bracken_level": "S", "bracken_threshold": 10, "host": "none", "min_abundance_pct": 0.01,
+             "n_samples": len(S), "n_taxa": len(ids), "emu_counts": "estimated_reads",
+             "domains": {"Bacteria": float(sum(sum(c) for c in counts))}, "tools": {}}))
+        (d / "run_params.json").write_text(json.dumps({"marker": "SHOTGUN"}))
     elif kind in ("vsearch", "emu"):
         ids = [f"OTU_{i+1}" if kind == "vsearch" else str(1000 + i) for i in range(6)]
         write_csv(d / "asv_table.csv", [""] + S, [[a] + c for a, c in zip(ids, counts)])
@@ -219,9 +236,13 @@ def main():
           and "frontend-beta" in main_src)
 
     print()
-    import test_no_shotgun_fast              # the shotgun pipeline was removed in v2.46.0
-    test_no_shotgun_fast.main()
-    FAILS.extend(test_no_shotgun_fast.FAILS)
+    import test_func_fast                    # shotgun: the HUMAnN function step, the gate, the report
+    test_func_fast.main()
+    FAILS.extend(test_func_fast.FAILS)
+
+    import test_shotgun_restored_fast        # the shotgun pipeline is wired into the app again
+    test_shotgun_restored_fast.main()
+    FAILS.extend(test_shotgun_restored_fast.FAILS)
     print()
     import test_desktop_fast                 # Windows installer / launcher: the WSL-side scripts
     test_desktop_fast.main()

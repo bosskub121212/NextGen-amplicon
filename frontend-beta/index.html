@@ -1117,7 +1117,7 @@ html.desktop:not(.calm)[data-skin="nebula"] .ng-in{animation-name:nbIn;animation
 :root[data-skin="cosmic"] .chip{border-radius:999px}
 /* Home: the constellation */
 :root[data-skin="cosmic"] .home{--hub:#e8c37a;--hub2:#9ae6d2;--spark:#fff3d6;color:#e9f4f0;
-  --g2:#b794f6;--g3:#67c8f6;--g4:#5fd3a2;--g5:#f472b6;
+  --g2:#b794f6;--g3:#67c8f6;--g4:#5fd3a2;--g5:#f472b6;--g6:#ff9966;
   --nodebg:rgba(4,18,15,.78);--pmline:rgba(154,230,210,.18);
   --hubbg:radial-gradient(1000px 680px at 46% 52%,rgba(17,74,64,.55),transparent 70%),
     radial-gradient(620px 420px at 82% 14%,rgba(183,148,246,.12),transparent 70%),#030e0c}
@@ -1292,9 +1292,10 @@ input[type=text],select{border-radius:10px}
   .dkpis{grid-template-columns:minmax(0,1fr)}}
 
 /* ══ v2.76 — the pipeline map designs (Orbit, Hive, Metro) and their switcher ══ */
-.home{--g1:var(--hub);--g2:var(--hub2);--g3:#fbbf24;--g4:#34d399;--g5:#f472b6;--nodebg:rgba(6,10,22,.72);--pmline:rgba(255,255,255,.16)}
+.home{--g1:var(--hub);--g2:var(--hub2);--g3:#fbbf24;--g4:#34d399;--g5:#f472b6;--g6:#a78bfa;
+  --nodebg:rgba(6,10,22,.72);--pmline:rgba(255,255,255,.16)}
 :root[data-skin="orbit"] .home{--g2:#ffb38a;--g3:#ffd166}
-:root[data-skin="nebula"] .home{--g3:#d97706;--g4:#059669;--g5:#db2777;--nodebg:rgba(250,247,255,.92);--pmline:rgba(76,29,149,.18)}
+:root[data-skin="nebula"] .home{--g3:#d97706;--g4:#059669;--g5:#db2777;--g6:#7c3aed;--nodebg:rgba(250,247,255,.92);--pmline:rgba(76,29,149,.18)}
 svg.pm{overflow:visible}
 .pm text{fill:currentColor;font-family:var(--mono);pointer-events:none}
 .pm .pm-sh{font-weight:700}
@@ -1520,6 +1521,10 @@ svg.pm{overflow:visible}
     {grp:"Population genomics", items:[
       {key:"PopGen",   label:"Population genomics (SNP)", marker:"POPGEN",
        desc:"Whole-genome or reduced-representation Illumina reads of many individuals against a reference genome: SNP calling (bcftools or GATK), maximum-likelihood tree, PCA, ADMIXTURE and STRUCTURE, Ho / He / FIS and pairwise FST, clonality (MLG, index of association). Haploid (most fungi) or diploid."}
+    ]},
+    {grp:"Shotgun metagenome", items:[
+      {key:"Shotgun",  label:"Shotgun metagenome", marker:"SHOTGUN",
+       desc:"Whole-community shotgun reads (Illumina paired-end or Nanopore): who is there and how much, with Kraken 2 + Bracken against the index on this computer. Optional on top: the read-based resistome (AMRFinderPlus), the functional profile (HUMAnN — pathways, KO, gene panels) and metagenome-assembled genomes (MEGAHIT / metaFlye + MetaBAT 2 + CheckM2)."}
     ]}
   ];
 
@@ -1541,7 +1546,7 @@ svg.pm{overflow:visible}
 
   /* the machine the backend runs on (GET /version): cpus = the CPUs it sees — every form's CPU threads
      starts there instead of a fixed 8 */
-  var MACHINE = {cpus: 0};
+  var MACHINE = {cpus: 0, ram_gb: 0};
   var STATE = {
     jobs: [],
     maxWorkers: null,
@@ -2993,6 +2998,26 @@ svg.pm{overflow:visible}
       if(p.wgs_sample_names && Object.keys(p.wgs_sample_names).length)
         row("Samples", Object.keys(p.wgs_sample_names).map(function(k){ return p.wgs_sample_names[k]; }).join(", "));
       row("CPU threads",         p.nThreads);
+    } else if(String(p.marker || "").toUpperCase() === "SHOTGUN"){
+      var so = function(v){ return v === true ? "on" : (v === false ? "off" : ""); };
+      row("Sequencing", p.sg_platform === "ont" ? "Oxford Nanopore"
+          : p.sg_platform === "illumina" ? "Illumina / MGI paired-end" : (p.sequencerType || "auto"));
+      row("Kraken 2 index", p.sg_kraken_db || "the index registered on this computer");
+      row("Confidence", p.sg_confidence !== undefined ? String(p.sg_confidence)
+          + (p.sg_memory_mapping ? " · index read from disk" : "") : "");
+      row("Bracken", (p.sg_bracken_level === "G" ? "genus" : "species")
+          + ", ≥ " + (p.sg_bracken_threshold !== undefined ? p.sg_bracken_threshold : 10) + " reads"
+          + (p.sg_min_abundance !== undefined ? " · species under " + p.sg_min_abundance + " % dropped" : ""));
+      row("Host removal", p.sg_host && p.sg_host !== "none" ? p.sg_host : "none");
+      if(p.sg_platform === "ont" && p.sg_min_len !== undefined)
+        row("Read filter", "≥ " + p.sg_min_len + " bp, mean Q ≥ " + p.sg_min_q);
+      row("Resistome", so(p.sg_amr) + (p.sg_amr ? " · identity ≥ "
+          + (p.sg_amr_min_identity ? p.sg_amr_min_identity + " %" : "the gene's own cut-off")
+          + ", breadth ≥ " + (p.sg_amr_min_breadth !== undefined ? p.sg_amr_min_breadth : 60) + " %" : ""));
+      row("Function", so(p.sg_func) + (p.sg_func ? " · HUMAnN · panels " + (p.sg_func_panels || "—") : ""));
+      row("Genome bins (MAGs)", so(p.sg_mags) + (p.sg_mags ? " · contigs ≥ " + (p.sg_mag_min_contig || 1500) + " bp"
+          + (p.sg_mag_polish ? " · bins polished" : "") : ""));
+      row("CPU threads", p.nThreads);
     } else if(String(p.marker || "").toUpperCase() === "SANGER"){
       var oo = function(v){ return v === true ? "on" : (v === false ? "off" : ""); };
       row("BLAST",               p.sanger_blast);
@@ -3350,9 +3375,18 @@ svg.pm{overflow:visible}
     {id:"specacc",  g:"Other", label:"Spec. Accum.", f:"specaccum.csv",      kind:"lines"},
     {id:"rankab",   g:"Other", label:"Rank Abund.",  f:"rank_abundance.csv", kind:"lines"},
     {id:"asvlen",   g:"Other", label:"ASV Lengths",  f:"asv_lengths.csv",    kind:"hist"},
-    {id:"otu",      g:"Other", label:"OTU Dist",     f:"otu_distribution.csv", kind:"box"}
+    {id:"otu",      g:"Other", label:"OTU Dist",     f:"otu_distribution.csv", kind:"box"},
+
+    /* shotgun + HUMAnN: the function tables (r_tables/func_*.csv, written by shotgun_func.func_stats).
+       They are only offered when the run really has them — the editor hides a chart whose file is missing. */
+    {id:"fpath",    g:"Function", label:"Pathways",      f:"func_pathways.csv", kind:"stack"},
+    {id:"fko",      g:"Function", label:"KEGG KO",       f:"func_ko.csv",       kind:"stack"},
+    {id:"fpanel",   g:"Function", label:"Gene panels",   f:"func_panels.csv",   kind:"stack"},
+    {id:"fheat",    g:"Function", label:"Pathway heatmap", f:"func_pathways.csv", kind:"taxheat"},
+    {id:"falpha",   g:"Function", label:"Functional alpha", f:"func_alpha.csv", kind:"alpha", metric:"Shannon_pathways"},
+    {id:"fpcoa",    g:"Function", label:"PCoA (KO)",     f:"func_pcoa_ko.csv",  kind:"scatter"}
   ];
-  var TAB_GROUPS = ["Taxonomy", "Alpha", "Beta", "Other"];
+  var TAB_GROUPS = ["Taxonomy", "Alpha", "Beta", "Function", "Other"];
 
   /* Sequential ramps for the heatmaps — the production console's list, kept so
      a job styled there looks the same here. Viridis is the default because it
@@ -7430,6 +7464,7 @@ svg.pm{overflow:visible}
      that the run cannot use. */
   function stepSpec(key){
     if(key === "PopGen") return popgenSpec();
+    if(key === "Shotgun") return shotgunSpec();
     var dada2   = ["16S", "12S", "18S-nema"].indexOf(key) !== -1;
     var isONT   = key === "ONT-16S";
     var isPB    = key === "PacBio";
@@ -7642,6 +7677,67 @@ svg.pm{overflow:visible}
   }
 
   /* Population genomics (SNP): every setting of popgen_pipeline.py, as pg_* RunParams fields. */
+  /* Shotgun metagenome (back in v2.80.0). Kraken 2 + Bracken is the profile; the resistome, the
+     function profile and the genome bins are three steps of their own, each off until asked for.
+     Every value here is a command-line option of shotgun_pipeline.py and is recorded with the run. */
+  function shotgunSpec(){
+    return [
+      {n:1, title:"Reads",
+       why:"What the reads are decides how they are trimmed: fastp for Illumina pairs, chopper for Nanopore.",
+       fields:[
+        ["sg_platform", "Sequencing", "select", "auto", [
+          ["auto", "follow Run type above"],
+          ["illumina", "Illumina / MGI paired-end (fastp)"],
+          ["ont", "Oxford Nanopore (chopper)"]]],
+        ["sg_min_len", "Nanopore: minimum read length", "int", "500", "bp — Illumina runs ignore this"],
+        ["sg_min_q", "Nanopore: minimum mean quality", "num", "10", "Q — Illumina runs ignore this"],
+        ["sg_host", "Host removal", "host", "none", ""]
+       ]},
+      {n:2, title:"Kraken 2",
+       why:"The index decides what can be found at all, and how much RAM the run needs.",
+       fields:[
+        ["sg_kraken_db", "Kraken 2 index", "k2", "", ""],
+        ["sg_confidence", "Confidence", "num", "0.0",
+         "0 = Kraken 2's default. 0.05–0.1 drops shaky hits (fewer false species, a little less sensitivity)."],
+        ["sg_memory_mapping", "Read the index from disk", "bool", "false",
+         "On when the machine has less RAM than the index needs — much slower, but it runs."]
+       ]},
+      {n:3, title:"Bracken",
+       why:"Kraken 2 counts reads at the node it is sure of; Bracken redistributes them to species (or genus).",
+       fields:[
+        ["sg_bracken_level", "Level", "select", "S", [
+          ["S", "Species"],
+          ["G", "Genus"]]],
+        ["sg_bracken_threshold", "Minimum reads", "int", "10", "a taxon needs this many reads before Bracken keeps it"],
+        ["sg_min_abundance", "Minimum abundance", "num", "0.01",
+         "% of a sample — species under this are dropped from the tables and counted in the report"]
+       ]},
+      {n:4, title:"Resistome, function and genomes",
+       why:"Three steps on top of the profile, each off until it is asked for. Function (HUMAnN) is slow and "
+           + "holds ~25 GB: while it runs, this job has the machine to itself and everything else waits in the queue.",
+       fields:[
+        ["sg_amr", "Resistance genes in the reads", "bool", "true",
+         "AMRFinderPlus reference genes: which are there, how well covered, and in which samples"],
+        ["sg_amr_min_identity", "AMR: minimum identity", "num", "0", "% — 0 uses AMRFinderPlus's own cut-off for each gene"],
+        ["sg_amr_min_breadth", "AMR: minimum breadth", "num", "60", "% of the gene that must be covered before it is reported"],
+        ["sg_func", "Function (HUMAnN)", "func", "false", ""],
+        ["sg_func_panels", "Gene panels", "text", "gut,food,environment",
+         "which panels of genes to count — gut, food, environment (comma separated)"],
+        ["sg_mags", "Genome bins (MAGs)", "bool", "false",
+         "assemble each sample and bin the contigs into draft genomes, scored with CheckM2 (slow)"],
+        ["sg_mag_min_contig", "MAGs: minimum contig", "int", "1500", "bp — contigs under this are not binned"],
+        ["sg_mag_polish", "MAGs: polish each bin (Nanopore)", "bool", "false", "medaka on each bin; Illumina runs ignore this"]
+       ]},
+      {n:5, title:"Computer",
+       why:"Kraken 2 holds the whole index in memory: the index picker above says how much this one needs.",
+       fields:[
+        ["nThreads", "CPU threads", "int", "8", ""],
+        ["run_maaslin3", "MaAsLin 3 differential abundance", "bool", "true",
+         "when the metadata has a variable with replicated levels — on the species, and on the function tables when they are made"]
+       ]}
+    ];
+  }
+
   function popgenSpec(){
     return [
       {n:1, title:"Reference genome",
@@ -7791,6 +7887,49 @@ svg.pm{overflow:visible}
         + 'value="' + esc(def) + '" placeholder="e.g. GCF_000240135.3  or  D:\\refs\\genome.fasta">'
         + '<datalist id="pgRefList"></datalist><div class="dbnote" id="pgRefNote"></div>';
       setTimeout(loadPgRefs, 0);
+    } else if(kind === "func"){
+      /* HUMAnN is a separate install (setup_shotgun.sh --func, ~50 GB of databases). The form says
+         whether it is there before the run is started, rather than letting the step fail an hour in.
+         The answer comes with /databases, which the form already reads. */
+      wide = true;
+      ctl = '<select id="' + id + '" data-k="' + esc(key) + '" data-bool="1" data-func="1">'
+        + '<option value="false"' + (def === "false" ? " selected" : "") + '>off</option>'
+        + '<option value="true"'  + (def === "true"  ? " selected" : "") + '>on — MetaPhlAn + HUMAnN: MetaCyc pathways, KEGG KO, EC and the gene panels</option>'
+        + '</select><div class="dbnote" id="funcNote"></div>';
+      hint = "";
+      setTimeout(funcNote, 0);
+    } else if(kind === "host"){
+      /* none / human / mouse, or a FASTA of your own — the pipeline takes a path here too */
+      wide = true;
+      ctl = '<select id="' + id + '" data-k="' + esc(key) + '">'
+        + '<option value="none"' + (def === "none" ? " selected" : "") + '>none — keep every read</option>'
+        + '<option value="human">human (hostile, T2T + HLA)</option>'
+        + '<option value="mouse">mouse (hostile)</option>'
+        + '<option value="__custom__">a host genome of my own…</option></select>'
+        + '<div class="pathrow" id="hostCustomRow" hidden style="margin-top:6px">'
+        + '<input type="text" class="mono" id="f_sg_hostCustom" placeholder="the host FASTA on this computer, e.g. /mnt/e/refs/host.fa"></div>'
+        + '<span class="note">Host reads are removed before classification and counted in the report.</span>';
+      hint = "";
+      setTimeout(function(){
+        var se = document.getElementById("f_sg_host");
+        if(!se) return;
+        se.addEventListener("change", function(){
+          var row = document.getElementById("hostCustomRow");
+          if(row) row.hidden = se.value !== "__custom__";
+        });
+      }, 0);
+    } else if(kind === "k2"){
+      /* The indexes this computer really has (GET /databases → kraken2_indexes), with how much RAM
+         each one needs; empty means setup_shotgun.sh has not installed one yet. A path can still be
+         typed, for an index on another disk. */
+      wide = true;
+      ctl = '<select id="' + id + '" data-k="' + esc(key) + '"><option value="">— reading the indexes…</option></select>'
+        + '<div class="pathrow" id="k2CustomRow" hidden style="margin-top:6px">'
+        + '<input type="text" class="mono" id="f_sg_kraken_dbCustom" '
+        + 'placeholder="the index folder, e.g. /mnt/e/ngamp-db/kraken2/k2_pluspf_16"></div>'
+        + '<div class="dbnote" id="k2Note"></div>';
+      hint = "";
+      setTimeout(loadK2Indexes, 0);
     } else if(kind === "path"){
       wide = true;
       ctl = '<input type="text" class="mono" id="' + id + '" data-k="' + esc(key) + '" '
@@ -7809,9 +7948,86 @@ svg.pm{overflow:visible}
         + (kind === "mono" ? ' class="mono"' : "")
         + ' value="' + esc(def) + '">';
     }
-    return '<div class="f' + (wide ? " wide" : "") + '">'
+    /* the gene panels mean nothing with the function step off: the row carries an id so funcNote()
+       can show and hide it, and it starts hidden */
+    return '<div class="f' + (wide ? " wide" : "") + '"'
+      + (key === "sg_func_panels" ? ' id="funcPanelsRow" hidden' : "") + '>'
       + '<label for="' + id + '">' + esc(label) + '</label>' + ctl
       + (hint ? '<span class="note">' + esc(hint) + '</span>' : "") + '</div>';
+  }
+
+  /* Is HUMAnN installed on this computer? The answer rides along with /databases (cached in
+     STATE.databases), so the form asks nothing of its own. The gene-panels row below the switch is
+     only shown when the switch is on — the panels mean nothing without it. */
+  function funcNote(){
+    var sel = document.getElementById("f_sg_func"), note = document.getElementById("funcNote");
+    if(!sel || !note) return;
+    var row = document.getElementById("funcPanelsRow");
+    function paint(){
+      var h = (STATE.databases || {}).humann || null;
+      if(row) row.hidden = sel.value !== "true";
+      if(!h) return;
+      if(h.ready)
+        note.innerHTML = "HUMAnN is installed on this computer"
+          + (h.db_dir ? " (databases in <span class='mono'>" + esc(h.db_dir) + "</span>)" : "")
+          + ". While it runs, this job has the machine to itself.";
+      else
+        note.innerHTML = '<span style="color:var(--warn)"><b>Not installed here:</b> '
+          + esc(h.reason || "the function step is not available")
+          + ". Leave this off, or install it and run the job again.</span>";
+    }
+    sel.addEventListener("change", paint);
+    paint();
+    if(!(STATE.databases || {}).humann)
+      api("/databases").then(function(d){ STATE.databases = d; paint(); }).catch(function(){});
+  }
+
+  /* The Kraken 2 indexes on this computer, for the shotgun form. The list is what the backend
+     found (a folder holding hash.k2d), never a guess; the RAM each needs is its .k2d size plus a
+     third, which is what Kraken 2 maps. */
+  function loadK2Indexes(){
+    var sel = document.getElementById("f_sg_kraken_db");
+    if(!sel) return;
+    api("/databases").then(function(d){
+      var list = (d && d.kraken2_indexes) || [];
+      if(!list.length){
+        sel.innerHTML = '<option value="">— no Kraken 2 index on this computer —</option>'
+          + '<option value="__custom__">Type a path…</option>';
+        k2Note("No index found. Run <span class=\'mono\'>bash ~/r16s-app/setup_shotgun.sh</span> on this "
+               + "computer to install one, or type the path of an index you already have.");
+      } else {
+        sel.innerHTML = list.map(function(x){
+            return '<option value="' + esc(x.path) + '" title="' + esc(x.path) + '"'
+              + (x.registered ? " selected" : "") + '>' + esc(x.name) + ' — ' + x.size_gb + ' GB'
+              + (x.registered ? ' (the one in use)' : '') + '</option>'; }).join("")
+          + '<option value="__custom__">Type a path…</option>';
+      }
+      ready(list);
+    }).catch(function(){
+      sel.innerHTML = '<option value="__custom__" selected>Type a path…</option>';
+      ready([]);                                           /* or the path box can never be opened */
+      k2Note("The index list could not be read — type the folder that holds hash.k2d.");
+    });
+    function ready(list){
+      sel._k2 = list;                                      /* before the first k2Pick, or it has nothing to read */
+      sel.addEventListener("change", k2Pick);
+      k2Pick();
+    }
+    function k2Note(html){
+      var n = document.getElementById("k2Note");
+      if(n) n.innerHTML = html;
+    }
+    function k2Pick(){
+      var row = document.getElementById("k2CustomRow"), custom = sel.value === "__custom__";
+      if(row) row.hidden = !custom;
+      var x = (sel._k2 || []).filter(function(y){ return y.path === sel.value; })[0];
+      if(custom) k2Note("The folder that holds hash.k2d.");
+      else if(x) k2Note("Needs about <b>" + x.ram_hint_gb + " GB of RAM</b> while it runs"
+                        + (MACHINE.ram_gb && MACHINE.ram_gb < x.ram_hint_gb
+                           ? ' — this computer reports ' + MACHINE.ram_gb + ' GB. Turn on "Read the index from disk" above, or pick a smaller index.'
+                           : "") + ". <span class='mono'>" + esc(x.path) + "</span>");
+      else k2Note("");
+    }
   }
 
   /* Database options, grouped, with the custom-path escape hatch last. The
@@ -9142,6 +9358,11 @@ svg.pm{overflow:visible}
     var pgRef = document.getElementById("f_pg_reference");
     var isPg  = FORM.marker === "PopGen";
     if(isPg) dbOk = !!(pgRef && pgRef.value.trim());
+    /* A shotgun run reads no taxonomy FASTA: its reference is the Kraken 2 index picked above. */
+    var isMgx = FORM.marker === "Shotgun";
+    var k2Sel = document.getElementById("f_sg_kraken_db");
+    var k2Txt = document.getElementById("f_sg_kraken_dbCustom");
+    if(isMgx) dbOk = !!(k2Sel && (k2Sel.value === "__custom__" ? (k2Txt && k2Txt.value.trim()) : k2Sel.value));
 
     el.innerHTML =
         pf((FORM.files.length || FORM.jobId) ? (!!FORM.jobId && n > 0) : null,
@@ -9157,6 +9378,8 @@ svg.pm{overflow:visible}
            "Metadata does not match the samples",
            "No metadata (optional)")
       + (ncbiNames ? pf(true, "Names from NCBI nt (internet) — no database file needed", "", "")
+      : isMgx ? pf(dbOk, "Kraken 2 index chosen", "No Kraken 2 index on this computer — run setup_shotgun.sh", "")
+
       : isPg ? pf(dbOk, "Reference genome given", "No reference genome yet", "")
       : pf(dbOk, "Database selected",
            dbOpts.length ? "No database selected"
@@ -9170,7 +9393,8 @@ svg.pm{overflow:visible}
             : n === 0              ? "No sample could be resolved from the uploaded filenames."
             : hardProblems.length  ? "Fix the pairing problems above — a run started like this produces a table that looks fine and is not."
             : !dbOk && isPg        ? "Give the reference genome: an NCBI accession (GCF_/GCA_) or a FASTA path."
-            : !dbOk                ? "Choose a taxonomy database."
+            : !dbOk                ? (isMgx ? "Choose the Kraken 2 index."
+                                       : isPg ? "Give the reference genome." : "Choose a taxonomy database.")
             : !metaOk              ? "The metadata does not cover every sample. Remove it or fix the names."
             : "";
     run.disabled = !!why || FORM.busy;
@@ -9220,6 +9444,20 @@ svg.pm{overflow:visible}
       ? (txt ? txt.value.trim() : "")
       : (sel ? sel.value : "");
     p.taxDatabase = p.dbPath ? p.dbPath.split(/[\\/]/).pop() : "";
+
+    /* Shotgun: "follow Run type above" is answered here, so what the job records is what ran */
+    if(p.sg_platform === "auto") p.sg_platform = p.sequencerType === "ont" ? "ont" : "illumina";
+    /* Shotgun: the Kraken 2 index, with the same custom-path escape hatch as the taxonomy file */
+    var k2s = document.getElementById("f_sg_kraken_db");
+    if(k2s){
+      var k2t = document.getElementById("f_sg_kraken_dbCustom");
+      p.sg_kraken_db = k2s.value === "__custom__" ? (k2t ? k2t.value.trim() : "") : k2s.value;
+    }
+    var hss = document.getElementById("f_sg_host");
+    if(hss){
+      var hst = document.getElementById("f_sg_hostCustom");
+      p.sg_host = hss.value === "__custom__" ? (hst ? hst.value.trim() : "none") : hss.value;
+    }
 
     var ctl = document.getElementById("f_controls");
     p.controlSamples = ctl
@@ -13028,6 +13266,14 @@ svg.pm{overflow:visible}
       ["Consensus · variants", /consensus, depth and variants/i],
       ["Report",           /Summary workbooks|^Done$/i]
     ],
+    /* per sample: Read QC → host → AMR genes → Kraken2 → Bracken, then the whole-run steps.
+       The resistome is read off the same reads as the classification, so they share a stage. */
+    "SHOTGUN": [
+      ["Reads",                   /Read QC|Removing host reads/i],
+      ["Classification",          /AMR genes|Kraken2|Bracken/i],
+      ["Function · MAGs",         /Function:|MAGs:/i],
+      ["Report",                  /Writing tables|^Done$/i]
+    ],
     "SANGER": [
       ["Chromatograms",    /Reading the chromatograms|QC and merge/i],
       ["BLAST",            /BLAST/i],
@@ -13128,7 +13374,8 @@ svg.pm{overflow:visible}
      slowly; hover = what the pipeline does and its steps, click = its New job form; a running job
      sends dots along its strand. */
   var PIPE_SHORT = {"16S":"16S","12S":"12S","ITS1":"ITS1","ITS2":"ITS2","COX1":"COI","18S-nema":"18S",
-                    "PacBio":"HiFi","ONT-16S":"ONT","ONT-WGS":"WGS","PopGen":"SNP","Sanger":"ABI"};
+                    "PacBio":"HiFi","ONT-16S":"ONT","ONT-WGS":"WGS","PopGen":"SNP","Sanger":"ABI",
+                    "Shotgun":"MGX"};
   var PIPE_STEPS = {
     "16S":["Primer trimming (cutadapt)","Quality filtering and truncation","Error model + DADA2 denoising",
            "Pair merging + chimera removal","Taxonomy (SILVA)","Diversity and differential abundance",
@@ -13153,12 +13400,15 @@ svg.pm{overflow:visible}
               "References: closest hits + requested accessions","MAFFT + IQ-TREE tree","Customer report per sample"],
     "PopGen":["Read QC (fastp)","Mapping to the reference (bwa-mem2)","Duplicate marking",
               "SNP calling (bcftools or GATK)","Filtering + LD pruning","PCA, ML tree, ADMIXTURE / STRUCTURE",
-              "Ho · He · FIS · FST · clonality","Report (HTML / PDF)"]
+              "Ho · He · FIS · FST · clonality","Report (HTML / PDF)"],
+    "Shotgun":["Read QC (fastp / chopper)","Host removal (hostile)","Resistance genes in the reads",
+               "Kraken 2 classification","Bracken abundance per species","Function profile (HUMAnN, optional)",
+               "Genome bins (MEGAHIT / metaFlye + MetaBAT 2, optional)","Tables, diversity and report"]
   };
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.79.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.80.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
@@ -13409,7 +13659,10 @@ svg.pm{overflow:visible}
     dashPut("dPipes", dashPipes());
   }
   function dashStats(){
-    return api("/system-stats").then(function(s){ DASH.stats = s; }).catch(function(){ DASH.stats = null; });
+    return api("/system-stats").then(function(s){
+      DASH.stats = s;
+      if(s && s.ram_total_mb) MACHINE.ram_gb = Math.round(s.ram_total_mb / 1024);
+    }).catch(function(){ DASH.stats = null; });
   }
   function dashNewJob(){
     var nb = document.getElementById("njBtn"), pipes = document.getElementById("pipes");
@@ -13565,8 +13818,8 @@ svg.pm{overflow:visible}
      3d    — the WebGL helix (desktop program, when the PC has WebGL)
      Every design marks its pipelines [data-hn] so hovering and clicking work the same way. */
   var PM_LIST = [["orbit", "Orbit"], ["hive", "Hive"], ["metro", "Metro"], ["cosmic", "Cosmic"], ["ring", "Classic"], ["3d", "3D helix"]];
-  var PM_VB = {orbit: "0 0 1000 620", hive: "110 96 780 520", metro: "0 64 1000 690", cosmic: "0 0 1000 620", ring: "-10 -10 1020 1080"};
-  var PM_GRP = ["Short-read", "Long-read", "Whole genome", "Sanger", "Pop. genomics"];
+  var PM_VB = {orbit: "0 0 1000 620", hive: "40 60 920 660", metro: "0 64 1000 800", cosmic: "0 0 1000 620", ring: "-10 -10 1020 1080"};
+  var PM_GRP = ["Short-read", "Long-read", "Whole genome", "Sanger", "Pop. genomics", "Shotgun"];
   function pm3dOk(){ return DESKTOP && !H3D_FAILED && !!window.WebGLRenderingContext; }
   function pmStyle(){
     var v = "";
@@ -13579,7 +13832,7 @@ svg.pm{overflow:visible}
   }
   function pmItems(){
     var out = [];
-    CATALOG.forEach(function(g, gi){ g.items.forEach(function(it){ out.push({it: it, gi: Math.min(gi, 4)}); }); });
+    CATALOG.forEach(function(g, gi){ g.items.forEach(function(it){ out.push({it: it, gi: Math.min(gi, PM_GRP.length - 1)}); }); });
     return out;
   }
   function pmCol(gi){ return "var(--g" + (gi + 1) + ")"; }
@@ -13622,7 +13875,7 @@ svg.pm{overflow:visible}
   /* orbit */
   function pmOrbit(items, run, still){
     var cx = 500, cy = 326, o = [pmDefs(), pmStars(70, 1000, 620, still)];
-    var orbs = [{rx: 200, ry: 106, g: [1], a0: 90, dur: 26}, {rx: 330, ry: 190, g: [0], a0: -60, dur: 40}, {rx: 450, ry: 262, g: [2, 3, 4], a0: -90, dur: 60}];
+    var orbs = [{rx: 200, ry: 106, g: [1], a0: 90, dur: 26}, {rx: 330, ry: 190, g: [0], a0: -60, dur: 40}, {rx: 450, ry: 262, g: [2, 3, 4, 5], a0: -45, dur: 60}];
     orbs.forEach(function(ob, oi){
       var path = "M" + (cx - ob.rx) + "," + cy + " a" + ob.rx + "," + ob.ry + " 0 1,0 " + (2 * ob.rx) + ",0 a" + ob.rx + "," + ob.ry + " 0 1,0 " + (-2 * ob.rx) + ",0";
       var col = pmCol(ob.g[0]);
@@ -13665,11 +13918,12 @@ svg.pm{overflow:visible}
     var R = 84, cx = 500, cy = 350, s3 = Math.sqrt(3), o = [pmDefs()];
     function px(q, r){ return [cx + R * s3 * (q + r / 2), cy + R * 1.5 * r]; }
     function hex(r){ var p = []; for(var k = 0; k < 6; k++){ var a = (-90 + 60 * k) * Math.PI / 180; p.push((Math.cos(a) * r).toFixed(1) + "," + (Math.sin(a) * r).toFixed(1)); } return p.join(" "); }
-    var ring1 = [[1, -1], [1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1]], wingR = [[2, -1], [2, 0], [1, 1]], wingL = [[-1, -1], [-2, 0], [-2, 1]];
+    var ring1 = [[1, -1], [1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1]], wingR = [[2, -1], [2, 0], [1, 1]],
+        wingL = [[-1, -1], [-2, 0], [-2, 1], [-3, 1]];
     var slots = [];
     items.forEach(function(x){ if(x.gi === 0) slots.push([x, ring1[slots.filter(function(s){ return s[0].gi === 0; }).length]]); });
     items.filter(function(x){ return x.gi === 1; }).forEach(function(x, i){ slots.push([x, wingR[i % 3]]); });
-    items.filter(function(x){ return x.gi > 1; }).forEach(function(x, i){ slots.push([x, wingL[i % 3]]); });
+    items.filter(function(x){ return x.gi > 1; }).forEach(function(x, i){ slots.push([x, wingL[i % wingL.length]]); });
     /* the faint comb behind */
     for(var q = -3; q <= 3; q++) for(var r = -2; r <= 2; r++){
       var p = px(q, r);
@@ -13704,8 +13958,8 @@ svg.pm{overflow:visible}
 
   /* metro */
   function pmMetro(items, run, still){
-    var o = [pmDefs(), pmStars(40, 1000, 800, still)], A = [70, 410], B = [930, 410], x0 = 300, x1 = 700;
-    var lanes = [150, 300, 450, 565, 680];
+    var o = [pmDefs(), pmStars(40, 1000, 900, still)], A = [70, 410], B = [930, 410], x0 = 300, x1 = 700;
+    var lanes = [190, 300, 410, 512, 614, 716];
     function lanePath(y){ return "M" + A[0] + "," + A[1] + " C190," + A[1] + " 190," + y + " " + (x0 - 20) + "," + y + " L" + (x1 + 20) + "," + y + " C810," + y + " 810," + B[1] + " " + B[0] + "," + B[1]; }
     lanes.forEach(function(y, gi){
       var mem = items.filter(function(x){ return x.gi === gi; });
@@ -13732,7 +13986,7 @@ svg.pm{overflow:visible}
           + '<rect x="-36" y="-56" width="72" height="28" rx="14" class="pm-tag" style="stroke:' + col + '"/>'
           + '<text class="pm-sh" text-anchor="middle" y="-36" font-size="16">' + esc(PIPE_SHORT[it.key] || it.key) + '</text>'
           + (lb ? '<text class="pm-lb" text-anchor="middle" y="40" font-size="15">' + esc(pmCut(it.label, mem.length > 1 ? 13 : 24)) + '</text>' : '')
-          + (on ? (mem.length === 1 ? '<text class="pm-rt" x="26" y="-12" data-hn-pct="' + esc(it.key) + '"></text>' : pmPct(it.key, lb ? 60 : 42)) : '') + '</g></g>');
+          + (on ? (mem.length === 1 ? '<text class="pm-rt" x="26" y="-12" data-hn-pct="' + esc(it.key) + '"></text>' : pmPct(it.key, lb ? 60 : 38)) : '') + '</g></g>');
       });
     });
     [[A, "READS"], [B, "REPORT"]].forEach(function(tm){
@@ -13810,7 +14064,8 @@ svg.pm{overflow:visible}
     [[800, 124], [866, 292], [812, 452]],                                       /* long-read */
     [[186, 300]],                                                               /* whole genome */
     [[252, 544]],                                                               /* Sanger */
-    [[948, 534]]                                                                /* pop. genomics */
+    [[948, 534]],                                                               /* pop. genomics */
+    [[178, 146]]                                                                /* shotgun */
   ];
   function cmMonths(items, n){
     var now = new Date(), out = [];
@@ -13869,7 +14124,7 @@ svg.pm{overflow:visible}
       nodes.push({x: x, px: pt[0] + lap * 74, py: pt[1] + lap * 84});
     });
     /* constellation lines inside a family, then the beams from the core */
-    [0, 1, 2, 3, 4].forEach(function(gi){
+    PM_GRP.forEach(function(_g, gi){
       var mem = nodes.filter(function(n){ return n.x.gi === gi; });
       for(var i = 1; i < mem.length; i++)
         o.push('<line class="pm-cline" x1="' + mem[i - 1].px + '" y1="' + mem[i - 1].py + '" x2="' + mem[i].px
@@ -14103,6 +14358,7 @@ svg.pm{overflow:visible}
   api("/version").then(function(v){
     if(v && v.version){ verLine.textContent = "Company Limited · v" + v.version; STATE.appVersion = v.version; }
     if(v && v.cpus > 0) MACHINE.cpus = v.cpus;
+    if(v && v.ram_total_mb) MACHINE.ram_gb = Math.round(v.ram_total_mb / 1024);
   }).catch(function(){
     verLine.textContent = "Company Limited";
   });

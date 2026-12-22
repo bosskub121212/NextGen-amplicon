@@ -15,14 +15,14 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 const THEMES = {
   original: { bg: "#020a26", tube: "#2f6dff", hi: "#a9dcff", glow: "#ff5fb8", bok: ["#2a6cff", "#ff6fc4"], light: false,
-              grp: ["#5fb4ff", "#ffc04d", "#ff6fae", "#b49bff", "#5ee08a"] },
+              grp: ["#5fb4ff", "#ffc04d", "#ff6fae", "#b49bff", "#5ee08a", "#ff9a5c"] },
   indigo:   { bg: "#07061e", tube: "#6366f1", hi: "#c7d2fe", glow: "#22d3ee", bok: ["#6366f1", "#22d3ee"], light: false,
-              grp: ["#a5b4fc", "#fbbf24", "#f472b6", "#22d3ee", "#4ade80"] },
+              grp: ["#a5b4fc", "#fbbf24", "#f472b6", "#22d3ee", "#4ade80", "#fb923c"] },
   /* Nebula: a dusk lilac rather than near-white — the white sky was hard on the eyes */
   nebula:   { bg: "#b7a9d9", tube: "#6d28d9", hi: "#f3e8ff", glow: "#db2777", bok: ["#8b5cf6", "#ec4899"], light: true,
-              grp: ["#6d28d9", "#c2410c", "#be185d", "#1d4ed8", "#047857"] },
+              grp: ["#6d28d9", "#c2410c", "#be185d", "#1d4ed8", "#047857", "#b45309"] },
   orbit:    { bg: "#0a0403", tube: "#f06e28", hi: "#ffdeb4", glow: "#ff466e", bok: ["#ff7832", "#ff5078"], light: false,
-              grp: ["#ff9a5c", "#ffd27a", "#ff4f6d", "#c084fc", "#7ee08a"] },
+              grp: ["#ff9a5c", "#ffd27a", "#ff4f6d", "#c084fc", "#7ee08a", "#5fb4ff"] },
 };
 
 /* a real graphics card only: software WebGL (Remote Desktop, no driver) would peg the CPU — the 2D Home is used there.

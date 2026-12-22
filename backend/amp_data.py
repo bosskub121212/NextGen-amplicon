@@ -97,6 +97,8 @@ class RunData:
         self.engine = "vsearch" if self.summary.get("pipeline") == "qiime2_vsearch" else self.kind
         mk = str(self.params.get("marker") or self.summary.get("marker") or "").upper()
         pl = str(self.summary.get("pipeline") or "").lower()
+        if pl == "shotgun" or mk == "SHOTGUN":
+            self.engine = "shotgun"        # read like Emu (species rows + taxonomy.csv), but it is Kraken 2
         if self.kind == "dada2" and (pl == "cox1" or mk in ("COX1", "COI")):
             self.engine = "cox1"           # COX1 pipeline: DADA2 + length / stop-codon filters (+ LULU)
         elif self.kind == "dada2" and (pl.startswith("pacbio") or mk == "PACBIO"):
@@ -163,12 +165,17 @@ class RunData:
         tp = self.dir / "taxonomy.csv"
         if tp.exists():
             with open(tp, newline="") as fh:
-                for r in csv.DictReader(fh):
+                rd = csv.DictReader(fh)
+                # the id column: "ASV" from Emu and VSEARCH, "tax_id" from the shotgun pipeline.
+                # Reading the name instead of the first column left every shotgun taxon Unassigned
+                # in the delivered package while the report named it correctly (v2.80.0).
+                idc = (rd.fieldnames or ["ASV"])[0]
+                for r in rd:
                     t = {k: _v(r.get(k, "")) for k in RANKS}
                     # emu_pipeline writes "Genus sp." when Emu gave no species: not a species name
                     if t["Species"].endswith(" sp.") or t["Species"] == "sp.":
                         t["Species"] = ""
-                    tax[r.get("ASV", "")] = t
+                    tax[r.get(idc, "")] = t
         asvs = []
         for r in rows:
             tid = r[0]
@@ -198,8 +205,16 @@ class RunData:
             placed = sum(a["counts"].get(s, 0) for a in self.asvs if not a.get("not_taxon"))
             assigned = placed if self.counts_are_reads else None
             raw = num("input")
-            self.tracking[s] = {"raw_data": raw, "qc_filtered": num("qc_filtered"),
-                                "primer_trimmed": num("primer_trimmed"), "final": num("final"),
+            # the shotgun pipeline names its steps differently: after_qc instead of qc_filtered, and
+            # host removal instead of primer trimming (which a metagenome run does not do)
+            qcf = num("qc_filtered")
+            if qcf is None:
+                qcf = num("after_qc")
+            prim = num("primer_trimmed")
+            if prim is None and t and t.get("host_removed") not in (None, ""):
+                prim = (qcf - num("host_removed")) if qcf is not None else None
+            self.tracking[s] = {"raw_data": raw, "qc_filtered": qcf,
+                                "primer_trimmed": prim, "final": num("final"),
                                 "assigned": assigned,
                                 "Nonchim": placed,
                                 "perc": (round(100 * assigned / raw, 2) if raw else 0.0)

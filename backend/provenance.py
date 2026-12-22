@@ -54,6 +54,7 @@ R_PKGS = {
     "ont_wgs": [],
     "popgen": [],
     "longpcr": [],
+    "shotgun": ["phyloseq", "vegan"],
 }
 CLI_TOOLS = {
     "dada2":  ["cutadapt"],
@@ -64,6 +65,7 @@ CLI_TOOLS = {
     "qiime2_vsearch": ["vsearch", "cutadapt", "chopper"],
     "popgen": [],
     "longpcr": ["minimap2", "vsearch", "medaka"],
+    "shotgun": ["kraken2", "bracken", "fastp", "hostile", "chopper", "seqkit", "minimap2"],
 }
 
 

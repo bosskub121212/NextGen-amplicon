@@ -92,9 +92,9 @@ def _build(run_dir: Path) -> dict:
     an = RB.Analysis(rrun)
     S = list(an.samples)
     engine = getattr(run, "engine", run.kind)
-    feat = {"emu": "Taxa_table", "vsearch": "OTU"}.get(engine, "ASV")
-    unit = {"emu": "taxa", "vsearch": "OTUs"}.get(engine, "ASVs")
-    step3 = {"emu": "Emu", "vsearch": "VSEARCH"}.get(engine, "DADA2")
+    feat = {"emu": "Taxa_table", "vsearch": "OTU", "shotgun": "Taxa_table"}.get(engine, "ASV")
+    unit = {"emu": "taxa", "vsearch": "OTUs", "shotgun": "species"}.get(engine, "ASVs")
+    step3 = {"emu": "Emu", "vsearch": "VSEARCH", "shotgun": "Kraken2"}.get(engine, "DADA2")
     group = {s: an.groups[s] for s in S if s in an.groups}
     many = len(S) > RB.MANY
     first = (RB._chunks(S)[0] if many else S)

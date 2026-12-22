@@ -280,6 +280,8 @@ class Run:
     def _detect_kind(self) -> str:
         pl = str(self.summary.get("pipeline") or "").lower()
         mk = str(self.params.get("marker") or self.summary.get("marker") or "").upper()
+        if pl == "shotgun" or mk == "SHOTGUN":
+            return "shotgun"
         if pl == "emu" or (self.path / "emu_output").is_dir():
             return "emu"
         if pl == "qiime2_vsearch" or self.params.get("sequencerType") == "qiime2_vsearch":
@@ -312,8 +314,8 @@ class Run:
     # ── tables ────────────────────────────────────────────────────────────────
     def _load_tables(self):
         tax_rows = self._rows("taxonomy_table.csv")
-        if not tax_rows and self.kind in ("emu", "vsearch"):
-            tax_rows = self._rows("taxonomy.csv")          # emu / vsearch name for it
+        if not tax_rows and self.kind in ("emu", "vsearch", "shotgun"):
+            tax_rows = self._rows("taxonomy.csv")          # emu / vsearch / shotgun name for it
         if not tax_rows:
             raise ValueError(f"{self.path.name}: taxonomy_table.csv missing or empty")
         key = list(tax_rows[0].keys())[0]  # first column = the ASV sequence (or feature id)
@@ -345,7 +347,7 @@ class Run:
                         for fid in cols[1:]]
             cols = ["__id"] + samples
             seq_col = "__id"
-        elif self.kind in ("emu", "vsearch"):
+        elif self.kind in ("emu", "vsearch", "shotgun"):
             seq_col = cols[0]                              # tax_id / OTU id, first column
         else:
             seq_col = "sequence" if "sequence" in cols else cols[-1]
@@ -803,16 +805,16 @@ class Run:
     # wording and read stages that differ between DADA2 and Emu runs
     @property
     def unit(self) -> str:
-        return {"emu": "taxa", "vsearch": "OTUs"}.get(self.kind, "sequence variants")
+        return {"emu": "taxa", "vsearch": "OTUs", "shotgun": "species"}.get(self.kind, "sequence variants")
 
     @property
     def feat(self) -> str:
         """Plural short name of a table row: taxa / OTUs / ASVs."""
-        return {"emu": "taxa", "vsearch": "OTUs"}.get(self.kind, "ASVs")
+        return {"emu": "taxa", "vsearch": "OTUs", "shotgun": "species"}.get(self.kind, "ASVs")
 
     @property
     def feat1(self) -> str:
-        return {"emu": "taxon", "vsearch": "OTU"}.get(self.kind, "ASV")
+        return {"emu": "taxon", "vsearch": "OTU", "shotgun": "species"}.get(self.kind, "ASV")
 
     @property
     def paired(self) -> bool:
@@ -3827,6 +3829,11 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
     report's table of the most abundant features uses the IDs the customer can look up."""
     run.pkg_files = files                      # the package's file names, for the text that cites a file (_cite)
     run.pkg_ids = ids
+    if run.kind == "shotgun":
+        # a metagenome, not an amplicon run: its own Method, QC and result sections (shotgun_report.py)
+        import importlib
+        _sr = importlib.reload(importlib.import_module("shotgun_report"))
+        return _sr.build(run, title=title, app=app, company=company, subtitle=subtitle)
     an = Analysis(run)
     S = an.samples
     unit = run.feat

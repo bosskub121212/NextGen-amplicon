@@ -74,7 +74,7 @@ jobs_lock = threading.Lock()
 log_queues: dict = {}
 # The queue (job_gate.JobGate) decides who runs and when: "Jobs at once" slots (default 1),
 # a pause between jobs (default 3 min), an order the Queue page can change, and jobs that
-# must run alone (none since the shotgun pipeline was removed in v2.46.0). The
+# must run alone (a shotgun run with the HUMAnN function profile). The
 # executor only provides the threads that wait their turn; its size is not a limit.
 QUEUE_CFG = BASE_DIR / "queue_config.json"
 
@@ -376,6 +376,25 @@ class RunParams(BaseModel):
     lpcr_cut_offset:      int   = 3         # blunt cut this many bp 5' of the PAM (SpCas9)
     lpcr_window:          int   = 10        # quantification window: ± bp around the cut
     lpcr_control:         str   = ""        # unedited control sample name(s); empty = found by name
+    # --- Shotgun metagenome, marker "SHOTGUN" → shotgun_pipeline.py (back in v2.80.0) ---
+    sg_platform:        str   = "illumina"  # illumina (paired) | ont
+    sg_kraken_db:       str   = ""          # the Kraken 2 index folder; empty = kraken2_db of db_paths.json
+    sg_host:            str   = "none"      # none | human | mouse | a host FASTA path
+    sg_confidence:      float = 0.0         # Kraken 2 confidence (0–1)
+    sg_bracken_level:   str   = "S"         # S = species, G = genus
+    sg_bracken_threshold: int = 10          # reads a taxon needs before Bracken keeps it
+    sg_min_len:         int   = 500         # ONT only: minimum read length
+    sg_min_q:           float = 10          # ONT only: minimum mean read quality
+    sg_min_abundance:   float = 0.01        # % of a sample below which a species is dropped
+    sg_memory_mapping:  bool  = False       # read the index from disk (slow; for a machine short of RAM)
+    sg_amr:             bool  = True        # read-based resistome (AMRFinderPlus reference genes)
+    sg_amr_min_identity: float = 0          # 0 = AMRFinderPlus's own cut-off per gene
+    sg_amr_min_breadth: float = 60          # % of the gene a read set must cover before it is reported
+    sg_func:            bool  = False       # HUMAnN function profile (slow, ~25 GB — the run gets the machine)
+    sg_func_panels:     str   = "gut,food,environment"
+    sg_mags:            bool  = False       # assemble and bin genomes (slow)
+    sg_mag_min_contig:  int   = 1500
+    sg_mag_polish:      bool  = False       # ONT: polish each bin with medaka
     # --- Population genomics (SNP), marker "POPGEN" → popgen_pipeline.py ---
     pg_reference:       str   = ""        # FASTA path, a name in databases/popgen_refs/, or NCBI accession GCA_/GCF_
     pg_library:         str   = "wgs"       # wgs | ddrad (RAD-seq / GBS: no duplicate marking)
@@ -412,14 +431,14 @@ class QueueMove(BaseModel):
     to: int                       # 1 = next to run
 
 # ── License endpoints ─────────────────────────────────────────────────────────
-# Pipelines the app no longer has. license.py is left untouched (its hash is an integrity check, and bit 9
-# must stay where it is so every issued key decodes as before); the name is only dropped from what the
-# console is told, so no "Shotgun" pipeline is listed (removed in v2.46.0).
-_REMOVED_PIPELINES = {"Shotgun"}
+# Every pipeline license.py knows is listed. Shotgun was filtered out here between v2.46.0 and
+# v2.80.0, while the pipeline was out of the app; it is back, and license.py was never edited, so a
+# key issued in that time still decodes exactly as it did — bit 9 has never moved.
+_REMOVED_PIPELINES: set = set()
 
 
 def _drop_removed(d):
-    if isinstance(d, dict) and isinstance(d.get("pipelines"), list):
+    if isinstance(d, dict) and isinstance(d.get("pipelines"), list) and _REMOVED_PIPELINES:
         d = dict(d, pipelines=[x for x in d["pipelines"] if x not in _REMOVED_PIPELINES])
     return d
 
@@ -1002,7 +1021,8 @@ def prep_reorient(job_id: str, body: PrepBody):
 # ═══════════════════════════════════════════════════════════════════════════
 
 DADA2_TAXONOMY_MARKERS_EXCLUDED = ("ONT-16S", "ONT16S", "ONT", "PACBIO",
-                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN", "SANGER", "ONT-LPCR")
+                                   "ITS1", "ITS2", "ITS", "COX1", "ONT-WGS", "POPGEN", "SANGER", "ONT-LPCR",
+                                   "SHOTGUN")
 
 
 _BLAST_LIMITS = ("fish", "vertebrates", "all")
@@ -1098,13 +1118,14 @@ def resolve_taxonomy_db(marker: str, db_path: str, db_paths_json: str = ""):
 async def run_analysis(job_id: str, params: RunParams):
     if job_id not in jobs:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
-    if (params.marker or "").upper() == "SHOTGUN":
-        return JSONResponse(status_code=400, content={
-            "error": "The shotgun metagenome pipeline was removed in v2.46.0."})
     if (params.marker or "").upper() == "POPGEN":
         _pe = _popgen_check(params)
         if _pe:
             return JSONResponse(status_code=400, content={"error": _pe})
+    if (params.marker or "").upper() == "SHOTGUN":
+        _se = _shotgun_check(params)
+        if _se:
+            return JSONResponse(status_code=400, content={"error": _se})
 
     # BLAST naming options reach a command line: only known values pass.
     if (params.blast_limit or "fish") not in _BLAST_LIMITS:
@@ -1199,7 +1220,7 @@ async def run_analysis(job_id: str, params: RunParams):
                               "ONT-16S": "Emu database", "ONT16S": "Emu database",
                               "ONT": "Emu database", "ONT-WGS": "WGS databases",
                               "POPGEN": "Reference genome", "SANGER": "NCBI BLAST",
-                              "ONT-LPCR": "—"}.get(
+                              "ONT-LPCR": "—", "SHOTGUN": "Kraken 2 index"}.get(
                                   (params.marker or "").upper(), params.taxDatabase)
 
     # Snapshot the exact settings this run was submitted with, so it can be
@@ -1241,9 +1262,11 @@ async def run_analysis(job_id: str, params: RunParams):
     return {"job_id": job_id, "status": jobs[job_id]["status"]}
 
 def _is_exclusive(params) -> bool:
-    """Jobs that must run alone. The only one was shotgun + HUMAnN (removed in v2.46.0); the
-    queue keeps the mechanism (job_gate.py) for a future job that needs the whole machine."""
-    return False
+    """Jobs that must run alone. HUMAnN holds ~25 GB for the whole function step, so a shotgun run
+    with the function profile on gets the machine to itself and everything else waits (job_gate.py)."""
+    if str(getattr(params, "marker", "") or "").upper() != "SHOTGUN" or not getattr(params, "sg_func", False):
+        return False
+    return bool(_humann_status().get("ready"))
 
 
 def run_r_pipeline(job_id: str, params: RunParams, seq: Optional[float] = None):
@@ -1279,10 +1302,10 @@ def _requeue_waiting() -> int:
                      if j.get("status") == "queued")
     n = 0
     for seq, jid in waiting:
-        if not _visible_job(jobs[jid]):          # a pipeline the app no longer has (shotgun)
+        if not _visible_job(jobs[jid]):          # a pipeline the app no longer has (none today)
             with jobs_lock:
                 jobs[jid].update({"status": "cancelled", "step_label": "Pipeline removed",
-                                  "error": "The shotgun metagenome pipeline was removed in v2.46.0."})
+                                  "error": "This job's pipeline is not part of the app any more."})
             continue
         try:
             params = RunParams(**(jobs[jid].get("params") or {}))
@@ -1706,6 +1729,49 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         if (params.lpcr_control or "").strip():
             cmd += ["--control", params.lpcr_control.strip()[:500]]
 
+    elif marker == "SHOTGUN":
+        # ── Shotgun metagenome — shotgun_pipeline.py (back in v2.80.0) ─────────
+        # fastp / chopper + optional host removal, Kraken 2 + Bracken for the profile, then three
+        # opt-in steps of its own: the read-based resistome (shotgun_amr), the HUMAnN function
+        # profile (shotgun_func, holds the machine — see _is_exclusive) and MAG binning
+        # (shotgun_mags). The tables it writes are asv_table.csv / taxonomy.csv, so the chart
+        # editor, MaAsLin 3 and Download results work on it like an amplicon run.
+        _pipe_kind = "shotgun"
+        _k2 = _sg_kraken_db(params, _dbp)          # checked at POST /run (_shotgun_check)
+        cmd = [
+            sys.executable, str(R_SCRIPTS_DIR.parent / "shotgun_pipeline.py"),
+            "--input_dir",  input_dir,
+            "--output_dir", output_dir,
+            "--platform",   "ont" if (params.sg_platform or "illumina") == "ont" else "illumina",
+            "--kraken_db",  _k2,
+            "--host",       params.sg_host or "none",
+            "--threads",    str(params.nThreads),
+            "--confidence", str(max(0.0, min(1.0, float(params.sg_confidence or 0)))),
+            "--bracken_level", "G" if params.sg_bracken_level == "G" else "S",
+            "--bracken_threshold", str(max(0, int(10 if params.sg_bracken_threshold is None
+                                                   else params.sg_bracken_threshold))),
+            "--min_len",    str(max(0, int(params.sg_min_len or 0))),
+            "--min_q",      str(max(0.0, float(params.sg_min_q or 0))),
+            "--min_abundance", str(max(0.0, min(100.0, float(params.sg_min_abundance or 0)))),
+            "--db_paths",   db_paths_json,
+            "--amr_min_identity", str(max(0.0, min(100.0, float(params.sg_amr_min_identity or 0)))),
+            "--amr_min_breadth",  str(max(0.0, min(100.0, float(params.sg_amr_min_breadth or 0)))),
+        ]
+        if params.sg_memory_mapping:
+            cmd += ["--memory_mapping"]
+        if not params.sg_amr:
+            cmd += ["--no_amr"]
+        if params.sg_func:
+            cmd += ["--func", "--func_panels", params.sg_func_panels or "gut,food,environment"]
+        if params.sg_mags:
+            cmd += ["--mags", "--mag_min_contig",
+                    str(max(200, int(1500 if params.sg_mag_min_contig is None else params.sg_mag_min_contig)))]
+            if params.sg_mag_polish:
+                cmd += ["--mag_polish"]
+        if metadata_path:
+            cmd += ["--metadata", metadata_path]
+        _pipe_dbs = [("kraken2", _k2)]
+
     elif marker == "POPGEN":
         # ── Population genomics (SNP), reference-based — popgen_pipeline.py ─────
         # BAMs, per-sample reads and the calling parts stay on the upload side (_popgen_work), so the
@@ -1972,7 +2038,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
     # ── Read quality before the run (read_qc.py, a few seconds) ──────────────
     # Kept with the result so the report can show what the raw reads looked like
     # and whether truncLen matched them. Never stops a run.
-    if marker not in ("ONT-WGS", "POPGEN", "SANGER", "ONT-LPCR"):
+    if marker not in ("ONT-WGS", "POPGEN", "SANGER", "ONT-LPCR", "SHOTGUN"):
         try:
             import read_qc
             with jobs_lock:
@@ -2284,7 +2350,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
           # ITS, COX1 and PacBio write the same table layout as DADA2 from
           # v2.17, so they get the same statistics and chart tables (they used
           # to stop at alpha diversity). (Emu runs it inside emu_pipeline.py.)
-          if proc.returncode == 0 and (_ran_dada2 or _pipe_kind in ("its", "cox1", "pacbio")) \
+          if proc.returncode == 0 and (_ran_dada2 or _pipe_kind in ("its", "cox1", "pacbio", "shotgun")) \
                   and _viz_script.exists():
               try:
                   with jobs_lock:
@@ -2322,7 +2388,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
           if (proc.returncode == 0 and params.run_maaslin3 and _ma_script.exists()
                   and metadata_path and Path(metadata_path).exists()
                   and (Path(output_dir) / "asv_table.csv").exists()
-                  and _pipe_kind in ("dada2", "its", "cox1", "pacbio", "emu", "qiime2_vsearch")):
+                  and _pipe_kind in ("dada2", "its", "cox1", "pacbio", "emu", "qiime2_vsearch", "shotgun")):
               try:
                   with jobs_lock:
                       jobs[job_id]["step_label"] = "MaAsLin 3 differential abundance..."
@@ -2347,6 +2413,37 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                           _lf.write("\n[maaslin3 ERROR]\n" + (_ma.stderr or "")[-1500:])
               except Exception as _me:
                   print(f"[maaslin3] WARNING: {_me}")
+
+          # ── MaAsLin 3 on the function tables of a shotgun run ──────────────
+          # The same script with --feature_table: pathways, KO and the gene panels, each into
+          # r_tables/maaslin3_func_<tag>.csv, which the shotgun report reads. It never fails a run.
+          if (proc.returncode == 0 and params.run_maaslin3 and _ma_script.exists()
+                  and _pipe_kind == "shotgun" and params.sg_func
+                  and metadata_path and Path(metadata_path).exists()):
+              for _tag, _tbl in (("pathways", "r_tables/func_pathways.csv"), ("ko", "r_tables/func_ko.csv"),
+                                 ("panels", "r_tables/func_panels.csv")):
+                  if not (Path(output_dir) / _tbl).exists():
+                      continue
+                  try:
+                      with jobs_lock:
+                          jobs[job_id]["step_label"] = f"MaAsLin 3 on the function tables ({_tag})..."
+                      _fa_cmd = [shutil.which("Rscript") or "Rscript", str(_ma_script),
+                                 "--output_dir", output_dir, "--metadata", metadata_path,
+                                 "--feature_table", str(Path(output_dir) / _tbl), "--tag", _tag,
+                                 "--threads", str(max(1, int(params.nThreads or 1)))]
+                      if params.maaslin_fixed:
+                          _fa_cmd += ["--fixed", params.maaslin_fixed]
+                      if params.maaslin_random:
+                          _fa_cmd += ["--random", params.maaslin_random]
+                      if params.maaslin_reference:
+                          _fa_cmd += ["--reference", params.maaslin_reference]
+                      _fa = subprocess.run(_fa_cmd, capture_output=True, text=True, timeout=1800)
+                      with open(log_file, "a") as _lf:
+                          _lf.write(f"\n--- maaslin3_run.R ({_tag}) ---\n" + (_fa.stdout or "")[-2500:])
+                          if _fa.returncode != 0:
+                              _lf.write("\n[maaslin3 ERROR]\n" + (_fa.stderr or "")[-1200:])
+                  except Exception as _fe:
+                      print(f"[maaslin3:{_tag}] WARNING: {_fe}")
 
         except Exception as _pe:
             _msg = f"Post-run step failed after a successful pipeline: {_pe}"
@@ -2504,30 +2601,18 @@ def get_detail(job_id: str):
     }
 
 # ── 5b. All jobs dashboard ────────────────────────────────────────────────────
-# ── Removed pipelines: shotgun metagenome (v2.46.0) ──────────────────────────
-# Its old jobs stay in jobs_history.json and results/<id> (nothing is deleted), but they are left out
-# of Project history and the queue, and any page or action of one answers 410 with the reason.
-_REMOVED_MARKERS = {"SHOTGUN"}
-_JOB_PATH_RE = re.compile(r"^/(?:status|progress|detail|jobs|results|packages|download|taxonomy|qc|history"
-                          r"|replot|custom_report|run|prep|wgs)/([^/]+)")
+# ── Pipelines the app no longer has ──────────────────────────────────────────
+# There are none. Shotgun was the only one (hidden v2.46.0, back in v2.80.0), and its old jobs —
+# never deleted from jobs_history.json or results/ — are listed and open again as they were.
+_REMOVED_MARKERS: set = set()
 
 
 def _visible_job(j: dict) -> bool:
     """False for a job of a pipeline the app no longer has."""
+    if not _REMOVED_MARKERS:
+        return True
     mk = j.get("marker") or (j.get("params") or {}).get("marker") or ""
     return str(mk).upper() not in _REMOVED_MARKERS
-
-
-@app.middleware("http")
-async def _removed_pipeline_jobs(request, call_next):
-    m = _JOB_PATH_RE.match(request.url.path)
-    if m:
-        j = jobs.get(m.group(1))
-        if isinstance(j, dict) and not _visible_job(j):
-            return JSONResponse(status_code=410, content={
-                "error": "This was a shotgun metagenome job; the shotgun pipeline was removed in v2.46.0. "
-                         "Its files are kept in results/" + m.group(1) + "."})
-    return await call_next(request)
 
 
 @app.get("/jobs")
@@ -2874,6 +2959,13 @@ class CustomReportRequest(BaseModel):
 _PKG_ONLY_MARKERS = ("ITS", "ITS1", "ITS2", "PACBIO")
 
 
+def _summary_pipeline(out_dir: Path) -> str:
+    try:
+        return str(json.loads((Path(out_dir) / "summary.json").read_text()).get("pipeline") or "")
+    except Exception:
+        return ""
+
+
 def _custom_check(job_id: str, packages: bool = False):
     """(out_dir, None) or (None, error response). packages: Download results, which also covers
     ITS Illumina (DADA2 + UNITE) and PacBio full-length 16S."""
@@ -2896,6 +2988,8 @@ def _custom_check(job_id: str, packages: bool = False):
         pipe = str(json.loads((out_dir / "summary.json").read_text()).get("pipeline") or "")
     except Exception:
         pipe = ""
+    if packages and (marker.upper() == "SHOTGUN" or pipe == "shotgun"):
+        return out_dir, None                  # shotgun metagenome: Download results (no customer report text)
     if marker.upper() in ("ITS1", "ITS2", "ITS") and pipe == "qiime2_vsearch":
         return out_dir, None                  # Nanopore ITS through VSEARCH + UNITE
     if packages and (marker.upper() in _PKG_ONLY_MARKERS or pipe.startswith("pacbio") or pipe == "its"):
@@ -3147,6 +3241,58 @@ def _popgen_ref(ref: str) -> str:
     if re.match(r"^[A-Za-z]:[\\/]", ref) or ref.startswith("\\\\"):     # a Windows path typed in the console
         return str(_to_wsl_path(ref))
     return ref
+
+
+def _sg_kraken_db(params, dbp) -> str:
+    """The Kraken 2 index this run uses: the one picked in the form, else kraken2_db of db_paths.json."""
+    pick = (getattr(params, "sg_kraken_db", "") or "").strip()
+    if pick:
+        pick = str(_to_wsl_path(pick)) if re.match(r"^[A-Za-z]:[\\/]", pick) or pick.startswith("\\\\") else pick
+        if Path(pick).is_dir():
+            return pick
+    return dbp("kraken2_db")
+
+
+def _shotgun_check(params) -> str:
+    """'' when the shotgun settings can run, else why not."""
+    def _dbp(key):
+        try:
+            v = json.loads(Path(params.db_paths_json or (BASE_DIR / "databases" / "db_paths.json")).read_text()).get(key, "")
+            return v if v and Path(v).exists() else ""
+        except Exception:
+            return ""
+    pick = (getattr(params, "sg_kraken_db", "") or "").strip()
+    db = _sg_kraken_db(params, _dbp)
+    if pick and db != pick and not Path(pick).is_dir():
+        return (f"Kraken 2 index not found: {pick}. Give the folder that holds hash.k2d, or pick one "
+                "of the indexes listed in the form.")
+    if not db:
+        return ("No Kraken 2 index on this computer. Run setup_shotgun.sh to install one, or pick an "
+                "index in the form (it is registered as kraken2_db in databases/db_paths.json).")
+    if not (Path(db) / "hash.k2d").exists() and not list(Path(db).glob("*.k2d")):
+        return f"{db} does not look like a Kraken 2 index (no .k2d files in it)."
+    if (params.sg_platform or "illumina") not in ("illumina", "ont"):
+        return "sg_platform must be illumina or ont"
+    if (params.sg_bracken_level or "S") not in ("S", "G"):
+        return "sg_bracken_level must be S (species) or G (genus)"
+    host = (params.sg_host or "none").strip()
+    if host not in ("none", "human", "mouse") and not Path(host).is_file():
+        return f"Host genome not found: {host} (none, human, mouse, or a FASTA path on this computer)"
+    if not (0 <= float(params.sg_confidence or 0) <= 1):
+        return "Kraken 2 confidence is 0 to 1"
+    if not (0 <= float(params.sg_min_abundance or 0) <= 100):
+        return "The minimum abundance is a percentage, 0 to 100"
+    if params.sg_func:
+        try:
+            import shotgun_func as _SF
+            bad = [x.strip() for x in str(params.sg_func_panels or "").split(",")
+                   if x.strip() and x.strip() not in _SF.PANEL_SETS]
+            if bad:
+                return ("Gene panel" + ("s" if len(bad) > 1 else "") + " not known: " + ", ".join(bad)
+                        + " — the panels are " + ", ".join(_SF.PANEL_SETS) + ".")
+        except Exception:
+            pass
+    return ""
 
 
 def _popgen_check(params) -> str:
@@ -4187,6 +4333,14 @@ def build_report(req: ReportRequest):
             return JSONResponse(status_code=500, content={"error": f"PDF build failed: {e}"})
         return FileResponse(str(pdf_path), media_type="application/pdf", filename=pdf_path.name)
 
+    # A metagenome is not another marker of the same samples: a shotgun run gets its own report.
+    _mgx_ids = [jid for jid in req.job_ids
+                if str((jobs.get(jid) or {}).get("marker") or "").upper() == "SHOTGUN"
+                or _summary_pipeline(_out_of(jid)) == "shotgun"]
+    if _mgx_ids and len(req.job_ids) > 1:
+        return JSONResponse(status_code=400, content={
+            "error": "A shotgun metagenome report covers one run on its own — untick the other runs"})
+
     _sg_ids = [jid for jid in req.job_ids if (_out_of(jid) / "sanger_results.json").exists()]
     if _sg_ids:
         if len(_sg_ids) != 1 or len(req.job_ids) != 1:
@@ -4597,7 +4751,76 @@ def get_databases():
             result["available"] = [k for k, v in db_paths.items() if v and Path(v).exists()]
         except Exception as e:
             result["error"] = str(e)
+    try:
+        result["kraken2_indexes"] = _kraken2_indexes()      # the shotgun form's index picker
+    except Exception:
+        result["kraken2_indexes"] = []
+    result["humann"] = _humann_status(result.get("databases") or {})
     return result
+
+
+# ── Shotgun: the Kraken 2 indexes on this computer, and whether HUMAnN can run ──
+def _kraken2_indexes() -> list:
+    """Every Kraken 2 index this computer has: the one registered as kraken2_db, its neighbours
+    (setup_shotgun.sh puts each release in its own folder beside it) and anything under
+    databases/kraken2/. An index is a folder holding hash.k2d."""
+    db_dir = BASE_DIR / "databases"
+    reg = ""
+    try:
+        reg = json.loads((db_dir / "db_paths.json").read_text()).get("kraken2_db", "") or ""
+    except Exception:
+        pass
+    roots = [db_dir / "kraken2"]
+    if reg:
+        roots += [Path(reg), Path(reg).parent]
+    seen, out = set(), []
+    for root in roots:
+        try:
+            cands = [root] + sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+        except Exception:
+            cands = []
+        for d in cands:
+            try:
+                if not (d / "hash.k2d").exists() or str(d) in seen:
+                    continue
+                seen.add(str(d))
+                gb = round(sum(f.stat().st_size for f in d.glob("*.k2d")) / 1_073_741_824, 1)
+                out.append({"path": str(d), "name": d.name, "size_gb": gb,
+                            "registered": bool(reg) and str(d) == str(Path(reg)),
+                            "ram_hint_gb": max(8, int(gb * 1.35 + 1))})
+            except Exception:
+                continue
+    out.sort(key=lambda r: (not r["registered"], r["name"]))
+    return out
+
+
+@app.get("/shotgun/indexes")
+def shotgun_indexes():
+    """The Kraken 2 indexes the shotgun form can pick from."""
+    return {"indexes": _kraken2_indexes()}
+
+
+def _humann_status(dbp: dict | None = None) -> dict:
+    """Whether the HUMAnN function profile can run on this computer, and why not when it cannot.
+    Read by the shotgun form, by /databases and by the queue (a function run holds the machine,
+    so it only claims the machine when it can really do the work)."""
+    try:
+        import shotgun_func as _SF
+        import shotgun_pipeline as _SP
+        if dbp is None:
+            try:
+                dbp = json.loads((BASE_DIR / "databases" / "db_paths.json").read_text())
+            except Exception:
+                dbp = {}
+        why = _SF.missing_reason(dbp, _SP.conda_bases())
+        return {"ready": not why, "reason": why, "db_dir": dbp.get("humann_db", "")}
+    except Exception as e:
+        return {"ready": False, "reason": f"the function step is not installed: {e}", "db_dir": ""}
+
+
+@app.get("/shotgun/humann_status")
+def shotgun_humann_status():
+    return _humann_status()
 
 
 # -- 9b2. Database file browser -----------------------------------------------
@@ -5890,6 +6113,9 @@ def app_version():
             "release_date": data.get("release_date", ""),
             # CPUs this backend sees (WSL: the processors Windows gives it): the forms' default CPU threads
             "cpus":         os.cpu_count() or 0,
+            # RAM, for the Kraken 2 index picker: an index bigger than this machine has must be said so
+            # before the run, not an hour in
+            "ram_total_mb": (round(psutil.virtual_memory().total / 1024**2) if HAS_PSUTIL else 0),
         }
     except Exception as e:
         return JSONResponse(status_code=503, content={"error": f"version.json unreadable: {e}"})

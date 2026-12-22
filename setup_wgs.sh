@@ -13,8 +13,8 @@
 #  Read-based taxonomy (separate, run once; databases are large → put them on a big drive):
 #    bash ~/r16s-app/setup_wgs.sh --readtax --db-dir /mnt/e/ngamp-db/readtax
 #      env ngamp-readtax: kraken2 bracken centrifuger gottcha2 sylph minimap2 samtools
-#      Kraken2   only when db_paths.json already has a kraken2_db (nothing downloaded; the shotgun
-#                pipeline that installed one was removed in v2.46.0)
+#      Kraken2   only when db_paths.json already has a kraken2_db (nothing downloaded here:
+#                setup_shotgun.sh installs the index)
 #      Centrifuger  cfr_hpv+gbsarscov2 (RefSeq prokaryotes + human + viruses, 2023-10)  42 GB,
 #                   needs ≥ 60 GB RAM in WSL; with less RAM: Centrifuge p+h+v (2016)    8 GB
 #                   (force with --centrifuge-old / --centrifuger)
