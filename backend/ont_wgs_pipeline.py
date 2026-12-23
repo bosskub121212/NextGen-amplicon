@@ -548,9 +548,10 @@ TOOL_ENVS = {
     # second assembler + assembly QC (setup_wgs.sh: ngamp-unicycler, ngamp-quast) — v2.58
     "unicycler": ["ngamp-unicycler"],
     **{t: ["ngamp-quast"] for t in ("quast.py", "quast")},
-    # Salmonella serovar (setup_wgs.sh --sero: ngamp-sero) — v2.81
-    **{t: ["ngamp-sero", "ngamp-typing"] for t in ("sistr", "SeqSero2_package.py",
-                                                   "SeqSero2_package")},
+    # Salmonella serovar (setup_wgs.sh --sero) — v2.81. Two environments: SeqSero2's recipe
+    # pins biopython 1.73, which cannot sit beside a current sistr_cmd.
+    "sistr": ["ngamp-sero", "ngamp-typing"],
+    **{t: ["ngamp-seqsero", "ngamp-sero"] for t in ("SeqSero2_package.py", "SeqSero2_package")},
     # fungal isolates (setup_wgs.sh: ngamp-fungi)
     **{t: ["ngamp-fungi"] for t in ("compleasm", "augustus", "miniprot")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],

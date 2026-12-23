@@ -48,8 +48,10 @@
 #    ngamp-typing prodigal hmmer cgview cogclassifier
 #              (core-gene tree after autoMLST, COG categories, CGView genome maps — own env: cgview
 #               brings Java and BioPerl, which must not disturb ngamp-phylo)
-#    ngamp-sero  sistr_cmd seqsero2   (Salmonella serovar, v2.81 — created by --sero; SISTR
-#               brings its own cgMLST database, SeqSero2 its antigen k-mers, ~2 GB in the env)
+#    ngamp-sero  sistr_cmd            (Salmonella serovar, v2.81 — created by --sero; SISTR
+#               brings its own cgMLST database, ~1 GB in the env)
+#    ngamp-seqsero seqsero2           (the serovar cross-check; its own env because the bioconda
+#               recipe pins biopython 1.73, which no current python can be given)
 #
 #  Databases → ~/r16s-app/backend/databases/wgs/, registered in db_paths.json:
 #    gtdb_sourmash   GTDB rs226 species representatives, sourmash k=31   3.6 GB
@@ -315,18 +317,61 @@ fetch() {      # fetch <url> <dest>  (resumable)
 }
 
 # ── Salmonella serovar (--sero): SISTR + SeqSero2 ────────────────────────────
+#  Two environments, because they cannot share one: sistr_cmd needs a current python and
+#  numpy, while the bioconda recipe of SeqSero2 still pins biopython 1.73 — a 2018 release
+#  that is no longer in the channels, so the straight install cannot solve at all
+#  ("biopython =1.73 does not exist"). SeqSero2 therefore gets an environment built from its
+#  real dependencies, with the package added without its stale pins. SISTR is the primary
+#  tool: when SeqSero2 cannot be installed the serovar is still reported, from SISTR alone.
 if [[ $SERO == 1 ]]; then
   step "Salmonella serovar (SISTR + SeqSero2)"
-  if has ngamp-sero sistr && { has ngamp-sero SeqSero2_package.py || has ngamp-sero SeqSero2_package; }; then
-    ok "ngamp-sero: both tools present"
+  if has ngamp-sero sistr; then
+    ok "ngamp-sero: sistr present"
   else
     [[ -d "$CONDA_BASE/envs/ngamp-sero" ]] && { info "rebuilding incomplete ngamp-sero"; \
       "${SOLVER[@]}" env remove -y -n ngamp-sero >/dev/null 2>&1 || true; }
-    info "creating ngamp-sero (sistr_cmd, SeqSero2 — a few minutes, ~2 GB)"
-    "${SOLVER[@]}" create -y -n ngamp-sero "${CH[@]}" python=3.10 sistr_cmd seqsero2 \
-      || fail "ngamp-sero create failed — Salmonella isolates will be reported without a serovar"
+    info "creating ngamp-sero (sistr_cmd — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-sero "${CH[@]}" python=3.11 sistr_cmd \
+      || fail "ngamp-sero create failed — Salmonella isolates will have no serovar at all"
   fi
-  has ngamp-sero sistr && "$(env_bin ngamp-sero sistr)" --version 2>&1 | head -1
+  SS=""
+  for b in SeqSero2_package.py SeqSero2_package; do has ngamp-seqsero "$b" && SS="$b"; done
+  if [[ -n "$SS" ]]; then
+    ok "ngamp-seqsero: $SS present"
+  else
+    [[ -d "$CONDA_BASE/envs/ngamp-seqsero" ]] && { info "rebuilding incomplete ngamp-seqsero"; \
+      "${SOLVER[@]}" env remove -y -n ngamp-seqsero >/dev/null 2>&1 || true; }
+    info "creating ngamp-seqsero (SeqSero2 — a few minutes)"
+    # 1st: the package as bioconda has it (works where biopython 1.73 is still in the index)
+    "${SOLVER[@]}" create -y -n ngamp-seqsero "${CH[@]}" python=3.8 seqsero2 >/dev/null 2>&1 \
+      || {
+        info "the bioconda pin (biopython 1.73) did not solve — building the environment from "\
+"SeqSero2's real dependencies instead"
+        "${SOLVER[@]}" env remove -y -n ngamp-seqsero >/dev/null 2>&1 || true
+        # biopython is held at 1.76: 1.78 removed Bio.Alphabet, which SeqSero2 still imports
+        "${SOLVER[@]}" create -y -n ngamp-seqsero "${CH[@]}" python=3.8 "biopython=1.76" \
+          bwa samtools blast bedtools spades seqtk \
+          && "${SOLVER[@]}" install -y -n ngamp-seqsero "${CH[@]}" --no-deps seqsero2
+      } || warn "SeqSero2 could not be installed — the serovar will be reported from SISTR alone "\
+"(the report says so; SISTR is the primary tool)"
+    for b in SeqSero2_package.py SeqSero2_package; do has ngamp-seqsero "$b" && SS="$b"; done
+  fi
+  echo ""
+  if has ngamp-sero sistr; then
+    ok "sistr: $("$(env_bin ngamp-sero sistr)" --version 2>&1 | head -1)"
+  else
+    fail "sistr missing — no serovar will be reported"
+  fi
+  if [[ -n "$SS" ]]; then
+    if "$(env_bin ngamp-seqsero "$SS")" --version >/dev/null 2>&1 \
+       || "$(env_bin ngamp-seqsero "$SS")" -h >/dev/null 2>&1; then
+      ok "SeqSero2: $SS starts"
+    else
+      warn "$SS is installed but does not start — the serovar will come from SISTR alone"
+    fi
+  else
+    warn "SeqSero2 not installed — the serovar will come from SISTR alone"
+  fi
   exit 0
 fi
 
@@ -623,10 +668,10 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier \
          ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca \
          ngamp-fungi:compleasm ngamp-fungi:augustus ngamp-unicycler:unicycler ngamp-quast:quast.py \
-         ngamp-sero:sistr ngamp-sero:SeqSero2_package.py; do
+         ngamp-sero:sistr ngamp-seqsero:SeqSero2_package.py; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then
-    if [[ "$e" == ngamp-sero ]]; then
+    if [[ "$e" == ngamp-sero* ]]; then
       warn "$b missing ($e) — Salmonella serovar skipped; install it with: setup_wgs.sh --sero"
     else warn "$b missing ($e) — that step will be skipped"; fi
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then

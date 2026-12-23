@@ -463,9 +463,13 @@ def _wiring():
     check("the console is still ES5 (no arrow functions in the new panel)",
           "=>" not in page.split("function wgsIsolatePanel(", 1)[1].split("function wgsTygsPanel(", 1)[0])
     check("setup_wgs.sh installs the two serovar tools",
-          "--sero" in sh and "sistr_cmd seqsero2" in sh)
-    check("the serovar tools are looked for in their own environment",
-          '"ngamp-sero"' in pl)
+          "--sero" in sh and "sistr_cmd" in sh and "seqsero2" in sh)
+    check("the serovar tools are looked for in their own environments",
+          '"ngamp-sero"' in pl and '"ngamp-seqsero"' in pl)
+    check("SeqSero2 is installed apart from SISTR (its recipe pins biopython 1.73)",
+          "ngamp-seqsero" in sh and "--no-deps seqsero2" in sh)
+    check("a failed SeqSero2 install does not stop the serovar being reported",
+          "the serovar will come from SISTR alone" in sh)
     check("a missing serovar tool names the command that installs it",
           "setup_wgs.sh --sero" in sh)
 
