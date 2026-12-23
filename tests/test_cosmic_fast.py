@@ -109,8 +109,10 @@ def main():
         check(f"{fn} marks its stages ({', '.join(stages)})", not miss, miss)
         check(f"{fn} mounts the wizard after its step bar", "mountWizard();" in src)
 
-    check("every form that has a step bar also has the wizard",
-          s.count('mountStepper("') == s.count("mountWizard();") == 4,
+    check("every form that has a step bar also has the wizard — the Run again dialog (v2.83.0) "
+          "has a step bar and is not a form, so it is the one exception",
+          s.count('mountStepper("') == 5 and s.count("mountWizard();") == 4
+          and s.count('mountStepper("ragBody")') == 1,
           (s.count('mountStepper("'), s.count("mountWizard();")))
 
     # ── the page really opens ─────────────────────────────────────────────────

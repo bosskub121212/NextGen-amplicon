@@ -96,8 +96,12 @@ def _sources():
     check("emu gets --resume", 'if _resume:\n            cmd += ["--resume"]' in m)
     check("resumed run appends to pipeline.log", '"a" if _resume else "w"' in m)
     h = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
-    check("Job Detail offers Resume run for a stopped ONT 16S run",
-          'id="emuResume"' in h and "function emuResume" in h and '"/resume"' in h)
+    check("Job Detail offers carrying on for a stopped ONT 16S run — the third choice of the "
+          "Run again popup since v2.83.0",
+          'var RERUN_RESUME = {"ONT-16S":"emu"' in h and "function emuResume" in h
+          and '"/resume"' in h
+          and 'if(kind === "emu") return emuResume(jid, btn);' in h
+          and 'var resume = (!done && RERUN_RESUME[marker]) ? RERUN_RESUME[marker] : "";' in h)
 
 
 def main():

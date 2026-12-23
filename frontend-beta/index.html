@@ -226,6 +226,21 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
    field looked equally important and equally adjacent, so you could not tell at
    a glance which step you were editing. A settings form whose grouping you have
    to reconstruct by reading is a settings form people get wrong. */
+/* The Run-again chooser: a small menu pinned over the button that opened it, so the choice is
+   read where the eye already is instead of in a dialog that covers the job. */
+.ragmenu{position:fixed;z-index:99991;min-width:280px;max-width:min(420px,92vw);
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  box-shadow:0 18px 44px rgba(0,0,0,.28);padding:6px;font-size:13.5px}
+.ragmenu .ragt{padding:8px 10px 6px;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;
+  opacity:.6}
+.ragmenu button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;
+  font:inherit;padding:9px 10px;border-radius:8px;cursor:pointer}
+.ragmenu button:hover,.ragmenu button:focus{background:var(--surface-3);outline:none}
+.ragmenu button b{display:block;font-weight:600}
+.ragmenu button span{display:block;font-size:11.5px;opacity:.7;margin-top:2px;white-space:normal}
+.ragmenu .ragsep{height:1px;background:var(--line);margin:4px 6px}
+.ragwarn{margin:10px 0 0;padding:9px 11px;border-radius:9px;background:var(--surface-3);
+  border:1px solid var(--line);font-size:12.5px}
 .stepgrp{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
   margin-bottom:12px;overflow:hidden}
 .stepgrp:last-child{margin-bottom:0}
@@ -2677,7 +2692,7 @@ svg.pm{overflow:visible}
       var ej    = encodeURIComponent(jid);
       if(acts && isLp && M.st === "completed") acts.innerHTML =
           (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
-          + '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>'
+          + '<button class="btn" id="ampRe" title="Run again: the same settings, changed settings, or carry on from where it stopped">Run again</button>'
           + '<button class="btn" id="rnBtn" title="Change the sample names inside the results already made — nothing is analysed again">Rename samples</button>'
           + '<a class="btn" href="/results/' + ej + '/longpcr_report" target="_blank" rel="noopener">Report</a>'
           + '<a class="btn" href="/results/' + ej + '/longpcr_package" title="Final_Report_All_Sets: every set and sample, summaries, README">Download results (.zip)</a>'
@@ -2687,17 +2702,17 @@ svg.pm{overflow:visible}
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
             + '<a class="btn" href="/popgen/' + ej + '/report.html" target="_blank" title="Opens in a new tab">HTML report</a>'
             + '<button class="btn" id="rnBtn" title="Change the sample names inside the results already made — nothing is analysed again">Rename samples</button>'
+            + '<button class="btn" id="ampRe" title="Run again: the same settings, changed settings, or carry on from where it stopped">Run again</button>'
             + '<button class="btn" id="ampPdf" title="PDF or editable Word file, with your own title">Report (PDF / Word)</button>'
             + '<a class="btn pri" href="/download/' + ej + '" title="Every result folder (1.QC … 7.Population_stats) and the report">Everything (.zip)</a>'
           : M.live
           ? '<button class="btn" id="cancelBtn" title="Closing this page does not affect the run.">Cancel job</button>'
           : '<button class="btn danger" id="delBtn">Delete job</button>'
-            + '<button class="btn pri" id="pgResume" title="Carry on from where it stopped: samples already mapped and steps already finished are kept">Resume run</button>'
+            + '<button class="btn pri" id="ampRe" title="Run again: the same settings, changed settings, or carry on from where it stopped">Run again</button>'
             + '<a class="btn" href="/download/' + ej + '">Everything so far (.zip)</a>';
       else if(acts) acts.innerHTML = M.st === "completed"
           ? (M.live ? "" : '<button class="btn danger" id="delBtn">Delete job</button>')
-            + (isWgs ? '<button class="btn" id="wgReJob" title="Run every step after polishing again on the existing assemblies">Re-analyse</button>'
-                     : '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files with the same settings">Run again</button>')
+            + '<button class="btn" id="ampRe" title="Run again: the same settings, changed settings, or carry on from where it stopped">Run again</button>'
             + (isWgs ? "" : '<button class="btn" id="rnBtn" title="Change the sample names inside the results already made — nothing is analysed again">Rename samples</button>')
             + '<button class="btn" id="ampPdf" title="PDF or editable Word file: your title, the samples you tick, one run or several">Report (PDF / Word)</button>'
             + '<button class="btn" id="dlRes" title="Pick samples: one zip per sample (folders + report) or one zip">Download results</button>'
@@ -2712,11 +2727,7 @@ svg.pm{overflow:visible}
              behind the status would mean 21 minutes of finished work being
              unreachable because of a label. */
           : '<button class="btn danger" id="delBtn">Delete job</button>'
-            + (isWgs ? '<button class="btn pri" id="wgReJob" data-resume="1" title="Carry on from where it stopped: samples and steps already finished are kept">Resume run</button>' : "")
-            + (M.marker === "ONT-16S" && (M.st === "error" || M.st === "cancelled")
-                ? '<button class="btn pri" id="emuResume" title="Carry on from where it stopped: samples Emu already finished are kept, only the rest run">Resume run</button>' : "")
-            + (!isWgs && (M.st === "error" || M.st === "cancelled")
-                ? '<button class="btn" id="ampRe" title="Run the pipeline again on the same input files; the taxonomy database can be changed (e.g. after a failed download)">Run again</button>' : "")
+            + '<button class="btn pri" id="ampRe" title="Run again: the same settings, changed settings, or carry on from where it stopped">Run again</button>'
             + '<button class="btn" id="resBtn">View any results</button>'
             + '<a class="btn" href="/classic?job=' + encodeURIComponent(jid) + '">Open in the classic UI</a>';
       body.innerHTML =
@@ -2778,8 +2789,8 @@ svg.pm{overflow:visible}
 
       var rb = document.getElementById("resBtn");
       if(rb) rb.addEventListener("click", function(){ go({name:"results", id:jid}); });
-      var wre = document.getElementById("wgReJob");
-      if(wre) wre.addEventListener("click", function(){ wgsReanalyse(jid, wre); });
+      var ragb = document.getElementById("ampRe");
+      if(ragb) ragb.addEventListener("click", function(){ rerunMenu(jid, ragb, M); });
       var wpd = document.getElementById("wgPdfJob");
       if(wpd) wpd.addEventListener("click", function(){ wgsPdf(jid, wpd); });
       var wdc = document.getElementById("wgDocJob");
@@ -2788,19 +2799,6 @@ svg.pm{overflow:visible}
       if(rnb) rnb.addEventListener("click", function(){ renameBox(jid, document.getElementById("rnBox")); });
       var apd = document.getElementById("ampPdf");
       if(apd) apd.addEventListener("click", function(){ openReport(jid, "repBox"); });
-      var pgr = document.getElementById("pgResume");
-      if(pgr) pgr.addEventListener("click", function(){
-        pgr.disabled = true; pgr.textContent = "Starting…";
-        fetch("/popgen/" + encodeURIComponent(jid) + "/rerun", {method:"POST"})
-          .then(function(r){ return r.json().then(function(j){
-            if(!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
-          .then(function(){ built = null; tick(); })
-          .catch(function(e){ pgr.disabled = false; pgr.textContent = "Resume failed — " + (e.message || e); });
-      });
-      var emr = document.getElementById("emuResume");
-      if(emr) emr.addEventListener("click", function(){ emuResume(jid, emr); });
-      var are = document.getElementById("ampRe");
-      if(are) are.addEventListener("click", function(){ ampRerun(jid, are); });
       var dlr = document.getElementById("dlRes");
       if(dlr) dlr.addEventListener("click", function(){ isSg ? sgDownload(jid, dlr) : openDownloadDialog(jid, "dlBox"); });
 
@@ -10127,9 +10125,403 @@ svg.pm{overflow:visible}
       });
   }
 
-  function ampRerun(jid, btn){
-    var params;
-    api("/detail/" + encodeURIComponent(jid))
+  /* ── Run again (v2.83): the same settings, changed settings, or carry on ──────────────────
+     One button on every job page, whatever the pipeline and whether the job finished, was
+     cancelled or failed. The popup above it offers the three, and the settings dialog is built
+     from the pipeline's own spec — the same one the New job page uses — filled in with what this
+     job really ran with, so a setting added to a pipeline later turns up here by itself. */
+  var RERUN_RESUME = {"ONT-16S":"emu", "ONT-WGS":"wgs", "POPGEN":"popgen"};
+  /* Changing one of these means the genomes have to be built again: the WGS pipeline keys its own
+     caches on them, so it re-assembles by itself — this list is only so the dialog can say so. */
+  var WGS_ASM_KEYS = ["wgs_min_read_len", "wgs_min_read_q", "wgs_genome_size", "wgs_asm_coverage",
+    "wgs_read_type", "wgs_assembler", "wgs_medaka_model", "wgs_medaka_bacteria", "wgs_skip_medaka",
+    "wgs_short_min_len", "wgs_short_min_q", "wgs_min_contig", "wgs_short_polish", "wgs_kingdom"];
+
+  function menuKeyFor(marker){
+    var m = String(marker || "").toUpperCase(), found = "";
+    CATALOG.forEach(function(g){
+      g.items.forEach(function(it){
+        if(!found && String(it.marker).toUpperCase() === m) found = it.key;
+      });
+    });
+    return found;
+  }
+
+  function specForMarker(marker){
+    var key = menuKeyFor(marker);
+    if(!key) return null;
+    try{
+      if(key === "ONT-WGS")  return {key:key, steps: wgsSpec()};
+      if(key === "Sanger")   return {key:key, steps: sangerSpec()};
+      if(key === "ONT-LPCR") return {key:key, steps: lpcrSpec()};
+      return {key:key, steps: stepSpec(key)};
+    }catch(e){ return null; }
+  }
+
+  /* Fill the rendered controls with what the job ran with. Called more than once because a few
+     selects (the Kraken 2 indexes, the PopGen references) are filled in by their own fetch after
+     the dialog is already on screen; seeding twice more is cheap and idempotent. */
+  function seedFields(root, params, skip){
+    skip = skip || {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-k]"), function(el){
+      var k = el.dataset.k;
+      if(!k || k.charAt(0) === "_" || skip[k]) return;    /* never write over an edit of the user's */
+      if(!(k in params) || params[k] === null || params[k] === undefined) return;
+      var v = params[k];
+      if(el.dataset.bool) v = (v === true || v === "true" || v === "TRUE") ? "true" : "false";
+      else v = String(v);
+      if(el.tagName === "SELECT"){
+        var has = Array.prototype.some.call(el.options, function(o){ return o.value === v; });
+        if(has) el.value = v;
+        else if(Array.prototype.some.call(el.options, function(o){ return o.value === "__custom__"; })){
+          el.value = "__custom__";
+          var cust = root.querySelector("#f_" + k + "Custom");
+          if(cust && !cust.value) cust.value = v;
+          var row = cust && cust.closest ? cust.closest(".pathrow") : null;
+          if(row) row.hidden = false;
+        }
+      } else if(el.value !== v) el.value = v;
+    });
+    var c = root.querySelector("#f_controls");
+    if(c && !skip.controlSamples && Array.isArray(params.controlSamples))
+      c.value = params.controlSamples.join(", ");
+    var m = root.querySelector("#f_mocks");
+    if(m && !skip.mockSamples && Array.isArray(params.mockSamples))
+      m.value = params.mockSamples.join(", ");
+  }
+
+  /* "Custom path…" has to reveal its text box here too. On the New job page each of these selects
+     has a handler of its own; the dialog renders the same markup without them, and a path that
+     cannot be typed is a path that is posted empty. */
+  function pathRows(root){
+    [["f_dbPath", "dbCustomRow"], ["f_sg_kraken_db", "k2CustomRow"],
+     ["f_sg_host", "hostCustomRow"]].forEach(function(pair){
+      var sel = root.querySelector("#" + pair[0]), row = root.querySelector("#" + pair[1]);
+      if(!sel || !row) return;
+      var sync = function(){ row.hidden = sel.value !== "__custom__"; };
+      sel.addEventListener("change", sync);
+      sync();
+    });
+  }
+
+  /* The amplicon region select is a shortcut for the primers and truncLen below it, not a setting
+     of its own. The New job form wires it and then applies preset 0 on mount; here applying a
+     preset would overwrite what the job ran with, so it is wired without that and set to the
+     preset the recorded primers actually match (else "custom"). */
+  function regionRow(root, params, touch){
+    var rg = root.querySelector("#f_region");
+    if(!rg) return;
+    var ps = presetsFor(params.marker) || [], match = -1;
+    ps.forEach(function(p, i){
+      if(match < 0 && p.f === params.primer_f && p.r === params.primer_r) match = i; });
+    rg.value = match >= 0 ? String(match) : "custom";
+    var set = function(id, v){
+      var e = root.querySelector("#" + id);
+      if(!e || v === undefined || v === null) return;
+      e.value = String(v);
+      if(e.dataset && e.dataset.k && touch) touch(e.dataset.k);   /* a reseed must not undo this */
+    };
+    rg.addEventListener("change", function(){
+      if(rg.value === "custom") return;
+      var pr = ps[parseInt(rg.value, 10)];
+      if(!pr) return;
+      set("f_primer_f", pr.f);
+      set("f_primer_r", pr.r);
+      if(pr.truncF !== undefined) set("f_truncLen_F", pr.truncF);
+      if(pr.truncR !== undefined) set("f_truncLen_R", pr.truncR);
+      if(root.querySelector("#f_mito_gene")) set("f_mito_gene", pr.mito_gene || "12S");
+      if(pr.region){ set("f_ont_region", pr.region); set("f_pb_region", pr.region); }
+      if(root.querySelector("#f_its_tax")){
+        set("f_its_tax", pr.its_tax || "unite");
+        set("f_its_min_len", pr.its_min_len || 50);
+        set("f_merge_overlap", pr.merge_overlap || 12);
+        if(root.querySelector("#f_pool")) set("f_pool", pr.pool || "pseudo");
+      }
+    });
+  }
+
+  /* A number box the user emptied or typed words into. readFields drops such a key, which would
+     post the old value behind the user's back, so the dialog refuses to start instead. */
+  function badNumbers(root){
+    var bad = [];
+    Array.prototype.forEach.call(root.querySelectorAll("[data-k]"), function(el){
+      var kind = el.dataset.kind;
+      if(kind !== "int" && kind !== "num") return;
+      var v = String(el.value === undefined ? "" : el.value).trim();
+      var n = kind === "int" ? parseInt(v, 10) : parseFloat(v);
+      if(v === "" || !isFinite(n)) bad.push(el.dataset.k);
+    });
+    return bad;
+  }
+
+  /* The dialog's values, read exactly the way buildPayload reads the New job form. */
+  function readFields(root, params){
+    var p = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-k]"), function(el){
+      var k = el.dataset.k, v = el.value;
+      if(!k || k.charAt(0) === "_") return;
+      if(el.dataset.bool) p[k] = (v === "true");
+      else if(el.dataset.kind === "int"){ var n = parseInt(v, 10); if(isFinite(n)) p[k] = n; }
+      else if(el.dataset.kind === "num"){ var f = parseFloat(v); if(isFinite(f)) p[k] = f; }
+      else p[k] = v;
+    });
+    var pick = function(selId, txtId, key, blank){
+      var sel = root.querySelector("#" + selId), txt = root.querySelector("#" + txtId);
+      if(!sel) return;
+      p[key] = sel.value === "__custom__" ? (txt ? txt.value.trim() : "") : sel.value;
+      if(!p[key] && blank) p[key] = blank;
+    };
+    pick("f_dbPath", "f_dbPathCustom", "dbPath");
+    if("dbPath" in p) p.taxDatabase = p.dbPath ? p.dbPath.split(/[\\/]/).pop() : "";
+    pick("f_sg_kraken_db", "f_sg_kraken_dbCustom", "sg_kraken_db");
+    pick("f_sg_host", "f_sg_hostCustom", "sg_host", "none");
+    if(p.sg_platform === "auto")
+      p.sg_platform = (params.sequencerType === "ont") ? "ont" : "illumina";
+    var c = root.querySelector("#f_controls");
+    if(c) p.controlSamples = c.value.split(",").map(function(x){ return x.trim(); }).filter(Boolean);
+    var m = root.querySelector("#f_mocks");
+    if(m) p.mockSamples = m.value.split(",").map(function(x){ return x.trim(); }).filter(Boolean);
+    return p;
+  }
+
+  function rerunPost(jid, params, btn, label){
+    if(btn){ btn.disabled = true; btn.textContent = "Starting\u2026"; }
+    return fetch("/jobs/" + encodeURIComponent(jid) + "/reset", {method:"POST"})
+      .then(function(r){ if(!r.ok) throw new Error("reset \u2192 HTTP " + r.status);
+        return fetch("/run/" + encodeURIComponent(jid), {method:"POST",
+          headers:{"Content-Type":"application/json"}, body: JSON.stringify(params)}); })
+      .then(function(r){ return r.json().then(function(j){
+        if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); }); })
+      .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
+      .catch(function(e){
+        if(btn){ btn.disabled = false; btn.textContent = label || "Run again"; }
+        window.alert("Could not start the run \u2014 " + (e.message || e));
+      });
+  }
+
+  /* The settings dialog: the pipeline's steps, as the New job page draws them. */
+  function rerunSettings(jid, params, btn){
+    var sp = specForMarker(params.marker);
+    if(!sp){
+      if(btn) btn.disabled = false;
+      window.alert("The settings of a " + (params.marker || "?") + " job cannot be edited here yet "
+        + "\u2014 use Run again with the same settings.");
+      return;
+    }
+    var isWgs = String(params.marker).toUpperCase() === "ONT-WGS";
+    var dbOpts = databaseOptions(sp.key);
+    var ov = srvModal('<h3>Run again \u2014 settings</h3>'
+      + '<p>Every field starts at what this job ran with. The reads, the sample names and the '
+      + 'metadata stay as they are \u2014 only the settings change. The results of this job are '
+      + 'replaced when it starts.</p>'
+      + '<div id="ragMiss"></div>'
+      + '<div class="advbody" id="ragBody">'
+      + sp.steps.map(function(st){ return stepCard(st, dbOpts, sp.key); }).join("")
+      + '</div><div id="ragNote"></div>'
+      + '<div class="row"><button class="btn" type="button" id="ragX">Cancel</button>'
+      + '<button class="btn pri" type="button" id="ragGo">Start with these settings</button></div>',
+      true);
+    if(btn) btn.disabled = false;      /* the dialog is up: Cancel must leave a working button */
+    var body = ov.querySelector("#ragBody");
+    /* Every key the user has touched. A late reseed (below) must not write over an edit, and the
+       region shortcut marks the fields it fills for the same reason. */
+    var touched = {};
+    var touch = function(k){ if(k) touched[k] = true; };
+    var mark = function(ev){
+      var el = ev.target;
+      if(el && el.dataset && el.dataset.k) touch(el.dataset.k);
+      if(el && el.id === "f_controls") touch("controlSamples");
+      if(el && el.id === "f_mocks") touch("mockSamples");
+    };
+    body.addEventListener("input", mark, true);
+    body.addEventListener("change", mark, true);
+    seedFields(body, params);
+    pathRows(body);
+    regionRow(body, params, touch);
+    /* A setting this job never recorded (it is older than the setting, or the pipeline gained it
+       since) cannot be seeded: it starts at the form's default, and the dialog says which. */
+    (function(){
+      var miss = [];
+      Array.prototype.forEach.call(body.querySelectorAll("[data-k]"), function(el){
+        var k = el.dataset.k;
+        if(!k || k.charAt(0) === "_") return;
+        if(!(k in params) && miss.indexOf(k) < 0) miss.push(k);
+      });
+      var box = ov.querySelector("#ragMiss");
+      if(!box || !miss.length) return;
+      var shown = miss.slice(0, 6).join(", ") + (miss.length > 6
+        ? " and " + (miss.length - 6) + " more" : "");
+      box.innerHTML = '<div class="ragwarn"><b>' + miss.length + ' setting'
+        + (miss.length === 1 ? " was" : "s were") + ' not recorded with this job</b> \u2014 '
+        + esc(shown) + '. They start at the form\u2019s own default; check them before starting.</div>';
+    })();
+    mountStepper("ragBody");
+    var note = ov.querySelector("#ragNote");
+    /* What the dialog opened with, read back from the controls themselves. Comparing against the
+       recorded params instead would call a setting "changed" merely because the job is older than
+       it and the form filled in its default — and then promise a four-hour re-assembly that
+       nothing asked for. */
+    var base = readFields(body, params);
+    function reseed(){
+      seedFields(body, params, touched);
+      pathRows(body);                      /* a select whose options arrived late lost its handler */
+      var now = readFields(body, params), k;
+      for(k in now) if(!touched[k]) base[k] = now[k];
+      paintNote();
+    }
+    setTimeout(reseed, 400);
+    setTimeout(reseed, 1400);
+    /* "auto" is the pipeline's own 5m: the two are the same run, and saying otherwise would
+       promise a re-assembly that will not happen. */
+    function asmVal(v){ return String(v) === "auto" ? "5m" : String(v); }
+    function paintNote(){
+      if(!isWgs || !note) return;
+      var now = readFields(body, params);
+      var changed = WGS_ASM_KEYS.filter(function(k){
+        return (k in now) && (k in base) && asmVal(now[k]) !== asmVal(base[k]);
+      });
+      note.innerHTML = '<div class="ragwarn">' + (changed.length
+        ? '<b>The genomes will be assembled again.</b> ' + esc(changed.join(", "))
+          + ' changed, and assembly is keyed on those \u2014 this run takes as long as the first one.'
+        : '<b>The assemblies are kept.</b> Nothing that decides how the genomes are built has '
+          + 'changed, so the run carries on from them: species ID, typing, AMR, trees and the '
+          + 'report are made again.') + '</div>';
+    }
+    paintNote();
+    body.addEventListener("change", paintNote);
+    ov.querySelector("#ragX").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#ragGo").addEventListener("click", function(){
+      var bad = badNumbers(body);
+      if(bad.length){
+        window.alert("These settings are empty or are not numbers: " + bad.join(", ")
+          + "\n\nFill them in \u2014 a box left like this would run with the old value.");
+        return;
+      }
+      var merged = {}, k;
+      for(k in params) if(Object.prototype.hasOwnProperty.call(params, k)) merged[k] = params[k];
+      var edited = readFields(body, params);
+      for(k in edited) if(Object.prototype.hasOwnProperty.call(edited, k)) merged[k] = edited[k];
+      /* A path box left empty is not a choice to classify against something else: the backend
+         resolves an empty dbPath by itself, which would quietly re-run against another reference. */
+      if(!merged.dbPath && params.dbPath){
+        merged.dbPath = params.dbPath;
+        merged.taxDatabase = params.taxDatabase || params.dbPath.split(/[\\/]/).pop();
+      }
+      if(!merged.sg_kraken_db && params.sg_kraken_db) merged.sg_kraken_db = params.sg_kraken_db;
+      merged.marker = params.marker;                 /* the pipeline itself never changes here */
+      delete merged.ont_align_speed;                 /* gone since v2.38.0-2 */
+      ov.remove();
+      /* Sanger's tree references are not in sangerSpec() — they have a form of their own, and it
+         is asked for here too, after the settings, as it is on the same-settings path. */
+      if(String(params.marker).toUpperCase() === "SANGER")
+        return sgRerunEdit(merged).then(function(){ rerunPost(jid, merged, btn); },
+                                        function(){ /* cancelled: nothing runs */ });
+      rerunPost(jid, merged, btn);
+    });
+  }
+
+  /* The chooser itself, pinned over the button. */
+  function rerunMenu(jid, btn, M){
+    var old = document.getElementById("ragMenu");
+    /* A second press closes it — through the popup's own close, so the document listeners of that
+       opening go with it. Removing the box alone left them behind, and the next opening was then
+       torn down by a stale listener before its click landed: a button that opened a menu and did
+       nothing, for as long as the page stayed up. */
+    if(old){ (old._ragClose || function(){ old.remove(); })(); return; }
+    var marker = String((M && M.marker) || "").toUpperCase();
+    var done = M && M.st === "completed";
+    var resume = (!done && RERUN_RESUME[marker]) ? RERUN_RESUME[marker] : "";
+    var isWgs = marker === "ONT-WGS";
+    var items = [];
+    if(resume) items.push(["resume", "Carry on from where it stopped",
+      "Everything already finished is kept \u2014 only what is missing runs."]);
+    items.push(["same", isWgs ? "Run again on the existing assemblies"
+                              : "Run again with the same settings",
+      isWgs ? "Assembly and polishing are reused; every step after them runs again."
+            : "The same files, the same settings. The results of this job are replaced."]);
+    items.push(["change", "Change the settings first\u2026",
+      "The pipeline's own settings, filled in with what this job ran with."]);
+    var box = document.createElement("div");
+    box.className = "ragmenu";
+    box.id = "ragMenu";
+    box.innerHTML = '<div class="ragt">Run again</div>'
+      + items.map(function(it, i){
+          return (i && it[0] === "change" ? '<div class="ragsep"></div>' : "")
+            + '<button type="button" data-rag="' + it[0] + '"><b>' + esc(it[1]) + '</b>'
+            + '<span>' + esc(it[2]) + '</span></button>'; }).join("");
+    document.body.appendChild(box);
+    var r = btn.getBoundingClientRect();
+    var w = box.offsetWidth, h = box.offsetHeight;
+    var left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
+    var top = r.top - h - 8;
+    if(top < 8) top = Math.min(window.innerHeight - h - 8, r.bottom + 8);
+    box.style.left = left + "px";
+    box.style.top = top + "px";
+    var close = function(){
+      if(box.parentNode) box.parentNode.removeChild(box);
+      box._ragClose = null;
+      document.removeEventListener("mousedown", away, true);
+      document.removeEventListener("keydown", esckey, true);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+    var away = function(ev){
+      if(!box.contains(ev.target) && ev.target !== btn) close();
+    };
+    var esckey = function(ev){ if(ev.key === "Escape") close(); };
+    box._ragClose = close;
+    /* It is pinned to the viewport, so a scroll would leave it floating over the page on its own. */
+    setTimeout(function(){
+      if(!box._ragClose) return;                     /* already closed */
+      document.addEventListener("mousedown", away, true);
+      document.addEventListener("keydown", esckey, true);
+      window.addEventListener("scroll", close, true);
+      window.addEventListener("resize", close);
+    }, 0);
+    Array.prototype.forEach.call(box.querySelectorAll("[data-rag]"), function(el){
+      el.addEventListener("click", function(){
+        var what = el.dataset.rag;
+        close();
+        if(btn.disabled) return;                     /* a second choice while one is starting */
+        if(what === "resume") return rerunResume(jid, btn, resume);
+        /* Disabled while the settings are read: two quick presses used to start two runs, and the
+           second reset landed after the first run was already queued. */
+        btn.disabled = true;
+        api("/detail/" + encodeURIComponent(jid)).then(function(D){
+          var p = D.params || {};
+          if(!p.marker && M && M.marker) p.marker = M.marker;
+          if(!p.marker) throw new Error("this job has no recorded settings to re-run with");
+          if(what === "change") return rerunSettings(jid, p, btn);
+          return ampRerun(jid, btn, p);
+        }).catch(function(e){
+          btn.disabled = false;
+          window.alert("Could not read this job's settings \u2014 " + (e.message || e));
+        });
+      });
+    });
+  }
+
+  function rerunResume(jid, btn, kind){
+    if(kind === "emu") return emuResume(jid, btn);
+    if(kind === "wgs"){ btn.dataset.resume = "1"; return wgsReanalyse(jid, btn); }
+    btn.disabled = true;
+    btn.textContent = "Starting\u2026";
+    fetch("/popgen/" + encodeURIComponent(jid) + "/rerun", {method:"POST"})
+      .then(function(r){ return r.json().then(function(j){
+        if(!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+      .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
+      .catch(function(e){
+        btn.disabled = false; btn.textContent = "Run again";
+        window.alert("Could not resume \u2014 " + (e.message || e));
+      });
+  }
+
+  /* pre = the settings the Run again popup already read. When it is given the user has just
+     chosen "the same settings" in the popup, so nothing is asked again — except a database that
+     is missing or empty, which is a repair, not a choice. */
+  function ampRerun(jid, btn, pre){
+    var params, quiet = !!pre;
+    (pre ? Promise.resolve({params: pre}) : api("/detail/" + encodeURIComponent(jid)))
       .then(function(D){
         params = D.params || {};
         if(!params.marker) throw new Error("this job has no recorded settings to re-run with");
@@ -10147,7 +10539,7 @@ svg.pm{overflow:visible}
             return /\.(fa|fasta)(\.gz)?$/i.test(f.name) && String(f.path).replace(/[\\/][^\\/]*$/, "") === dir; });
           var curF = fs.filter(function(f){ return f.path === cur; })[0];
           var bad = !curF || !(curF.size_mb > 0.001);
-          if(fs.length > 1 || bad){
+          if(bad || (fs.length > 1 && !quiet)){
             var good = fs.filter(function(f){ return f.size_mb > 0.001; });
             var def = bad ? (good.sort(function(a, b){ return b.size_mb - a.size_mb; })[0] || null) : curF;
             var list = fs.map(function(f, i){
@@ -10166,13 +10558,15 @@ svg.pm{overflow:visible}
             }
           }
         }
-        var cur = params.nThreads || 4;
-        var t = window.prompt("Run this job again with the same input files and settings?\n\n"
-          + "The current results of this job are replaced (download the PDF / zip first if you "
-          + "want to keep them).\n\nCPU threads:", String(MACHINE.cpus > 0 ? MACHINE.cpus : Math.max(cur, 8)));
-        if(t === null) throw {cancel:true};
-        var n = parseInt(t, 10);
-        if(isFinite(n) && n > 0) params.nThreads = n;
+        if(!quiet){                     /* the popup already asked: "the same settings" means these */
+          var cur = params.nThreads || 4;
+          var t = window.prompt("Run this job again with the same input files and settings?\n\n"
+            + "The current results of this job are replaced (download the PDF / zip first if you "
+            + "want to keep them).\n\nCPU threads:", String(MACHINE.cpus > 0 ? MACHINE.cpus : Math.max(cur, 8)));
+          if(t === null) throw {cancel:true};
+          var n = parseInt(t, 10);
+          if(isFinite(n) && n > 0) params.nThreads = n;
+        }
         delete params.ont_align_speed;      /* the fast Emu alignment (v2.38.0-2) is gone: a re-run is exact */
         if(btn){ btn.disabled = true; btn.textContent = "Starting…"; }
         return fetch("/jobs/" + encodeURIComponent(jid) + "/reset", {method:"POST"});
@@ -10202,13 +10596,16 @@ svg.pm{overflow:visible}
         if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
-        if(btn){ btn.disabled = false; btn.textContent = "Resume run"; }
+        /* The job page's one button is called Run again whatever it was asked to do. */
+        if(btn){ btn.disabled = false;
+                 btn.textContent = btn.id === "ampRe" ? "Run again" : "Resume run"; }
         window.alert("Could not resume — " + (e.message || e));
       });
   }
 
   function wgsReanalyse(jid, btn){
     var resume = btn && btn.dataset.resume === "1";
+    if(btn && btn.dataset.resume) delete btn.dataset.resume;   /* one attempt, one flag */
     if(!window.confirm(resume
         ? "Resume this run?\n\nMerged reads, assemblies and polishing that already finished are kept; "
           + "only what is missing runs again."
@@ -10231,7 +10628,9 @@ svg.pm{overflow:visible}
         if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); }); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
-        if(btn){ btn.disabled = false; btn.textContent = resume ? "Resume run" : "Re-analyse"; }
+        if(btn){ btn.disabled = false;
+                 btn.textContent = btn.id === "ampRe" ? "Run again"
+                                 : resume ? "Resume run" : "Re-analyse"; }
         window.alert("Re-analysis could not start — " + (e.message || e));
       });
   }
@@ -13510,7 +13909,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.82.0";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.83.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

@@ -410,6 +410,10 @@ def main():
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)
 
+    import test_rerun_choices_fast           # Run again: same settings, changed settings, resume
+    test_rerun_choices_fast.main()
+    FAILS.extend(test_rerun_choices_fast.FAILS)
+
     import test_longpcr_crispr_fast          # CRISPR/Cas editing at the cut site (simulated reads)
     test_longpcr_crispr_fast.main()
     FAILS.extend(test_longpcr_crispr_fast.FAILS)
