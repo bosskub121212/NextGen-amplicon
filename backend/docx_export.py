@@ -659,13 +659,17 @@ def _pt(v):
     return Pt(v)
 
 
-def _setup(doc, title, footer_label):
+def _setup(doc, title, footer_label, letterhead=False):
+    """Styles, page size and the running header / footer. With letterhead=True the page and the
+    header / footer are the company's already (u2bio.word_letterhead), and only the styles here
+    still apply."""
     from docx.shared import Cm, Pt
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     sec = doc.sections[0]
-    sec.page_width, sec.page_height = Cm(21.0), Cm(29.7)
-    sec.left_margin = sec.right_margin = Cm(1.8)
-    sec.top_margin, sec.bottom_margin = Cm(1.8), Cm(2.0)
+    if not letterhead:
+        sec.page_width, sec.page_height = Cm(21.0), Cm(29.7)
+        sec.left_margin = sec.right_margin = Cm(1.8)
+        sec.top_margin, sec.bottom_margin = Cm(1.8), Cm(2.0)
     st = doc.styles
     normal = st["Normal"]
     normal.font.name, normal.font.size = "Calibri", Pt(10)
@@ -679,6 +683,8 @@ def _setup(doc, title, footer_label):
         s.font.color.rgb = _rgb(color)
     st["Heading 1"].paragraph_format.space_before = Pt(14)
     st["Heading 2"].paragraph_format.space_before = Pt(10)
+    if letterhead:
+        return                                    # the company's own header and footer stay
     # header: report title, right; footer: job label left, page x / y right
     hp = sec.header.paragraphs[0]
     hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -726,10 +732,28 @@ def html_to_docx(html_doc: str, out_path, title: str | None = None,
     if not footer_label:
         m = re.search(r'@bottom-left\s*\{\s*content:\s*"([^"]*)"', html_doc)
         footer_label = m.group(1) if m else ""
-    _setup(doc, t, footer_label)
+    # A U2Bio order carries the company's letterhead in the Word file's own header and footer,
+    # exactly as the PDF has it in the page margins. u2bio.brand() left the order in the HTML.
+    lh = False
+    u2 = None
+    try:
+        import u2bio as _U2
+        if _U2.is_u2bio(_U2.order_of(html_doc)):
+            u2 = _U2
+            lh = _U2.word_letterhead(doc)
+    except Exception:
+        lh, u2 = False, None
+    _setup(doc, t, footer_label, letterhead=lh)
     w = _Writer(doc, svgs, content_w_cm=16.5)
     body_node = b.root.find("body") or b.root
     w.mixed(body_node, None)
+    # A landscape block starts a Word section of its own, and a section inherits no header: the
+    # letterhead is written again, per section, once they all exist.
+    if lh and u2 is not None and len(doc.sections) > 1:
+        try:
+            u2.word_sections(doc)
+        except Exception:
+            pass
     # python-docx starts with one empty paragraph; drop it if still empty
     first = doc.paragraphs[0] if doc.paragraphs else None
     if first is not None and not first.text and not first.runs:

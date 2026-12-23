@@ -388,18 +388,7 @@ def is_u2bio(order_id: str) -> bool:
     return U2.is_u2bio(order_id)
 
 
-def u2bio_logo() -> str:
-    return U2.logo_uri()
-
-
 BRAND_CSS = """
-table.brand { margin: 2mm 0 12mm; }
-table.brand td { border: 0; padding: 0; vertical-align: middle; }
-table.brand td.lg { text-align: left; width: 45%; }
-table.brand td.lg img { width: 55mm; height: auto; display: block; }
-table.brand td.tt { text-align: right; }
-table.brand .t { color: #0B7A0B; font-size: 20pt; font-weight: 700; line-height: 1.15; }
-table.brand .s { font-size: 10pt; margin-top: 1mm; }
 .concl b i, .concl i b { font-size: 10pt; }
 """
 
@@ -428,16 +417,17 @@ def _sample_body(D: dict, out: Path, r: dict, order_id: str, brand: bool, word: 
     qcc = {"PASS": "pass", "WARNING": "warn", "FAIL": "fail"}.get(qc, "")
     title = (f'<div class="t">MOLECULAR<br>IDENTIFICATION REPORT</div>'
              f'<div class="s">Target: {esc(tgt)} | Date: {esc(date)}</div>')
-    logo = u2bio_logo() if brand else ""
-    # Word (docx_export) takes pictures from inline SVG only: the logo goes in one, sized for ~5.5 cm
-    img = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 179 82" '
-           f'width="179" height="82"><image x="0" y="0" width="179" height="82" xlink:href="{logo}" href="{logo}"/></svg>'
-           if word else f'<img src="{logo}" alt="U2Bio">')
-    head = (f'<table class="brand"><tr><td class="lg">{img}</td>'
-            f'<td class="tt">{title}</td></tr></table>' if logo else f'<div class="head">{title}</div>')
-    if word:          # Word: no layout table (it squeezes the logo); logo, then the title lines
-        head = ((img if logo else "") + "<p><b>MOLECULAR IDENTIFICATION REPORT</b></p>"
-                f"<p>Target: {esc(tgt)} | Date: {esc(date)}</p>")
+    # U2Bio orders: the company's letterhead carries the logo on every page (u2bio.py), so the
+    # report's own head is the title and the target line — printing the logo twice looked like a
+    # mistake on the page it was meant to dress.
+    head = (U2.header("MOLECULAR IDENTIFICATION REPORT", order_id,
+                      sub=f"Target: {tgt} | Date: {date}") if brand
+            else f'<div class="head">{title}</div>')
+    if word:
+        head = ("<h1>MOLECULAR IDENTIFICATION REPORT</h1>"
+                f"<p>Target: {esc(tgt)} | Date: {esc(date)}</p>" if brand
+                else "<p><b>MOLECULAR IDENTIFICATION REPORT</b></p>"
+                     f"<p>Target: {esc(tgt)} | Date: {esc(date)}</p>")
     body = [head,
             "<h2>Sample information</h2>",
             '<table class="info"><tr><th>Order ID</th><th>Sample Name</th><th>Primer Set</th><th>QC STATUS</th></tr>'
@@ -516,7 +506,11 @@ def build_sample_html(out_dir, sid: str, company: str = "", app: str = "NextGen-
     D = load(out)
     r = _pick(D, sid)
     brand = is_u2bio(order_id) if brand is None else bool(brand)
-    return _customer_page(f"Molecular identification — {r['sample']}", _sample_body(D, out, r, order_id, brand))
+    page = _customer_page(f"Molecular identification — {r['sample']}",
+                          _sample_body(D, out, r, order_id, brand))
+    # The letterhead on every page of it, when the order is U2Bio's: this one function is where
+    # every caller (the panel, the zip, the browser preview, the lab's delivery folder) comes.
+    return U2.brand(page, "sanger", order_id) if brand else page
 
 
 def customer_samples(out_dir, samples=None) -> list:
@@ -538,8 +532,11 @@ def build_customer_html(out_dir, samples=None, order_id: str = "", brand=None, w
     D = load(out)
     brand = is_u2bio(order_id) if brand is None else bool(brand)
     parts = [_sample_body(D, out, _pick(D, sid), order_id, brand, word) for sid in customer_samples(out, samples)]
-    return _customer_page(f"Molecular identification — {order_id or out.name}",
+    page = _customer_page(f"Molecular identification — {order_id or out.name}",
                           '\n<div class="pb"></div>\n'.join(parts))
+    # The same letterhead as the single-sample report (and, for Word, the order marker docx_export
+    # reads): without it this document carried the title block with none of the CSS that styles it.
+    return U2.brand(page, "sanger", order_id, word=word) if brand else page
 
 
 def primers_from_files(r: dict) -> str:

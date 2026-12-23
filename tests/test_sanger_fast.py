@@ -242,6 +242,17 @@ def main():
         check("U2Bio order: the run's customer report = every sample's MOLECULAR IDENTIFICATION REPORT",
               SR.customer_samples(out) == ["S1_16S_rRNA"] and allc.count("IDENTIFICATION REPORT") == 1
               and "U2BI-195" in allc and SR.customer_samples(out, ["S1"]) == ["S1_16S_rRNA"])
+        # v2.84.0: both customer reports — one sample and every sample — are on the letterhead, and
+        # the title block they write is styled by the CSS the letterhead brings with it
+        plainc = SR.build_customer_html(out, order_id="SS-1")
+        check("U2Bio customer reports (one sample and the whole order) print on the letterhead",
+              all('class="u2b-lh"' in x and "Trok Wat Chan Nai" in x and 'class="u2b-title"' in x
+                  and ".u2b-t {" in x and x.count('class="u2b-title"') == x.count("Target:")
+                  for x in (u2, allc))
+              and 'class="u2b-lh"' not in plainc and "Trok Wat Chan Nai" not in plainc)
+        wc = SR.build_customer_html(out, order_id="U2BI-195", word=True)
+        check("the Word customer report carries the order, so docx_export adds the letterhead",
+              SR.U2.order_of(wc) == "U2BI-195" and "<h1>MOLECULAR IDENTIFICATION REPORT</h1>" in wc)
         try:                       # what main._sanger_customer_report makes: customer pages + the run's full results
             from weasyprint import HTML as _WH
             sids = SR.customer_samples(out)
