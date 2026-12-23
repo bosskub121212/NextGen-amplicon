@@ -244,6 +244,10 @@ def main():
     test_shotgun_restored_fast.main()
     FAILS.extend(test_shotgun_restored_fast.FAILS)
     print()
+    import test_wgs_bi_fast                  # WGS: map source, references, serovar, QRDR, isolates, mcr
+    test_wgs_bi_fast.main()
+    FAILS.extend(test_wgs_bi_fast.FAILS)
+    print()
     import test_desktop_fast                 # Windows installer / launcher: the WSL-side scripts
     test_desktop_fast.main()
     FAILS.extend(test_desktop_fast.FAILS)

@@ -271,6 +271,9 @@ class RunParams(BaseModel):
     wgs_annotator:        str   = "bakta"  # genome annotation: bakta | prokka | both (v2.73)
     wgs_run_cog:          bool  = True     # COG functional categories (COGclassifier) — colours the map
     wgs_run_cgview:       bool  = True     # CGView circular genome map
+    wgs_map_genes:        str   = "card"   # the gene source marked on the map: card | amr | vf | all (v2.81)
+    wgs_ref_genomes:      str   = ""       # the customer's own reference genomes for the trees (v2.81)
+    wgs_run_serovar:      bool  = True     # Salmonella serovar: SISTR + SeqSero2 (v2.81)
     # --- Functional prediction ---
     run_tax4fun:   bool  = False
     run_picrust2:  bool  = False
@@ -1636,6 +1639,12 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         _mr = _wgs_map_ref_arg(params.wgs_map_ref)
         if _mr:
             cmd += ["--map_ref", _mr]
+        cmd += ["--map_genes", params.wgs_map_genes
+                if params.wgs_map_genes in ("card", "amr", "vf", "all") else "card"]
+        if (params.wgs_ref_genomes or "").strip():
+            cmd += ["--ref_genomes", params.wgs_ref_genomes.strip()]
+        if not params.wgs_run_serovar:
+            cmd += ["--skip_serovar"]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
                            ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
                            ("--skip_cgview", params.wgs_run_cgview)):
@@ -3932,12 +3941,15 @@ async def _wgs_rename(job_id: str, req: WgsRenameRequest):
 
 
 class ExtrasRequest(BaseModel):
-    tools: Optional[List[str]] = None       # card, mlst_tree, core_tree, cgview (None = all)
+    tools: Optional[List[str]] = None       # card, serovar, mlst_tree, core_tree, cgview (None = all)
     samples: Optional[List[str]] = None
     tree_scope: str = "sample"              # MLST / core-gene tree: sample (one each) | together (the samples given)
+    map_genes: str = ""                     # v2.81: card | amr | vf | all ("" = the job's own setting)
+    ref_genomes: str = ""                   # v2.81: the customer's reference genomes ("" = the job's own)
 
 
-_WGS_EXTRAS = {"card": "CARD resistance genes", "mlst_tree": "MLST tree (7 genes)",
+_WGS_EXTRAS = {"card": "CARD resistance genes", "serovar": "Salmonella serovar (SISTR + SeqSero2)",
+               "mlst_tree": "MLST tree (7 genes)",
                "core_tree": "Core-gene tree (autoMLST-style)", "cog": "COG categories (COGclassifier)",
                "cgview": "CGView genome map"}
 
@@ -4007,6 +4019,11 @@ def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
                "--ts_max", int(p.get("wgs_ts_max") or 10), "--core_max", int(p.get("wgs_core_max") or 20),
                "--cgview_modes", str(p.get("wgs_cgview_modes") or "cog,genes"),
                "--tree_scope", "together" if req.tree_scope == "together" else "sample"]
+        _mg = req.map_genes or str(p.get("wgs_map_genes") or "card")
+        cmd += ["--map_genes", _mg if _mg in ("card", "amr", "vf", "all") else "card"]
+        _rg = (req.ref_genomes or str(p.get("wgs_ref_genomes") or "")).strip()
+        if _rg:
+            cmd += ["--ref_genomes", _rg]
         rc = _run_streaming(t, cmd, out / "extras.log")
         if rc != 0 and t["status"] == "running":
             t.update(status="error", step_label="Failed",
@@ -4017,6 +4034,51 @@ def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
     if isinstance(t, JSONResponse):
         return t
     return {"task": _task_view(t)}
+
+
+# ── The isolate summary table of a WGS run (v2.81) ───────────────────────────
+class IsolateTableRequest(BaseModel):
+    rows: dict = {}                 # {sample: {column key: value}} — only what was edited
+    note: str = ""
+
+
+@app.get("/wgs/{job_id}/isolate_table")
+def wgs_isolate_table(job_id: str):
+    """The table as the report shows it: the customer's metadata, what this run found, and any
+    edit saved here on top. Nothing is re-run to answer this."""
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    try:
+        import wgs_isolate_table as WIT
+        return WIT.build(out)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"isolate table failed: {e}"})
+
+
+@app.post("/wgs/{job_id}/isolate_table")
+async def wgs_isolate_table_save(job_id: str, req: IsolateTableRequest):
+    """Save the edits and rebuild wgs_report.html — no step of the pipeline runs again."""
+    out, err = _wgs_check(job_id)
+    if err:
+        return err
+    try:
+        import wgs_isolate_table as WIT
+        WIT.save(out, req.rows or {}, req.note or "")
+        table = WIT.build(out)
+        WIT.write_csv(out, table)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"the table could not be saved: {e}"})
+    rebuilt, why = False, ""
+    try:
+        import importlib
+        wr = importlib.import_module("wgs_report")
+        importlib.reload(wr)
+        (out / "wgs_report.html").write_text(wr.build_html(out), encoding="utf-8")
+        rebuilt = True
+    except Exception as e:
+        why = str(e)
+    return {"ok": True, "report_rebuilt": rebuilt, "error": why, "table": table}
 
 
 # -- "Download results": per-sample / one-zip packages, every pipeline --------
@@ -4131,7 +4193,7 @@ def packages_start(job_id: str, req: Optional[PackageRequest] = None):
     def _work(t):
         for m in ("amp_data", "qc_tools", "amplicon_excel", "custom_report", "amp_package", "amp_combined",
                   "report_builder", "docx_export", "wgs_package", "readtax", "tygs", "wgs_report",
-                  "wgs_customer_report", "packages"):
+                  "wgs_customer_report", "wgs_isolate_table", "packages"):
             try:
                 importlib.reload(importlib.import_module(m))
             except Exception:

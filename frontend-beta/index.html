@@ -2991,6 +2991,10 @@ svg.pm{overflow:visible}
             + (p.wgs_ts_max ? " · " + p.wgs_ts_max + " type strains" : ""));
       if(p.wgs_map_ref && p.wgs_map_ref !== "auto") row("Mapping reference", p.wgs_map_ref);
       if(p.wgs_annotator && p.wgs_annotator !== "bakta") row("Annotation tool", p.wgs_annotator === "both" ? "Bakta + Prokka" : "Prokka");
+      if(p.wgs_map_genes && p.wgs_map_genes !== "all")
+        row("Genes marked on the genome map", {card:"CARD only", amr:"AMRFinderPlus only", vf:"VFDB only"}[p.wgs_map_genes] || p.wgs_map_genes);
+      if(p.wgs_ref_genomes) row("Reference genomes in the trees", p.wgs_ref_genomes);
+      if(p.wgs_run_serovar === false) row("Salmonella serovar", "off");
       if(p.wgs_core_max || p.wgs_cgview_modes)
         row("Core-gene tree · genome maps", (p.wgs_core_max ? p.wgs_core_max + " genomes" : "—")
             + (p.wgs_tree_scope ? " · " + (p.wgs_tree_scope === "together" ? "all samples in one tree" : "one tree per sample") : "") + " · "
@@ -9666,6 +9670,7 @@ svg.pm{overflow:visible}
          ["wgs_run_vf",         "VFDB virulence factors", "bool", "true", ""],
          ["wgs_run_mobsuite",   "MOB-suite plasmids", "bool", "true", ""],
          ["wgs_run_annotation", "Genome annotation", "bool", "true", ""],
+         ["wgs_run_serovar",     "Salmonella serovar (SISTR + SeqSero2)", "bool", "true", "only for Salmonella isolates \u2014 both tools are run and the report shows them side by side; needs setup_wgs.sh --sero"],
          ["wgs_annotator",       "Annotation tool", "select", "bakta", [["bakta", "Bakta (recommended — the successor of Prokka)"],
             ["prokka", "Prokka (what EDGE uses)"], ["both", "both: Bakta in the report, Prokka files beside it"]],
             "Prokka needs its own environment: setup_wgs.sh --prokka"],
@@ -9680,9 +9685,16 @@ svg.pm{overflow:visible}
          ["wgs_tree_scope",    "MLST / core-gene tree", "select", "sample", [["sample", "one tree per sample (the isolate + its own references)"],
            ["together", "all samples together (one tree per MLST scheme / genus)"]], "per sample = the usual customer report; to put only some samples together, use Typing trees on the finished job"],
          ["wgs_run_cog",       "COG functional categories (COGclassifier)", "bool", "true", "every protein against the COG profiles of NCBI CDD — table per category and the colours of the genome map; ~1-2 min per genome (first run downloads ~600 MB once)"],
-         ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, CARD / AMR / VF hits, GC content and skew"],
+         ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, the gene source picked below, GC content and skew"],
          ["wgs_cgview_modes",  "Genome maps drawn", "select", "cog,genes", [["cog,genes", "both: COG categories + annotated genes"],
-           ["cog", "genes coloured by COG category (COGclassifier)"], ["genes", "annotated genes (Bakta: known function / hypothetical, gene names)"]]]
+           ["cog", "genes coloured by COG category (COGclassifier)"], ["genes", "annotated genes (Bakta: known function / hypothetical, gene names)"]]],
+         ["wgs_map_genes",     "Genes marked on the map", "select", "card", [
+           ["card", "CARD resistance genes only (recommended \u2014 readable)"],
+           ["amr", "AMRFinderPlus AMR genes only"],
+           ["vf", "VFDB virulence genes only"],
+           ["all", "all three rings (the v2.80 picture)"]],
+           "the other screens keep their own tables in the report \u2014 this only changes the picture"],
+         ["wgs_ref_genomes",   "Your own reference genomes for the trees", "mono", "", "left empty = type strains and GTDB genomes only \u00b7 accessions or FASTA paths, comma-separated: GCF_000005845.2, K-12=/data/k12.fasta \u2014 they join the MLST and core-gene trees ahead of the automatic references (a path with a comma in it cannot be read: rename the folder)"]
        ]},
       {n:8, title:"Fungal isolates", why:"Used only when Organism is Fungi: completeness with BUSCO genes (compleasm) and gene prediction with AUGUSTUS. The bacterial steps (MLST, AMR, VFDB, plasmids, CARD, Bakta, COG, CGView) are left out for fungi.",
        fields:[
@@ -11319,7 +11331,7 @@ svg.pm{overflow:visible}
       + '</div></div>'
       /* v2.69: the sections below the report are far down the page — jump straight to them */
       + '<div class="jumpbar"><span class="hint" style="align-self:center">Go to:</span>'
-        + [["wgTy", "dDDH from TYGS (DSMZ)"], ["wgMp", "Mapping to a reference"], ["wgRt", "Read-based taxonomy"], ["wgEx", "Typing trees, CARD and genome map"],
+        + [["wgIso", "Isolate table"], ["wgTy", "dDDH from TYGS (DSMZ)"], ["wgMp", "Mapping to a reference"], ["wgRt", "Read-based taxonomy"], ["wgEx", "Typing trees, CARD and genome map"],
            ["wgFiles", "Files"]].map(function(x){
             return '<button class="btn" data-jump="' + x[0] + '">' + x[1] + ' ↓</button>'; }).join("") + '</div>'
       + '<div id="wgRnBox"></div><div id="wgRepBox"></div><div id="wgDlBox"></div>'
@@ -11332,7 +11344,7 @@ svg.pm{overflow:visible}
         + '<iframe id="wgFrame" src="/results/' + enc + '/wgs_report" title="Genome report" '
         + 'style="width:100%;height:78vh;border:0;background:#fff;display:block"></iframe>'
       + '</div>'
-      + '<div id="wgTy"></div><div id="wgMp"></div><div id="wgRt"></div><div id="wgEx"></div>'
+      + '<div id="wgIso"></div><div id="wgTy"></div><div id="wgMp"></div><div id="wgRt"></div><div id="wgEx"></div>'
       + '<div id="wgFiles"><div class="panel" style="margin-top:14px"><div class="skel">Listing files…</div></div></div>';
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"job", id:id}); });
     document.getElementById("wgDl").addEventListener("click", function(){ openDownloadDialog(id, "wgDlBox"); });
@@ -11358,6 +11370,7 @@ svg.pm{overflow:visible}
         return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join("");
       if(names.length > 1){ wsel.value = names[0]; wgView(); }
     }).catch(function(){});
+    wgsIsolatePanel(id, document.getElementById("wgIso"), wgView);
     wgsTygsPanel(id, document.getElementById("wgTy"));
     wgsMapPanel(id, document.getElementById("wgMp"));
     wgsReadtaxPanel(id, document.getElementById("wgRt"));
@@ -11393,6 +11406,83 @@ svg.pm{overflow:visible}
         + '<div class="errbox" style="border-radius:var(--r)"><b>Could not list the result files.</b>\n'
         + esc(e.message || e) + '</div></div>';
     });
+  }
+
+  /* The isolate summary table (v2.81): the customer's metadata and what the run found, in the
+     table the BI writes her paper from. Every cell can be corrected here; the correction is saved
+     beside the results and the report is rebuilt \u2014 no step of the pipeline runs again. */
+  function wgsIsolatePanel(id, box, after){
+    var enc = encodeURIComponent(id), T = null, msg = "", busy = false;
+    function base(c){ return (c.meta || c.run || ""); }
+    function paint(err){
+      if(!box.isConnected) return;
+      if(err){ box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="errbox" '
+          + 'style="border-radius:var(--r)"><b>The isolate table could not be read.</b>\n' + esc(err) + '</div></div>'; return; }
+      if(!T){ box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="skel">Reading the isolate table\u2026</div></div>'; return; }
+      var cols = T.columns || [], rows = T.rows || [];
+      var head = cols.map(function(c){ return '<th>' + esc(c.label) + '</th>'; }).join("");
+      var body = rows.map(function(r){
+        return '<tr>' + cols.map(function(c){
+          var cell = (r.cells || {})[c.key] || {};
+          var hint = cell.conflict ? '<div class="hint" style="color:var(--warn)">this run: ' + esc(cell.run || "") + '</div>'
+                   : cell.from === "run" ? '<div class="hint">from this run</div>'
+                   : cell.from === "edited" ? '<div class="hint">edited</div>' : "";
+          return '<td><input type="text" style="width:100%;min-width:90px" data-is="' + esc(r.sample)
+            + '" data-ik="' + esc(c.key) + '" data-ib="' + esc(base(cell)) + '" value="' + esc(cell.value || "") + '">' + hint + '</td>';
+        }).join("") + '</tr>';
+      }).join("");
+      box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="sechdr"><h3>Isolate table</h3>'
+        + '<span class="hint">the table at the top of the report \u00b7 code, source and MIC come from the metadata, the rest from this run</span></div>'
+        + '<div style="padding:10px 14px">'
+        + '<div class="what">Correct any cell and press Save \u2014 the correction is kept with the results and the report '
+        + 'is rebuilt; nothing is analysed again. Upload a metadata.csv with columns <span class="mono">sampleId, source, MIC_\u2026</span> '
+        + 'to fill the columns the run cannot know.</div>'
+        + (T.has_metadata ? "" : '<div class="note">No metadata.csv was uploaded with this job \u2014 only what the run found is filled in.</div>')
+        + '<div style="overflow:auto"><table class="dtab"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>'
+        + '<div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">'
+        + '<button class="btn pri" id="isoSave"' + (busy ? " disabled" : "") + '>Save and rebuild the report</button>'
+        + (T.edited ? '<button class="btn" id="isoUndo"' + (busy ? " disabled" : "") + '>Undo my edits</button>' : "")
+        + '<a class="btn" href="/results/' + enc + '/wgs_file/isolate_table.csv" download>isolate_table.csv</a>'
+        + '<span class="hint">' + (T.saved_at ? "last saved " + esc(T.saved_at.replace("T", " ").slice(0, 16)) : "not edited yet") + '</span>'
+        + (msg ? '<span class="hint">' + esc(msg) + '</span>' : "") + '</div></div></div>';
+      var sv = document.getElementById("isoSave");
+      if(sv) sv.addEventListener("click", function(){ send(collect()); });
+      var un = document.getElementById("isoUndo");
+      if(un) un.addEventListener("click", function(){ send({}); });
+    }
+    function collect(){
+      var rows = {};
+      Array.prototype.forEach.call(box.querySelectorAll("[data-ik]"), function(el){
+        var v = el.value.trim();
+        if(v === (el.getAttribute("data-ib") || "").trim()) return;   /* unchanged: nothing to save */
+        if(!rows[el.getAttribute("data-is")]) rows[el.getAttribute("data-is")] = {};
+        rows[el.getAttribute("data-is")][el.getAttribute("data-ik")] = v;
+      });
+      return rows;
+    }
+    function send(rows){
+      busy = true; msg = "Saving\u2026"; paint();
+      fetch("/wgs/" + enc + "/isolate_table", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({rows: rows})})
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          busy = false;
+          if(!d.ok) throw new Error(d.error || "the table was not saved");
+          T = d.table || T;
+          msg = d.report_rebuilt ? "saved \u2014 the report above is rebuilt"
+                                 : "saved (the report could not be rebuilt: " + (d.error || "") + ")";
+          paint();
+          if(after) after();
+        })
+        .catch(function(e){ busy = false; msg = "could not save: " + (e.message || e); paint(); });
+    }
+    function load(){
+      api("/wgs/" + enc + "/isolate_table")
+        .then(function(D){ T = D; paint(); })
+        .catch(function(e){ paint(e.message || e); });
+    }
+    paint();
+    load();
   }
 
   /* TYGS (dDDH) per sample: the BI downloads the assembly, uploads it at tygs.dsmz.de,
@@ -13416,7 +13506,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.80.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.81.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

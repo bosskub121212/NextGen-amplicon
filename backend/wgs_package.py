@@ -381,6 +381,22 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
         take("abricate_plasmidfinder.tsv", "7.AMR", "plasmidfinder.tsv")
         if (sd / "mob_recon").is_dir():
             _copy_tree(sd / "mob_recon", F["7.AMR"] / "MOB-suite")
+        try:                                   # v2.81: the QRDR rows of this isolate on their own
+            import wgs_extras as _WX
+            _q = _WX.qrdr_rows(res)
+            if _q:
+                _tsv(F["7.AMR"] / "qrdr_point_mutations.tsv",
+                     ["Gene", "Substitution", "Class", "Subclass", "Method", "% Identity",
+                      "% Coverage", "Contig"],
+                     [[x["gene"], x["mutation"], x.get("class", ""), x.get("subclass", ""),
+                       x.get("method", ""), x.get("identity", ""), x.get("coverage", ""),
+                       x.get("contig", "")] for x in _q])
+        except Exception:
+            pass
+        if (sd / "serovar").is_dir():          # v2.81: SISTR / SeqSero2 output, Salmonella only
+            for _f in sorted((sd / "serovar").rglob("*")):
+                if _f.is_file() and _f.suffix in (".json", ".tsv", ".txt", ".csv"):
+                    _put(_f, F["4.Taxonomy"] / "Serovar" / _f.name)
     # 8. mapping
     if (sd / "mapping").is_dir():
         _copy_tree(sd / "mapping", F["8.readsMappingToRef"])

@@ -19,6 +19,7 @@
 #                   needs ≥ 60 GB RAM in WSL; with less RAM: Centrifuge p+h+v (2016)    8 GB
 #                   (force with --centrifuge-old / --centrifuger)
 #      GOTTCHA2  RefSeq-GTDB multi-domain+ "fast" bundle (fast-profile mode)            32 GB
+#    bash ~/r16s-app/setup_wgs.sh --sero       # Salmonella serovar: SISTR + SeqSero2 (v2.81)
 #    Before each download the free space on the target is checked; a download that would
 #    leave less than 20 GB free is refused.  --no-centrifuge / --no-gottcha skip one.
 #
@@ -47,6 +48,8 @@
 #    ngamp-typing prodigal hmmer cgview cogclassifier
 #              (core-gene tree after autoMLST, COG categories, CGView genome maps — own env: cgview
 #               brings Java and BioPerl, which must not disturb ngamp-phylo)
+#    ngamp-sero  sistr_cmd seqsero2   (Salmonella serovar, v2.81 — created by --sero; SISTR
+#               brings its own cgMLST database, SeqSero2 its antigen k-mers, ~2 GB in the env)
 #
 #  Databases → ~/r16s-app/backend/databases/wgs/, registered in db_paths.json:
 #    gtdb_sourmash   GTDB rs226 species representatives, sourmash k=31   3.6 GB
@@ -75,7 +78,7 @@ fail() { echo -e "${RED}  ✗${NC}  $1"; }
 step() { echo -e "\n${BOLD}${CYAN}══ $1 ══${NC}"; }
 
 DO_TOOLS=1; DO_DBS=1; GTDB_SMALL=0; NO_GTDB=0
-SKIP_BAKTA=0; SKIP_CHECKM2=0; SKIP_MOB=0; PROKKA=0
+SKIP_BAKTA=0; SKIP_CHECKM2=0; SKIP_MOB=0; PROKKA=0; SERO=0
 READTAX=0; RT_DIR=""; CF_MODE=auto; NO_CF=0; NO_G2=0; KEEP_FREE_GB=20
 ARGS=("$@")
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
@@ -93,6 +96,7 @@ for ((i = 0; i < ${#ARGS[@]}; i++)); do
     --gtdb-small)    GTDB_SMALL=1 ;;
     --no-gtdb)       NO_GTDB=1 ;;
     --prokka)        PROKKA=1 ;;
+    --sero)          SERO=1; DO_TOOLS=0; DO_DBS=0 ;;
     --skip-bakta)    SKIP_BAKTA=1 ;;
     --skip-checkm2)  SKIP_CHECKM2=1 ;;
     --skip-mobsuite) SKIP_MOB=1 ;;
@@ -309,6 +313,22 @@ fetch() {      # fetch <url> <dest>  (resumable)
   if command -v wget >/dev/null; then wget -c -q --show-progress -O "$dest" "$url"
   else curl -L -C - --progress-bar -o "$dest" "$url"; fi
 }
+
+# ── Salmonella serovar (--sero): SISTR + SeqSero2 ────────────────────────────
+if [[ $SERO == 1 ]]; then
+  step "Salmonella serovar (SISTR + SeqSero2)"
+  if has ngamp-sero sistr && { has ngamp-sero SeqSero2_package.py || has ngamp-sero SeqSero2_package; }; then
+    ok "ngamp-sero: both tools present"
+  else
+    [[ -d "$CONDA_BASE/envs/ngamp-sero" ]] && { info "rebuilding incomplete ngamp-sero"; \
+      "${SOLVER[@]}" env remove -y -n ngamp-sero >/dev/null 2>&1 || true; }
+    info "creating ngamp-sero (sistr_cmd, SeqSero2 — a few minutes, ~2 GB)"
+    "${SOLVER[@]}" create -y -n ngamp-sero "${CH[@]}" python=3.10 sistr_cmd seqsero2 \
+      || fail "ngamp-sero create failed — Salmonella isolates will be reported without a serovar"
+  fi
+  has ngamp-sero sistr && "$(env_bin ngamp-sero sistr)" --version 2>&1 | head -1
+  exit 0
+fi
 
 # ── read-based taxonomy (--readtax) ──────────────────────────────────────────
 free_gb() {    # free GB on the filesystem holding $1
@@ -602,9 +622,13 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          ngamp-phylo:minimap2 ngamp-phylo:samtools ngamp-typing:prodigal \
          ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier \
          ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca \
-         ngamp-fungi:compleasm ngamp-fungi:augustus ngamp-unicycler:unicycler ngamp-quast:quast.py; do
+         ngamp-fungi:compleasm ngamp-fungi:augustus ngamp-unicycler:unicycler ngamp-quast:quast.py \
+         ngamp-sero:sistr ngamp-sero:SeqSero2_package.py; do
   e=${t%%:*}; b=${t#*:}
-  if ! has "$e" "$b"; then warn "$b missing ($e) — that step will be skipped"
+  if ! has "$e" "$b"; then
+    if [[ "$e" == ngamp-sero ]]; then
+      warn "$b missing ($e) — Salmonella serovar skipped; install it with: setup_wgs.sh --sero"
+    else warn "$b missing ($e) — that step will be skipped"; fi
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then
     warn "$b installed but does not start ($e) — that step will be skipped"
   else ok "$b ($e)"; fi

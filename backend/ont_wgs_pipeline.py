@@ -548,6 +548,9 @@ TOOL_ENVS = {
     # second assembler + assembly QC (setup_wgs.sh: ngamp-unicycler, ngamp-quast) — v2.58
     "unicycler": ["ngamp-unicycler"],
     **{t: ["ngamp-quast"] for t in ("quast.py", "quast")},
+    # Salmonella serovar (setup_wgs.sh --sero: ngamp-sero) — v2.81
+    **{t: ["ngamp-sero", "ngamp-typing"] for t in ("sistr", "SeqSero2_package.py",
+                                                   "SeqSero2_package")},
     # fungal isolates (setup_wgs.sh: ngamp-fungi)
     **{t: ["ngamp-fungi"] for t in ("compleasm", "augustus", "miniprot")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
@@ -3326,6 +3329,15 @@ def parse_args(argv=None):
                         "together")
     p.add_argument("--skip_cog", action="store_true")
     p.add_argument("--skip_cgview", action="store_true")
+    p.add_argument("--skip_serovar", action="store_true",
+                   help="Salmonella isolates: no SISTR / SeqSero2 serovar call")
+    p.add_argument("--map_genes", default="card", choices=["card", "amr", "vf", "all"],
+                   help="the gene source marked on the circular map: card (default) | amr | vf | "
+                        "all (the three rings of v2.80 and earlier)")
+    p.add_argument("--ref_genomes", default="",
+                   help="the customer's own reference genomes for the MLST and core-gene trees: "
+                        "NCBI accessions or FASTA paths, comma-separated, each optionally "
+                        "labelled Name=value")
     p.add_argument("--app_version", default="")
     return p.parse_args(argv)
 
@@ -3439,7 +3451,7 @@ def main(argv=None) -> int:
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
               "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier",
               "fastp", "spades.py", "bwa", "polypolish", "pypolca", "compleasm", "augustus",
-              "unicycler", "quast.py"):
+              "unicycler", "quast.py", "sistr", "SeqSero2_package.py"):
         v = tool_version(t)
         if v:
             versions[t] = v
@@ -3477,7 +3489,8 @@ def main(argv=None) -> int:
             results.append({"sample": g["sample"], "barcode": g.get("barcode", ""),
                             "status": "failed", "error": f"{type(e).__name__}: {e}"})
 
-    extras = [] if args.kingdom == "fungi" else [t for t, skip in (("card", args.skip_card), ("mlst_tree", args.skip_mlst_tree),
+    extras = [] if args.kingdom == "fungi" else [t for t, skip in (("card", args.skip_card), ("serovar", args.skip_serovar),
+                                ("mlst_tree", args.skip_mlst_tree),
                                 ("core_tree", args.skip_core_tree), ("cog", args.skip_cog),
                                 ("cgview", args.skip_cgview))
               if not skip]
@@ -3485,12 +3498,17 @@ def main(argv=None) -> int:
         progress(93, "CARD, typing trees, COG and genome maps")
         log("")
         log("── Run-level extras: " + ", ".join(extras) + " " + "─" * 30)
+        _urefs = WX.parse_refs(args.ref_genomes)
+        if _urefs:
+            log("  reference genomes given for the trees: "
+                + ", ".join(f"{lab} ({val})" for lab, val in _urefs))
         try:
             WX.run_extras(results, out, extras, args.threads, Path(args.ref_cache), wgs_db,
                           work / "logs_extras.log", ts_max=args.ts_max,
                           progress=lambda _p, lab: progress(93, lab), core_max=args.core_max,
                           cgview_modes=tuple(x.strip() for x in args.cgview_modes.split(",") if x.strip()),
-                          tree_scope=args.tree_scope)
+                          tree_scope=args.tree_scope, map_genes=args.map_genes,
+                          user_refs=_urefs)
         except Exception as e:                       # never lose the run over these
             import traceback
             traceback.print_exc()
@@ -3500,6 +3518,12 @@ def main(argv=None) -> int:
             if r.get("status") == "ok" and sp.parent.is_dir():
                 sp.write_text(json.dumps(r, indent=1, default=str))
 
+    _mcr = {}
+    if not args.skip_amr and args.kingdom != "fungi":
+        try:                                  # never let this end a run that has finished its work
+            _mcr = WX.mcr_catalogue(dbp.get("amrfinder_db", ""))
+        except Exception as e:
+            warn(f"the mcr catalogue could not be read: {e}")
     progress(94, "Writing tables")
     write_tables(results, out)
     WX.write_extra_tables(results, out, write_csv)
@@ -3518,7 +3542,7 @@ def main(argv=None) -> int:
             "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
             "skip_mlst_tree", "skip_core_tree", "tree_scope", "skip_cog", "skip_cgview",
             "short_min_len", "short_min_q", "min_contig", "skip_short_polish", "kingdom",
-            "busco_lineage", "augustus_species")},
+            "busco_lineage", "augustus_species", "skip_serovar", "map_genes", "ref_genomes")},
         "input": "assembly" if asm_mode else "reads",
         "kingdom": args.kingdom,
         "seq_modes": dict(Counter(r.get("seq_mode", "") for r in results if r.get("seq_mode"))),
@@ -3526,6 +3550,7 @@ def main(argv=None) -> int:
         "databases": {k: dbp.get(k, "") for k in ("gtdb_sourmash", "gtdb_lineages",
                                                   "ncbi_16s_type", "bakta_db", "checkm2_db",
                                                   "amrfinder_db")},
+        "mcr_screen": _mcr,
         "tool_versions": versions, "warnings": list(dict.fromkeys(WARNINGS)),
         "runtime_min": round((time.time() - t0) / 60, 1),
         "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -3533,6 +3558,11 @@ def main(argv=None) -> int:
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
     (out / "wgs_results.json").write_text(json.dumps(results, indent=1, default=str))
+    try:                                      # the isolate summary table (metadata + this run)
+        import wgs_isolate_table as WIT
+        WIT.write_csv(out, WIT.build(out, results))
+    except Exception as e:
+        warn(f"isolate_table.csv not written: {e}")
 
     progress(96, "Building report")
     try:

@@ -51,7 +51,16 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ALL_TOOLS = ("card", "mlst_tree", "core_tree", "cog", "cgview")   # cog before cgview: the map uses it
+ALL_TOOLS = ("card", "serovar", "mlst_tree", "core_tree", "cog", "cgview")  # cog before cgview: the map uses it
+
+# v2.81: which gene source the circular map marks. Three rings on top of each other made the
+# picture unreadable, so one source is drawn (CARD by default) — the AMRFinderPlus and VFDB
+# tables of the report are unchanged whatever is picked here.
+GENE_RING_SETS = {"card": ("card",), "amr": ("amr",), "vf": ("vf",),
+                  "all": ("card", "amr", "vf")}
+RING_LABEL = {"card": "CARD", "amr": "AMRFinderPlus", "vf": "VFDB virulence"}
+QRDR_GENES = ("gyrA", "gyrB", "parC", "parE")       # quinolone resistance-determining regions
+MCR_GENES = tuple(f"mcr-{i}" for i in range(1, 14))  # mcr-1 … mcr-13 (colistin, plasmid-borne)
 H = SimpleNamespace()     # find_tool, run, log, warn, progress, read_fasta, write_fasta,
 #                           fetch_genome, run_abricate, tool_version  (bound by the caller)
 
@@ -91,6 +100,42 @@ def revcomp(s: str) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  Reference genomes given by the customer (v2.81) — an NCBI assembly accession
+#  or a FASTA file on this computer, optionally labelled "Name=value".
+# ══════════════════════════════════════════════════════════════════════════════
+_ACC_RE = re.compile(r"^(GC[AF]_\d+\.?\d*|[A-Z]{1,2}_?\d{5,}(\.\d+)?)$")
+
+
+def local_genome(x: str) -> Path | None:
+    """The reference as a file on this computer, or None when it names an NCBI accession."""
+    x = (x or "").strip()
+    if not x or _ACC_RE.match(x):
+        return None
+    p = Path(x).expanduser()
+    return p if p.is_file() else None
+
+
+def parse_refs(spec) -> list[tuple[str, str]]:
+    """'GCF_000005845.2, K-12=/data/k12.fasta' → [(label, accession-or-path)]. A reference
+    without a label of its own is named after its accession or its file name."""
+    if not spec:
+        return []
+    items = spec if isinstance(spec, (list, tuple)) else re.split(r"[,;\n]+", str(spec))
+    out, seen = [], set()
+    for it in items:
+        it = (it or "").strip()
+        if not it:
+            continue
+        lab, _, val = it.partition("=") if "=" in it and not Path(it).exists() else ("", "", it)
+        val = val.strip()
+        lab = lab.strip() or (Path(val).stem if local_genome(val) else val)
+        if val and val not in seen:
+            seen.add(val)
+            out.append((lab, val))
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  CARD
 # ══════════════════════════════════════════════════════════════════════════════
 def card_screen(asm: Path, sdir: Path, threads: int, logf: Path) -> list[dict] | None:
@@ -109,6 +154,177 @@ def card_screen(asm: Path, sdir: Path, threads: int, logf: Path) -> list[dict] |
         if m:
             h["gene"] = f"{m.group(3)} ({m.group(1)[0]}. {m.group(2)})"
     return hits
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Salmonella serovar — SISTR (primary) and SeqSero2 (the cross-check), v2.81
+# ══════════════════════════════════════════════════════════════════════════════
+def _norm_serovar(x: str) -> str:
+    """'Salmonella enterica subsp. enterica serovar Typhimurium' and 'Typhimurium' are one name."""
+    x = (x or "").strip()
+    x = re.sub(r"^.*\bserovar\b\s*", "", x, flags=re.I)
+    x = re.sub(r"^salmonella\s+(enterica\s+)?(subsp\.?\s+\w+\s+)?", "", x, flags=re.I)
+    x = re.sub(r"\s*\(.*?\)\s*", " ", x)
+    x = re.sub(r"[^a-z0-9]+", "", x.lower())
+    # the ways the two tools say "I could not call one" are all the same empty answer
+    return "" if x in ("", "na", "nd", "none", "unknown", "notapplicable", "notdetermined",
+                       "notfound", "untypeable", "untypable") else x
+
+
+def is_salmonella(species: str) -> bool:
+    return bool(re.match(r"\s*salmonella\b", species or "", re.I))
+
+
+def _read_tsv(p: Path) -> list[dict]:
+    try:
+        with open(p, newline="") as fh:
+            return list(csv.DictReader(fh, delimiter="\t"))
+    except Exception:
+        return []
+
+
+def sistr_call(S: str, asm: Path, sdir: Path, threads: int, logf: Path) -> dict:
+    """SISTR: cgMLST-based serovar plus the antigenic formula and its own QC."""
+    t = H.find_tool("sistr")
+    if not t:
+        return {"status": "SISTR not installed"}
+    od = sdir / "serovar"
+    od.mkdir(parents=True, exist_ok=True)
+    jf = od / "sistr.json"
+    plain = _plain(asm, od / "assembly_plain.fasta")
+    if H.run(t, ["-i", plain, S, "-f", "json", "-o", od / "sistr", "--qc",
+                 "-t", threads, "-T", od / "_tmp"], logf, timeout=3600) != 0 or not jf.exists():
+        return {"status": "SISTR failed — see logs_extras.log"}
+    try:
+        rows = json.loads(jf.read_text())
+    except Exception as e:
+        return {"status": f"SISTR output unreadable: {e}"}
+    r = (rows or [{}])[0]
+    return {"status": "ok", "serovar": r.get("serovar") or "",
+            "serovar_antigen": r.get("serovar_antigen") or "",
+            "serovar_cgmlst": r.get("serovar_cgmlst") or "",
+            "serogroup": r.get("serogroup") or "",
+            "h1": r.get("h1") or "", "h2": r.get("h2") or "",
+            "cgmlst_st": str(r.get("cgmlst_ST") or ""),
+            "cgmlst_matching_alleles": r.get("cgmlst_matching_alleles"),
+            "qc_status": r.get("qc_status") or "", "qc_messages": r.get("qc_messages") or "",
+            "file": str(jf)}
+
+
+def seqsero2_call(S: str, asm: Path, sdir: Path, threads: int, logf: Path) -> dict:
+    """SeqSero2 on the assembly (-m k -t 4): the k-mer workflow, independent of SISTR."""
+    t = H.find_tool("SeqSero2_package.py") or H.find_tool("SeqSero2_package")
+    if not t:
+        return {"status": "SeqSero2 not installed"}
+    od = sdir / "serovar" / "seqsero2"
+    od.parent.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(od, ignore_errors=True)
+    plain = _plain(asm, sdir / "serovar" / "assembly_plain.fasta")
+    if H.run(t, ["-m", "k", "-t", "4", "-i", plain, "-d", od, "-n", S, "-p", threads],
+             logf, timeout=3600) != 0:
+        return {"status": "SeqSero2 failed — see logs_extras.log"}
+    tsv = od / "SeqSero_result.tsv"
+    rows = _read_tsv(tsv) if tsv.exists() else []
+    if not rows:
+        return {"status": "SeqSero2 wrote no result"}
+    r = rows[0]
+
+    def g(*keys):
+        for k in keys:
+            for kk in r:
+                if kk.strip().lower() == k.lower():
+                    return (r[kk] or "").strip()
+        return ""
+    return {"status": "ok", "serovar": g("Predicted serotype"),
+            "antigenic_profile": g("Predicted antigenic profile"),
+            "contamination": g("Potential inter-serotype contamination"),
+            "note": g("Note"), "file": str(tsv)}
+
+
+def serovar(S: str, asm: Path, sdir: Path, threads: int, logf: Path,
+            species: str = "") -> dict:
+    """The serovar of a Salmonella isolate from two tools. SISTR is the primary (cgMLST, it also
+    gives the antigenic formula); SeqSero2 is the check. Neither is chosen over the other when
+    they differ — the report says so and marks the row."""
+    if not is_salmonella(species):
+        return {"status": "not Salmonella — serovar not applicable", "species": species}
+    si = sistr_call(S, asm, sdir, threads, logf)
+    ss = seqsero2_call(S, asm, sdir, threads, logf)
+    a, b = _norm_serovar(si.get("serovar", "")), _norm_serovar(ss.get("serovar", ""))
+    both = si.get("status") == "ok" and ss.get("status") == "ok"
+    agree = bool(both and a and b and a == b)
+    neither = bool(both and not a and not b)       # both ran, neither assigned a serovar
+    out = {"status": "ok" if (si.get("status") == "ok" or ss.get("status") == "ok") else
+           si.get("status") or ss.get("status"),
+           "species": species, "sistr": si, "seqsero2": ss,
+           "serovar": si.get("serovar") or ss.get("serovar") or "",
+           "both_run": both, "agree": agree, "no_call": neither}
+    if neither:
+        out["note"] = "neither tool assigned a serovar to this genome"
+    elif both and not agree:
+        out["disagreement"] = (f"SISTR says {si.get('serovar') or '-'}, SeqSero2 says "
+                               f"{ss.get('serovar') or '-'} — neither is reported as the serovar "
+                               "without confirmation")
+        H.warn(f"[{S}] serovar: SISTR {si.get('serovar') or '-'} vs SeqSero2 "
+               f"{ss.get('serovar') or '-'} — the two tools disagree")
+    elif not both:
+        out["note"] = "; ".join(x.get("status", "") for x in (si, ss) if x.get("status") != "ok")
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  QRDR point mutations and the mcr catalogue (v2.81)
+# ══════════════════════════════════════════════════════════════════════════════
+def qrdr_rows(r: dict) -> list[dict]:
+    """The quinolone-resistance point mutations AMRFinderPlus already found: its POINTX / POINTN
+    rows in gyrA, gyrB, parC and parE. Nothing is screened twice — these are the rows of the AMR
+    result, split into gene and substitution (gyrA_S83L → gyrA, S83L)."""
+    out = []
+    for x in r.get("amrfinder") or []:
+        meth = (x.get("method") or "").upper()
+        sub = (x.get("subtype") or "").upper()
+        if "POINT" not in meth and "POINT" not in sub:
+            continue
+        sym = (x.get("gene") or "").strip()
+        gene, _, mut = sym.partition("_")
+        if gene not in QRDR_GENES:
+            continue
+        out.append({"gene": gene, "mutation": mut, "symbol": sym,
+                    "class": x.get("class", ""), "subclass": x.get("subclass", ""),
+                    "method": x.get("method", ""), "identity": x.get("identity", ""),
+                    "coverage": x.get("coverage", ""), "contig": x.get("contig", ""),
+                    "name": x.get("name", "")})
+    return sorted(out, key=lambda z: (QRDR_GENES.index(z["gene"]), z["mutation"]))
+
+
+def mcr_catalogue(db: str = "") -> dict:
+    """Which of mcr-1 … mcr-13 the AMRFinderPlus database on this computer can find. Read from
+    its own ReferenceGeneCatalog.txt, so the answer is this machine's, not a claim of ours."""
+    cands = []
+    if db:
+        d = Path(db)
+        cands += [d / "ReferenceGeneCatalog.txt", *sorted(d.glob("*/ReferenceGeneCatalog.txt"))]
+    t = H.find_tool("amrfinder")
+    if t:
+        share = Path(t.bindir).parent / "share"
+        found = sorted(share.glob("amrfinderplus/data/*/ReferenceGeneCatalog.txt"))
+        # amrfinder reads the 'latest' link; otherwise the newest version, never the oldest
+        cands += [c for c in found if c.parent.name == "latest"] + \
+                 sorted((c for c in found if c.parent.name != "latest"),
+                        key=lambda c: c.parent.name, reverse=True)
+    cat = next((c for c in cands if c.is_file()), None)
+    if not cat:
+        return {"status": "the AMRFinderPlus gene catalogue was not found on this computer",
+                "screened": [], "missing": list(MCR_GENES)}
+    try:
+        txt = cat.read_text(errors="replace")
+    except Exception as e:
+        return {"status": f"gene catalogue unreadable: {e}", "screened": [],
+                "missing": list(MCR_GENES)}
+    have = {f"mcr-{m.group(1)}" for m in re.finditer(r"\bmcr-(\d+)(?:\.\d+)?\b", txt, re.I)}
+    screened = [g for g in MCR_GENES if g in have]
+    return {"status": "ok", "catalogue": str(cat), "screened": screened,
+            "missing": [g for g in MCR_GENES if g not in have]}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -304,9 +520,10 @@ def _root_and_name(nwk: str, ids: dict[str, str]) -> str:
 
 
 def mlst_tree(samples: list[dict], out_dir: Path, threads: int, logf: Path,
-              n_sts: int = 30) -> dict[str, dict]:
+              n_sts: int = 30, refs: list[tuple[str, str]] | None = None) -> dict[str, dict]:
     """samples: [{"sample", "asm", "mlst"}]. One tree per scheme with every isolate
-    of the run typed by it. Returns {sample: result dict}."""
+    of the run typed by it. refs: the customer's own genomes (label, FASTA on this computer),
+    typed by extracting the scheme's loci from them (v2.81). Returns {sample: result dict}."""
     res: dict[str, dict] = {}
     ddir = mlst_datadir()
     if not ddir:
@@ -356,6 +573,28 @@ def mlst_tree(samples: list[dict], out_dir: Path, threads: int, logf: Path,
             for p in closest_sts([n if e else None for n, e in zip(nums, exact)], profiles,
                                  n_sts if len(group) == 1 else max(10, n_sts // len(group))):
                 picked.setdefault(p["st"], p)
+        ref_labels = []
+        for ri, (lab, rpath) in enumerate(refs or []):
+            rp = Path(rpath)
+            if not rp.is_file():
+                H.warn(f"reference genome {rpath} could not be read — left out of the MLST tree")
+                continue
+            rp = _plain(rp, tw / "refs" / rp.name.replace(".gz", ""))   # blastn cannot read .gz
+            tid = f"u{ri}"
+            got = {}
+            for g in genes:
+                seed = read_alleles(sdir / f"{g}.tfa", {1}).get(1, "")
+                got[g] = (extract_locus(rp, seed, tw / "loci", logf,
+                                        f"ref{ri}_{g}") or "") if seed else ""
+            if not any(got.values()):
+                H.warn(f"none of the {scheme} loci were found in the reference genome {lab} "
+                       "— left out of the MLST tree (a genome of another species?)")
+                continue
+            names.append(tid)
+            ids[tid] = f"{lab} (reference)"
+            ref_labels.append(ids[tid])
+            for g in genes:
+                blocks[g][tid] = got[g]
         picked_l = sorted(picked.values(), key=lambda p: (-p["shared"], p["st"]))[:max(n_sts, 40)]
         want = defaultdict(set)
         for p in picked_l:
@@ -403,6 +642,7 @@ def mlst_tree(samples: list[dict], out_dir: Path, threads: int, logf: Path,
         for s in group:
             res[s["sample"]] = {"status": "ok", "scheme": scheme, "genes": genes,
                                 "newick": nwk, "method": meth, "isolates": isolates,
+                                "references": ref_labels,
                                 "n_sts": len(picked_l),
                                 "closest": st_rows[:8],
                                 "files": {"tree": str(odir / f"mlst_{scheme}_tree.nwk"),
@@ -556,10 +796,18 @@ def core_tree(groups: list[dict], out_dir: Path, cache: Path, db_root: Path, thr
             if faa:
                 genomes.append((f"g{len(genomes)}", f"{S} (this isolate)", faa, "isolate", S))
         for lab, acc in gr["refs"]:
-            gp = H.fetch_genome(acc, cache)
+            gp = local_genome(acc) or H.fetch_genome(acc, cache)
             if not gp:
+                H.warn(f"reference genome {acc} could not be read — left out of the tree")
                 continue
-            faa = proteins(Path(gp), cache / "proteins" / f"{acc}.faa", tw, logf)
+            stamp = ""
+            if local_genome(acc):          # a file the customer may replace: key on its state
+                try:
+                    st_ = Path(gp).stat()
+                    stamp = f"_{st_.st_size}_{int(st_.st_mtime)}"
+                except OSError:
+                    pass
+            faa = proteins(Path(gp), cache / "proteins" / f"{_safe(str(acc))}{stamp}.faa", tw, logf)
             if faa:
                 genomes.append((f"g{len(genomes)}", lab, faa, "reference", acc))
         iso_ids = [g for g in genomes if g[3] == "isolate"]
@@ -571,8 +819,8 @@ def core_tree(groups: list[dict], out_dir: Path, cache: Path, db_root: Path, thr
               f"{len(cut)} BUSCO markers")
         found = {}
         for tid, lab, faa, kind, key in genomes:
-            ctbl = (tw / f"{key}.tbl") if kind == "isolate" else \
-                (cache / "proteins" / f"{key}.{BUSCO_SET}.tbl")
+            ctbl = (tw / f"{_safe(str(key))}.tbl") if kind == "isolate" else \
+                (cache / "proteins" / f"{_safe(str(key))}.{BUSCO_SET}.tbl")
             found[tid] = marker_hits(faa, busco, cut, threads, logf, ctbl)
         n = len(genomes)
         cnt = Counter(m for f in found.values() for m in f)
@@ -890,12 +1138,16 @@ def _gene_labels(feats: list[dict], off: dict, L: int, n: int = GENE_LABELS) -> 
 
 def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
                marks: list[tuple[str, str, int, int, str, str]], title: str,
-               size: int = 3000, mode: str = "cog") -> tuple[str, dict]:
+               size: int = 3000, mode: str = "cog",
+               gene_rings=("card", "amr", "vf")) -> tuple[str, dict]:
     """CGView XML. contigs: [(name, seq)] drawn end to end; feats: Bakta GFF features;
     marks: [(ring, contig, start, end, strand, label)] for CARD / AMR / VF hits.
     mode 'cog': CDS coloured by COG functional category (COGclassifier / Bakta);
     mode 'genes': the annotation — CDS of known function (dark / light blue by strand) and
-    hypothetical proteins (grey), named genes labelled, rRNA / tRNA genes labelled by kind."""
+    hypothetical proteins (grey), named genes labelled, rRNA / tRNA genes labelled by kind.
+    gene_rings: the marked-gene ring(s) drawn — the others are left off the picture (v2.81)."""
+    rings = tuple(g for g in ("card", "amr", "vf") if g in (gene_rings or ()))
+    marks = [m for m in marks if m[0] in rings]
     off, pos = {}, 0
     for n, s in contigs:
         off[n] = pos
@@ -1040,10 +1292,12 @@ def cgview_xml(S: str, contigs: list[tuple[str, str]], feats: list[dict],
 
 
 def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path,
-               modes=("cog", "genes")) -> dict:
+               modes=("cog", "genes"), gene_rings=("card",)) -> dict:
     """The CGView map(s): mode 'cog' → <S>_cgview.png/.svg (genes coloured by COG category),
     mode 'genes' → <S>_cgview_genes.png/.svg (the annotation: known function / hypothetical,
-    named genes labelled). Returns the cog map's entry with the genes map under 'genes'."""
+    named genes labelled). Returns the cog map's entry with the genes map under 'genes'.
+    gene_rings: which gene source is marked on the map (v2.81; CARD by default)."""
+    rings = tuple(g for g in ("card", "amr", "vf") if g in (gene_rings or ())) or ("card",)
     cg = H.find_tool("cgview")
     if not cg:
         H.warn("CGView not installed (setup_wgs.sh: ngamp-phylo cgview) — the report keeps "
@@ -1080,6 +1334,7 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path,
     for h in r.get("vfdb") or []:
         marks.append(("vf", h.get("contig", ""), int(float(h.get("start") or 0)),
                       int(float(h.get("end") or 0)), h.get("strand", ""), ""))
+    marks = [m for m in marks if m[0] in rings]
     sp = (r.get("identification") or {}).get("species", "")
     title = f"{S}" + (f" - {sp}" if sp else "")
     od = sdir / "cgview"
@@ -1087,12 +1342,13 @@ def cgview_map(S: str, asm: Path, r: dict, sdir: Path, logf: Path,
 
     def draw(mode: str) -> dict:
         sfx = "" if mode == "cog" else "_genes"
-        xml, info = cgview_xml(S, contigs, feats, marks, title, mode=mode)
+        xml, info = cgview_xml(S, contigs, feats, marks, title, mode=mode, gene_rings=rings)
         xf = od / f"{S}_cgview{sfx}.xml"
         xf.write_text(xml, encoding="latin-1", errors="replace")
         o = {"status": "ok", "mode": mode, "files": {"xml": str(xf)},
              "n_cds": sum(1 for f in feats if f["type"] == "CDS"),
-             "annotated": bool(feats), "marks": Counter(m[0] for m in marks), **info}
+             "annotated": bool(feats), "marks": Counter(m[0] for m in marks),
+             "gene_rings": list(rings), **info}
         for fmt_ in ("png", "svg"):
             f = od / f"{S}_cgview{sfx}.{fmt_}"
             if H.run(cg, ["-i", xf, "-o", f, "-f", fmt_], logf, timeout=1800, quiet_ok=True) == 0 \
@@ -1132,13 +1388,22 @@ def _safe(name: str) -> str:
 
 def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, cache: Path,
                db_root: Path, logf: Path, ts_max: int = 10, progress=None, core_max: int = CORE_MAX,
-               cgview_modes=("cog", "genes"), tree_scope: str = "together") -> dict:
+               cgview_modes=("cog", "genes"), tree_scope: str = "together",
+               map_genes: str = "card", user_refs=None) -> dict:
     """Adds res["card"], res["mlst_tree"], res["core_tree"], res["cgview"] to every
     sample that assembled. Returns {tool: n samples done}.
     tree_scope (v2.68): "sample" = one MLST / core-gene tree per sample (the isolate and its own
     references); "together" = the samples given share one tree per MLST scheme / genus (pass a
-    subset of the run to put only those samples together)."""
+    subset of the run to put only those samples together).
+    map_genes (v2.81): which gene source the circular map marks — card | amr | vf | all.
+    user_refs (v2.81): the customer's own reference genomes, [(label, accession or FASTA path)]
+    or the setting as typed; they join both trees ahead of the automatic references."""
     tree_scope = tree_scope if tree_scope in TREE_SCOPES else "together"
+    rings = GENE_RING_SETS.get(str(map_genes or "card").lower(), GENE_RING_SETS["card"])
+    urefs = user_refs if isinstance(user_refs, (list, tuple)) else parse_refs(user_refs)
+    if any(not isinstance(x, (list, tuple)) or len(x) != 2 for x in urefs):
+        urefs = parse_refs([str(x) for x in urefs])      # a plain list of accessions / paths
+    urefs = [(lab, val) for lab, val in urefs if lab or val]
     P = progress or (lambda pct, lab: None)
     ok = [r for r in results if r.get("status") == "ok"]
     done = Counter()
@@ -1159,6 +1424,20 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
                 break
             r["card"] = hits
             done["card"] += 1
+    if "serovar" in tools:
+        for r in ok:
+            a = asm_of(r)
+            sp = (r.get("identification") or {}).get("species", "")
+            if not a or not is_salmonella(sp):
+                continue
+            P(0, f"[{r['sample']}] Salmonella serovar (SISTR + SeqSero2)")
+            try:
+                r["serovar"] = serovar(r["sample"], a, out / "samples" / r["sample"], threads,
+                                       logf, species=sp)
+            except Exception as e:
+                H.warn(f"[{r['sample']}] serovar failed: {e}")
+                r["serovar"] = {"status": f"failed: {e}"}
+            done["serovar"] += r["serovar"].get("status") == "ok"
     if "mlst_tree" in tools:
         P(0, "MLST tree")
         sm = [{"sample": r["sample"], "asm": str(asm_of(r)), "mlst": r.get("mlst") or {}}
@@ -1166,12 +1445,19 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
         # per sample: each isolate alone among its closest STs; together: every isolate of a scheme in one tree
         runs = ([([s], out / "mlst_tree" / "per_sample" / _safe(s["sample"])) for s in sm]
                 if tree_scope == "sample" else [(sm, out / "mlst_tree")])
+        mref = []
+        for lab, val in urefs:
+            gp = local_genome(val) or H.fetch_genome(val, cache)
+            if gp:
+                mref.append((lab, str(gp)))
+            else:
+                H.warn(f"reference genome {val} could not be read — left out of the MLST tree")
         mt = {}
         for part, odir in runs:
             if tree_scope == "sample":
                 P(0, f"[{part[0]['sample']}] MLST tree")
             try:
-                mt.update(mlst_tree(part, odir, threads, logf))
+                mt.update(mlst_tree(part, odir, threads, logf, refs=mref))
             except Exception as e:
                 import traceback
                 logf.parent.mkdir(parents=True, exist_ok=True)
@@ -1194,6 +1480,10 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
         groups = []
         for g, rs in by_genus.items():
             refs, seen = [], set()
+            for lab, val in urefs:                       # the customer's own genomes come first
+                if val not in seen:
+                    seen.add(val)
+                    refs.append((f"{lab} (reference)", val))
             import wgs_taxonomy as WT
             for r in rs:
                 for t in (r.get("typestrain") or {}).get("type_strains", [])[:max(3, ts_max)]:
@@ -1264,7 +1554,7 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
             P(0, f"[{r['sample']}] CGView genome map")
             try:
                 r["cgview"] = cgview_map(r["sample"], a, r, out / "samples" / r["sample"], logf,
-                                         modes=cgview_modes)
+                                         modes=cgview_modes, gene_rings=rings)
             except Exception as e:
                 H.warn(f"[{r['sample']}] CGView map failed: {e}")
                 r["cgview"] = {"status": f"failed: {e}"}
@@ -1277,6 +1567,33 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
 
 
 def write_extra_tables(results: list[dict], out: Path, write_csv) -> None:
+    qrdr, sero = [], []
+    for r in results:
+        for q in qrdr_rows(r):
+            qrdr.append({"sample": r["sample"], **q})
+        sv = r.get("serovar") or {}
+        if sv.get("status") == "ok":
+            si, ss = sv.get("sistr") or {}, sv.get("seqsero2") or {}
+            sero.append({"sample": r["sample"],
+                         "serovar": "" if (sv.get("both_run") and not sv.get("agree"))
+                                    else sv.get("serovar", ""),
+                         "tools_agree": "yes" if sv.get("agree") else
+                                        ("no" if sv.get("both_run") else ""),
+                         "sistr_serovar": si.get("serovar", ""),
+                         "sistr_antigenic_formula": si.get("serovar_antigen", ""),
+                         "sistr_serogroup": si.get("serogroup", ""),
+                         "sistr_h1": si.get("h1", ""), "sistr_h2": si.get("h2", ""),
+                         "sistr_cgmlst_st": si.get("cgmlst_st", ""),
+                         "sistr_qc": si.get("qc_status", ""),
+                         "seqsero2_serovar": ss.get("serovar", ""),
+                         "seqsero2_antigenic_profile": ss.get("antigenic_profile", ""),
+                         "seqsero2_note": ss.get("note", "")})
+    if qrdr:
+        write_csv(out / "qrdr_mutations.csv", qrdr,
+                  ["sample", "gene", "mutation", "symbol", "class", "subclass", "method",
+                   "identity", "coverage", "contig", "name"])
+    if sero:
+        write_csv(out / "serovar.csv", sero)
     card = []
     for r in results:
         for h in r.get("card") or []:
@@ -1312,6 +1629,11 @@ def main(argv=None) -> int:
                     help="genomes in the core-gene tree (isolates + references; autoMLST-style 15-20)")
     ap.add_argument("--cgview_modes", default="cog,genes",
                     help="genome maps: cog (genes coloured by COG category), genes (the annotation)")
+    ap.add_argument("--map_genes", default="card", choices=list(GENE_RING_SETS),
+                    help="which gene source the map marks: card (default) | amr | vf | all")
+    ap.add_argument("--ref_genomes", default="",
+                    help="the customer's own reference genomes for the trees: accessions or FASTA "
+                         "paths, comma-separated, each optionally labelled Name=value")
     ap.add_argument("--tree_scope", default="sample", choices=list(TREE_SCOPES),
                     help="MLST / core-gene tree: sample = one tree per sample; together = the --samples "
                          "(default every sample) in one tree per scheme / genus")
@@ -1347,7 +1669,8 @@ def main(argv=None) -> int:
     done = run_extras(sel, out, tools, a.threads, Path(a.ref_cache), db_root, logf,
                       ts_max=a.ts_max, progress=prog, core_max=a.core_max,
                       cgview_modes=tuple(x.strip() for x in a.cgview_modes.split(",") if x.strip()),
-                      tree_scope=a.tree_scope)
+                      tree_scope=a.tree_scope, map_genes=a.map_genes,
+                      user_refs=parse_refs(a.ref_genomes))
     for r in sel:
         sp = out / "samples" / r["sample"] / "result.json"
         if sp.parent.is_dir():
@@ -1357,15 +1680,26 @@ def main(argv=None) -> int:
     OW.write_tables(results, out)
     write_extra_tables(results, out, OW.write_csv)
     try:
+        import wgs_isolate_table as WIT
+        WIT.write_csv(out)
+    except Exception as e:
+        OW.warn(f"isolate_table.csv not written: {e}")
+    try:
         summ = json.loads((out / "summary.json").read_text())
         tv = summ.setdefault("tool_versions", {})
         for t in ("abricate", "mlst", "mafft", "iqtree3", "iqtree2", "iqtree", "prodigal",
-                  "hmmsearch", "cgview", "COGclassifier"):
+                  "hmmsearch", "cgview", "COGclassifier", "sistr", "SeqSero2_package.py"):
             v = OW.tool_version(t)
             if v:
                 tv[t] = v
         summ.setdefault("extras", [])
         summ["extras"] = sorted(set(summ["extras"]) | set(tools))
+        summ.setdefault("settings", {})["map_genes"] = a.map_genes
+        if a.ref_genomes:
+            summ["settings"]["ref_genomes"] = a.ref_genomes
+        if not summ.get("mcr_screen"):
+            summ["mcr_screen"] = mcr_catalogue(
+                (summ.get("databases") or {}).get("amrfinder_db", ""))
         summ["warnings"] = list(dict.fromkeys(summ.get("warnings", []) + OW.WARNINGS))
         (out / "summary.json").write_text(json.dumps(summ, indent=2, default=str))
     except Exception as e:

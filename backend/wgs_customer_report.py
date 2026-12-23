@@ -1205,14 +1205,20 @@ def _cgview(S, res, sd, used) -> str:
     cg = res.get("cgview") or {}
     if cg.get("status") != "ok":
         return ""
+    # v2.81: the map marks one gene source (CARD by default). Name what was really drawn —
+    # a run from before v2.81 carries no gene_rings and keeps the old wording.
+    _lab = {"card": "CARD resistance genes", "amr": "AMRFinderPlus AMR genes",
+            "vf": "virulence factors (VFDB)"}
+    _rings = cg.get("gene_rings") or ["card", "amr", "vf"]
+    marked = ", ".join(_lab.get(x, x) for x in _rings if x in _lab) or "marked genes"
     o = []
     for sfx, cap in (("", "Circular genome map (CGView), genes coloured by COG category. From the outside in: "
-                         "resistance genes (CARD, AMRFinderPlus) and virulence factors, coding sequences on the "
+                         + marked + ", coding sequences on the "
                          "forward and reverse strand" + (" (coloured by COG category)" if cg.get("cog_categories")
                                                          else "") + ", tRNA / rRNA genes, GC content and GC skew."),
                      ("_genes", "Circular genome map (CGView), annotated genes: coding sequences of known function "
                                 "(dark / light blue by strand) and hypothetical proteins (grey), named genes labelled, "
-                                "rRNA genes named, with the resistance / virulence genes, GC content and GC skew.")):
+                                "rRNA genes named, with " + marked + ", GC content and GC skew.")):
         if sfx and (cg.get("genes") or {}).get("status") != "ok":
             continue
         png = sd / "cgview" / f"{S}_cgview{sfx}_small.png"

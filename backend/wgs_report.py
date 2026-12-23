@@ -712,6 +712,18 @@ def figure_cgview(r: dict, out_dir=None, genome_map: str = "both") -> str:
     return "".join(x for x in out if x)
 
 
+def _rings_note(cg: dict) -> str:
+    """v2.81: the map marks one gene source. Say which, so nobody reads a quiet map as a clean
+    genome — the other screens keep their own tables."""
+    rings = cg.get("gene_rings")
+    if not rings or len(rings) >= 3:
+        return ""
+    lab = {"card": "CARD resistance", "amr": "AMRFinderPlus AMR", "vf": "VFDB virulence"}
+    names = ", ".join(lab.get(x, x) for x in rings)
+    return (f" Only the {esc(names)} genes are marked on this map; the other screens are "
+            "reported in the tables of this section.")
+
+
 def _figure_cgview_genes(r: dict, gg: dict, out_dir) -> str:
     import base64
     pp = _cg_png(r, gg, out_dir)
@@ -739,7 +751,8 @@ def _figure_cgview_genes(r: dict, gg: dict, out_dir) -> str:
             + "; tRNA / rRNA genes (rRNA labelled 16S / 23S / 5S); "
             + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
             + "GC content and GC skew. Full-size PNG / SVG: "
-            f"samples/{esc(r['sample'])}/cgview/{esc(r['sample'])}_cgview_genes.*</figcaption></figure>")
+            f"samples/{esc(r['sample'])}/cgview/{esc(r['sample'])}_cgview_genes.*"
+            + _rings_note(gg) + "</figcaption></figure>")
 
 
 def _figure_cgview_cog(r: dict, out_dir=None) -> str:
@@ -779,7 +792,8 @@ def _figure_cgview_cog(r: dict, out_dir=None) -> str:
             f'From the outside in: {", ".join(bits) + "; " if bits else ""}' + genes
             + ("contigs; " if (r.get("assembly") or {}).get("contigs", 1) > 1 else "")
             + "GC content and GC skew as deviation from the genome average. Full-size PNG / "
-            f"SVG: samples/{esc(r['sample'])}/cgview/.</figcaption></figure>")
+            f"SVG: samples/{esc(r['sample'])}/cgview/." + _rings_note(cg)
+            + "</figcaption></figure>")
 
 
 def variants_html(m: dict, tblf, top: int = 25) -> str:
@@ -823,6 +837,70 @@ def variants_html(m: dict, tblf, top: int = 25) -> str:
              'variants.vcf, variants.tsv, variants.xlsx</span> (the reference sequence with the isolate\'s bases; '
              'every variant with gene, codon and amino-acid change).</p>')
     return "".join(o)
+
+
+def section_serovar(r: dict) -> str:
+    """Salmonella serovar from two tools (v2.81). SISTR is the primary; SeqSero2 is the check.
+    When they differ the row is marked and neither is printed as the serovar."""
+    sv = r.get("serovar") or {}
+    if not sv or "not applicable" in str(sv.get("status", "")):
+        return ""
+    out = ["<h3>Serovar (Salmonella)</h3>"]
+    si, ss = sv.get("sistr") or {}, sv.get("seqsero2") or {}
+    if si.get("status") != "ok" and ss.get("status") != "ok":
+        return "".join(out) + ("<p class='dim'>" + esc(sv.get("status") or sv.get("note")
+                               or "not run") + "</p>")
+    rows = [["SISTR (cgMLST)", esc(si.get("serovar") or "—"),
+             esc(si.get("serovar_antigen") or "—"),
+             esc(" ".join(x for x in (si.get("serogroup"), si.get("h1"), si.get("h2")) if x) or "—"),
+             esc(si.get("qc_status") or "—") if si.get("status") == "ok"
+             else f"<span style='color:{STOP}'>{esc(si.get('status', ''))}</span>"],
+            ["SeqSero2 (k-mer)", esc(ss.get("serovar") or "—"),
+             esc(ss.get("antigenic_profile") or "—"), "—",
+             esc(ss.get("note") or "—") if ss.get("status") == "ok"
+             else f"<span style='color:{STOP}'>{esc(ss.get('status', ''))}</span>"]]
+    agree = sv.get("agree")
+    both = sv.get("both_run")
+    head = (f"<p><b>Serovar: {esc(sv.get('serovar') or '—')}</b> — both tools agree.</p>"
+            if agree else
+            f'<div class="note" style="border-color:{STOP}"><b>The two tools disagree — '
+            f'no serovar is reported for this isolate without confirmation.</b><br>'
+            f'{esc(sv.get("disagreement", ""))}</div>' if both else
+            f"<p><b>Serovar: {esc(sv.get('serovar') or '—')}</b> — one tool only "
+            f"({esc(sv.get('note', ''))}).</p>")
+    out.append(head)
+    out.append(_tbl(["Tool", "Serovar", "Antigenic formula", "O / H antigens", "QC"], rows,
+                    "SISTR assigns the serovar from its cgMLST profile and from the antigen "
+                    "genes; SeqSero2 reads the antigen k-mers of the same assembly. They are "
+                    "independent, so agreement is evidence and disagreement is a reason to "
+                    "serotype by slide agglutination. Table: serovar.csv."))
+    return "".join(out)
+
+
+def section_qrdr(r: dict) -> str:
+    """The quinolone-resistance point mutations, from the AMRFinderPlus rows of this run."""
+    try:
+        import wgs_extras as WX
+        rows_ = WX.qrdr_rows(r)
+    except Exception:
+        return ""
+    org = r.get("amr_organism")
+    if not rows_:
+        if not org:
+            return ""
+        return ("<h4>QRDR point mutations</h4><p class='dim'>None found in gyrA, gyrB, parC or "
+                f"parE (AMRFinderPlus, organism <i>{esc(org)}</i>).</p>")
+    rows = [[f"<b>{esc(x['gene'])}</b>",
+             f"<span class='mono'>{esc(x['mutation'])}</span>" if x["mutation"] else "—",
+             esc(x.get("subclass") or x.get("class", "")), esc(x.get("method", "")),
+             pct(x.get("identity")),
+             f"<span class='mono'>{esc(x.get('contig', ''))}</span>"] for x in rows_]
+    return ("<h4>QRDR point mutations</h4>" + tbl(
+        ["Gene", "Substitution", "Resistance", "Method", "Identity", "Contig"], rows,
+        left=(2, 3), nowrap=(0, 1, 5), caption=
+        "The quinolone resistance-determining regions of gyrA, gyrB, parC and parE, taken from "
+        "the point-mutation rows AMRFinderPlus reported for this organism — the same screen as "
+        "the table above, not a second one. Table: qrdr_mutations.csv."))
 
 
 def section_mapping(r: dict) -> str:
@@ -1347,6 +1425,7 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                         "'?' = partial match."))
     else:
         out.append("<p class='dim'>Not run.</p>")
+    out.append(section_serovar(r))
     out.append(section_mlst_tree(r))
     out.append(section_core_tree(r))
 
@@ -1378,6 +1457,7 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
                            left=(1, 2, 3), caption=
                             "Stress-response (metal, biocide, heat, acid) and virulence genes "
                             "from the AMRFinderPlus 'plus' set."))
+        out.append(section_qrdr(r))
     else:
         out.append("<p class='dim'>Not run.</p>")
 
@@ -1492,6 +1572,70 @@ def load_runs(runs) -> tuple[dict, list[dict]]:
     return summ, results
 
 
+def section_isolates(out_dir, results) -> str:
+    """The isolate table the BI writes her paper from (v2.81): the customer's metadata and this
+    run in one table, editable on the job page without re-running anything."""
+    try:
+        import wgs_isolate_table as WIT
+        t = WIT.build(Path(out_dir), results)
+    except Exception:
+        return ""
+    cols = t.get("columns") or []
+    rows_ = t.get("rows") or []
+    if not rows_ or not any(c["cells"].get(k["key"], {}).get("value") for c in rows_
+                            for k in cols if k["key"] != "code"):
+        return ""
+    body, conflicts, edits = [], 0, 0
+    for row in rows_:
+        cells = []
+        for c in cols:
+            cell = row["cells"].get(c["key"], {})
+            v = esc(cell.get("value") or "—")
+            if cell.get("from") == "edited":
+                edits += 1
+                v += '<br><span class="dim" style="font-size:7pt">edited by hand</span>'
+            if cell.get("conflict"):
+                conflicts += 1
+                v = (f'<span style="color:{STOP}">{v}</span><br><span class="dim" '
+                     f'style="font-size:7pt">this run: {esc(cell.get("run", ""))}</span>')
+            cells.append(f"<b>{v}</b>" if c["key"] == "code" else v)
+        body.append(cells)
+    cap = ("Each value is the one the uploaded metadata.csv gives, else what this run found; a "
+           "cell corrected by hand on the job page wins over both and is marked. Source and the "
+           "MIC columns can only come from the metadata. "
+           + (f"{conflicts} cell(s) in red differ from what this run found — the run's value is "
+              "shown underneath. " if conflicts else "")
+           + (f"{edits} cell(s) edited on the job page, " + esc(t.get("saved_at", "")[:16]) + ". "
+              if edits else "")
+           + ("Isolates in the metadata that this run has no result for: "
+              + esc(", ".join(t.get("not_in_run") or [])) + ". " if t.get("not_in_run") else "")
+           + "Table: isolate_table.csv.")
+    return ("<h2>Isolates</h2>" + tbl([esc(c["label"]) for c in cols], body,
+                                      left=tuple(range(len(cols))), caption=cap))
+
+
+def section_mcr(summ: dict) -> str:
+    """Which mcr genes the AMRFinderPlus database on the analysing computer can find (v2.81) —
+    so 'no mcr found' is never read as 'every mcr was looked for'."""
+    m = summ.get("mcr_screen") or {}
+    if not m or m.get("status") != "ok":
+        return ""
+    got, miss = m.get("screened") or [], m.get("missing") or []
+    if not got:
+        return ('<div class="note"><b>Colistin (mcr):</b> the AMRFinderPlus database used for '
+                'this run carries none of mcr-1 to mcr-13, so none of them were looked for.'
+                "</div>")
+    txt = (f"<b>Colistin (mcr):</b> {esc(', '.join(got))} are in the AMRFinderPlus database "
+           "used for this run")
+    if miss:
+        one = len(miss) == 1
+        txt += (f"; {esc(', '.join(miss))} " + ("is" if one else "are") + " not, so "
+                + ("it was" if one else "they were") + " not looked for.")
+    else:
+        txt += " — mcr-1 to mcr-13 were all looked for."
+    return f'<div class="note">{txt}</div>'
+
+
 def build_html(out_dir, title: str | None = None, company: str = "",
                app: str = "NextGen-Amplicon", subtitle: str | None = None,
                samples=None, more=None, genome_map: str = "both") -> str:
@@ -1554,6 +1698,8 @@ def build_html(out_dir, title: str | None = None, company: str = "",
                      "Species from ANIb against the closest type-strain genome (NCBI type "
                      "material) where available, else ANI to the GTDB species "
                      "representative, else 16S rRNA (marked)."))
+    body.append(section_isolates(out_dir, results))
+    body.append(section_mcr(summ))
     if summ.get("warnings"):
         gen = list(dict.fromkeys(w for w in summ["warnings"] if not w.startswith("[")))
         if gen:
