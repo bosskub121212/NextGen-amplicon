@@ -248,6 +248,10 @@ def main():
     test_wgs_bi_fast.main()
     FAILS.extend(test_wgs_bi_fast.FAILS)
     print()
+    import test_colistin_fast                # WGS: mgrB, phoP, phoQ, pmrA, pmrB
+    test_colistin_fast.main()
+    FAILS.extend(test_colistin_fast.FAILS)
+    print()
     import test_desktop_fast                 # Windows installer / launcher: the WSL-side scripts
     test_desktop_fast.main()
     FAILS.extend(test_desktop_fast.FAILS)

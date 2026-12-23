@@ -21,6 +21,7 @@
 #      GOTTCHA2  RefSeq-GTDB multi-domain+ "fast" bundle (fast-profile mode)            32 GB
 #    bash ~/r16s-app/setup_wgs.sh --sero       # Salmonella serovar: SISTR + SeqSero2 (v2.81)
 #    bash ~/r16s-app/setup_wgs.sh --status     # install nothing: what this computer already has
+#    bash ~/r16s-app/setup_wgs.sh --colistin   # PROVEAN + SIFT4G + ISEScan for the colistin step (v2.82)
 #    Before each download the free space on the target is checked; a download that would
 #    leave less than 20 GB free is refused.  --no-centrifuge / --no-gottcha skip one.
 #
@@ -53,6 +54,8 @@
 #               brings its own cgMLST database, ~1 GB in the env)
 #    ngamp-seqsero seqsero2           (the serovar cross-check; its own env because the bioconda
 #               recipe pins biopython 1.73, which no current python can be given)
+#    ngamp-provean provean sift4g blast cd-hit   (colistin substitution scores, v2.82 — --colistin)
+#    ngamp-isescan isescan            (the IS family inside a disrupted mgrB, v2.82 — --colistin)
 #
 #  Databases → ~/r16s-app/backend/databases/wgs/, registered in db_paths.json:
 #    gtdb_sourmash   GTDB rs226 species representatives, sourmash k=31   3.6 GB
@@ -81,7 +84,7 @@ fail() { echo -e "${RED}  ✗${NC}  $1"; }
 step() { echo -e "\n${BOLD}${CYAN}══ $1 ══${NC}"; }
 
 DO_TOOLS=1; DO_DBS=1; GTDB_SMALL=0; NO_GTDB=0
-SKIP_BAKTA=0; SKIP_CHECKM2=0; SKIP_MOB=0; PROKKA=0; SERO=0
+SKIP_BAKTA=0; SKIP_CHECKM2=0; SKIP_MOB=0; PROKKA=0; SERO=0; PROVEAN=0
 READTAX=0; RT_DIR=""; CF_MODE=auto; NO_CF=0; NO_G2=0; KEEP_FREE_GB=20
 ARGS=("$@")
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
@@ -101,6 +104,7 @@ for ((i = 0; i < ${#ARGS[@]}; i++)); do
     --prokka)        PROKKA=1 ;;
     --sero)          SERO=1; DO_TOOLS=0; DO_DBS=0 ;;
     --status)        DO_TOOLS=0; DO_DBS=0 ;;
+    --provean|--colistin) PROVEAN=1; DO_TOOLS=0; DO_DBS=0 ;;
     --skip-bakta)    SKIP_BAKTA=1 ;;
     --skip-checkm2)  SKIP_CHECKM2=1 ;;
     --skip-mobsuite) SKIP_MOB=1 ;;
@@ -317,6 +321,80 @@ fetch() {      # fetch <url> <dest>  (resumable)
   if command -v wget >/dev/null; then wget -c -q --show-progress -O "$dest" "$url"
   else curl -L -C - --progress-bar -o "$dest" "$url"; fi
 }
+
+# ── --colistin: the optional tools of the colistin step ──────────────────────
+#  PROVEAN and SIFT4G score the substitutions (the two of the customer's three tools that can be
+#  pointed at a bacterial protein — PolyPhen-2 scores human proteins only), and ISEScan names the
+#  insertion sequence inside a disrupted mgrB, which is what ISfinder's web form answers.
+#  All optional: without them the colistin table is still written, with those columns empty and
+#  the report saying which tool was missing. The supporting-sequence database is SwissProt
+#  (~90 MB, every reviewed protein); point PROVEAN at a deeper set by hand if one is wanted.
+if [[ $PROVEAN == 1 ]]; then
+  step "Colistin extras: PROVEAN, SIFT4G, ISEScan"
+  PVDIR="$WGS_DB/provean"
+  mkdir -p "$PVDIR"
+  if has ngamp-provean provean && has ngamp-provean sift4g; then
+    ok "ngamp-provean: provean and sift4g present"
+  else
+    [[ -d "$CONDA_BASE/envs/ngamp-provean" ]] && { info "rebuilding incomplete ngamp-provean"; \
+      "${SOLVER[@]}" env remove -y -n ngamp-provean >/dev/null 2>&1 || true; }
+    info "creating ngamp-provean (provean, sift4g, blast, cd-hit — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-provean "${CH[@]}" provean sift4g blast cd-hit \
+      || { warn "provean + sift4g together did not solve — installing them separately"
+           "${SOLVER[@]}" env remove -y -n ngamp-provean >/dev/null 2>&1 || true
+           "${SOLVER[@]}" create -y -n ngamp-provean "${CH[@]}" provean blast cd-hit \
+             || fail "ngamp-provean create failed — the colistin table will carry no scores"
+           "${SOLVER[@]}" create -y -n ngamp-sift "${CH[@]}" sift4g \
+             || warn "sift4g could not be installed — only PROVEAN will score"; }
+  fi
+  # ISEScan: the IS family inside a disrupted mgrB (its own env — it pins an older python)
+  if has ngamp-isescan isescan.py || has ngamp-isescan isescan; then
+    ok "ngamp-isescan: isescan present"
+  else
+    info "creating ngamp-isescan (ISEScan — a few minutes)"
+    "${SOLVER[@]}" create -y -n ngamp-isescan "${CH[@]}" isescan \
+      || warn "isescan could not be installed — an insertion inside mgrB will be named from the "\
+"Bakta annotation instead"
+  fi
+  if [[ -s "$PVDIR/swissprot.phr" || -s "$PVDIR/swissprot.pal" ]]; then
+    ok "SwissProt BLAST database already built ($PVDIR)"
+  else
+    info "downloading SwissProt (~90 MB) and building the BLAST database"
+    if curl -fL --retry 5 -o "$PVDIR/uniprot_sprot.fasta.gz" \
+         "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.fasta.gz"; then
+      gunzip -f "$PVDIR/uniprot_sprot.fasta.gz"
+      "$(env_bin ngamp-provean makeblastdb)" -in "$PVDIR/uniprot_sprot.fasta" -dbtype prot \
+        -out "$PVDIR/swissprot" -title swissprot >/dev/null \
+        && ok "SwissProt database built ($PVDIR/swissprot)" \
+        || fail "makeblastdb failed — PROVEAN will have no supporting-sequence database"
+    else
+      fail "SwissProt download failed — re-run to try again"
+    fi
+  fi
+  # SIFT4G reads the FASTA itself, PROVEAN the BLAST database built from it: keep both.
+  [[ -s "$PVDIR/uniprot_sprot.fasta" ]] || warn "the SwissProt FASTA is missing — SIFT4G needs it"
+  # PROVEAN takes no database option: provean.sh carries the path it was built with. Point the
+  # installed copy at the database above, or every call looks for one that is not there.
+  PVSH="$CONDA_BASE/envs/ngamp-provean/bin/provean.sh"
+  if [[ ! -f "$PVSH" ]]; then
+    warn "provean.sh not found in ngamp-provean — PROVEAN scores will be skipped"
+  elif ! grep -q "^BLAST_DB=" "$PVSH"; then
+    warn "provean.sh has no BLAST_DB line — set the database by hand in $PVSH"
+  elif grep -q "^BLAST_DB=\"\?$PVDIR/swissprot" "$PVSH"; then
+    ok "provean.sh already reads $PVDIR/swissprot"
+  else
+    cp -n "$PVSH" "$PVSH.orig" 2>/dev/null || true
+    sed -i "s|^BLAST_DB=.*|BLAST_DB=\"$PVDIR/swissprot\"|" "$PVSH" \
+      && ok "provean.sh now reads $PVDIR/swissprot" \
+      || warn "provean.sh could not be pointed at the database — edit BLAST_DB in $PVSH by hand"
+  fi
+  for t in ngamp-provean:provean ngamp-provean:sift4g ngamp-sift:sift4g \
+           ngamp-isescan:isescan.py ngamp-isescan:isescan; do
+    e=${t%%:*}; b=${t#*:}
+    has "$e" "$b" && ok "$b ($e)"
+  done
+  exit 0
+fi
 
 # ── Salmonella serovar (--sero): SISTR + SeqSero2 ────────────────────────────
 #  Two environments, because they cannot share one: sistr_cmd needs a current python and
@@ -688,11 +766,14 @@ for t in $WENV:flye $WENV:seqkit $WENV:sourmash $WENV:skani $WENV:barrnap $WENV:
          ngamp-typing:hmmsearch ngamp-typing:cgview ngamp-typing:COGclassifier \
          ngamp-short:fastp ngamp-short:spades.py ngamp-short:bwa ngamp-short:polypolish ngamp-short:pypolca \
          ngamp-fungi:compleasm ngamp-fungi:augustus ngamp-unicycler:unicycler ngamp-quast:quast.py \
-         ngamp-sero:sistr ngamp-seqsero:SeqSero2_package.py; do
+         ngamp-sero:sistr ngamp-seqsero:SeqSero2_package.py ngamp-provean:provean \
+         ngamp-provean:sift4g ngamp-isescan:isescan.py; do
   e=${t%%:*}; b=${t#*:}
   if ! has "$e" "$b"; then
     if [[ "$e" == ngamp-sero* ]]; then
       warn "$b missing ($e) — Salmonella serovar skipped; install it with: setup_wgs.sh --sero"
+    elif [[ "$e" == ngamp-provean || "$e" == ngamp-isescan || "$e" == ngamp-sift ]]; then
+      warn "$b missing ($e) — that column of the colistin table stays empty; install it with: setup_wgs.sh --colistin"
     else warn "$b missing ($e) — that step will be skipped"; fi
   elif [[ "$b" == checkm2 ]] && ! "$(env_bin "$e" "$b")" --version >/dev/null 2>&1; then
     warn "$b installed but does not start ($e) — that step will be skipped"

@@ -51,7 +51,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ALL_TOOLS = ("card", "serovar", "mlst_tree", "core_tree", "cog", "cgview")  # cog before cgview: the map uses it
+ALL_TOOLS = ("card", "serovar", "colistin", "mlst_tree", "core_tree", "cog", "cgview")  # cog before cgview: the map uses it
 
 # v2.81: which gene source the circular map marks. Three rings on top of each other made the
 # picture unreadable, so one source is drawn (CARD by default) — the AMRFinderPlus and VFDB
@@ -1389,7 +1389,8 @@ def _safe(name: str) -> str:
 def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, cache: Path,
                db_root: Path, logf: Path, ts_max: int = 10, progress=None, core_max: int = CORE_MAX,
                cgview_modes=("cog", "genes"), tree_scope: str = "together",
-               map_genes: str = "card", user_refs=None) -> dict:
+               map_genes: str = "card", user_refs=None, colistin_refs: str = "",
+               provean_db: str = "") -> dict:
     """Adds res["card"], res["mlst_tree"], res["core_tree"], res["cgview"] to every
     sample that assembled. Returns {tool: n samples done}.
     tree_scope (v2.68): "sample" = one MLST / core-gene tree per sample (the isolate and its own
@@ -1438,6 +1439,16 @@ def run_extras(results: list[dict], out: Path, tools: list[str], threads: int, c
                 H.warn(f"[{r['sample']}] serovar failed: {e}")
                 r["serovar"] = {"status": f"failed: {e}"}
             done["serovar"] += r["serovar"].get("status") == "ok"
+    if "colistin" in tools:
+        try:
+            import wgs_colistin as WC
+            WC.bind(find_tool=H.find_tool, run=H.run, log=H.log, warn=H.warn,
+                    read_fasta=H.read_fasta, write_fasta=H.write_fasta,
+                    fetch_genome=H.fetch_genome)
+            done["colistin"] += WC.run_colistin(ok, out, cache, out / "_colistin_work", logf,
+                                                threads, colistin_refs, provean_db, progress=P)
+        except Exception as e:
+            H.warn(f"the colistin genes could not be read: {e}")
     if "mlst_tree" in tools:
         P(0, "MLST tree")
         sm = [{"sample": r["sample"], "asm": str(asm_of(r)), "mlst": r.get("mlst") or {}}
@@ -1588,6 +1599,11 @@ def write_extra_tables(results: list[dict], out: Path, write_csv) -> None:
                          "seqsero2_serovar": ss.get("serovar", ""),
                          "seqsero2_antigenic_profile": ss.get("antigenic_profile", ""),
                          "seqsero2_note": ss.get("note", "")})
+    try:                                        # v2.82: mgrB, phoP, phoQ, pmrA, pmrB
+        import wgs_colistin as WC
+        WC.write_tables(results, out, write_csv)
+    except Exception:
+        pass
     if qrdr:
         write_csv(out / "qrdr_mutations.csv", qrdr,
                   ["sample", "gene", "mutation", "symbol", "class", "subclass", "method",
@@ -1634,6 +1650,11 @@ def main(argv=None) -> int:
     ap.add_argument("--ref_genomes", default="",
                     help="the customer's own reference genomes for the trees: accessions or FASTA "
                          "paths, comma-separated, each optionally labelled Name=value")
+    ap.add_argument("--colistin_refs", default="",
+                    help="reference strains for the colistin genes; blank = the two K. pneumoniae "
+                         "strains, or the closest type strain of another species")
+    ap.add_argument("--provean_db", default="",
+                    help="BLAST protein database for PROVEAN scores (setup_wgs.sh --provean)")
     ap.add_argument("--tree_scope", default="sample", choices=list(TREE_SCOPES),
                     help="MLST / core-gene tree: sample = one tree per sample; together = the --samples "
                          "(default every sample) in one tree per scheme / genus")
@@ -1670,7 +1691,8 @@ def main(argv=None) -> int:
                       ts_max=a.ts_max, progress=prog, core_max=a.core_max,
                       cgview_modes=tuple(x.strip() for x in a.cgview_modes.split(",") if x.strip()),
                       tree_scope=a.tree_scope, map_genes=a.map_genes,
-                      user_refs=parse_refs(a.ref_genomes))
+                      user_refs=parse_refs(a.ref_genomes), colistin_refs=a.colistin_refs,
+                      provean_db=a.provean_db)
     for r in sel:
         sp = out / "samples" / r["sample"] / "result.json"
         if sp.parent.is_dir():

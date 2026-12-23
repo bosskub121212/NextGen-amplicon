@@ -393,6 +393,31 @@ def build_package(result_dir: Path, sample: str, out_dir: Path, name: str | None
                        x.get("contig", "")] for x in _q])
         except Exception:
             pass
+        try:                                   # v2.82: the colistin genes of this isolate
+            _c = res.get("colistin") or {}
+            if _c.get("status") == "ok":
+                _ref = (_c.get("reference") or {}).get("accession", "")
+                _tsv(F["7.AMR"] / "Colistin" / "colistin_genes.tsv",
+                     ["Gene", "Verdict", "What was found", "Substitutions", "Reference",
+                      "Read from"],
+                     [[g["gene"], g.get("verdict", ""), g.get("detail", ""),
+                       "; ".join(x.get("label", "") for x in g.get("substitutions", []) or []),
+                       _ref, g.get("source", "")]
+                      for g in _c.get("genes", [])])
+                _tsv(F["7.AMR"] / "Colistin" / "colistin_substitutions.tsv",
+                     ["Gene", "Change", "Kind", "Position", "Reference aa", "Isolate aa",
+                      "Also in the second reference", "Isolates in this run", "PROVEAN",
+                      "PROVEAN verdict", "SIFT", "SIFT verdict", "Reference"],
+                     [[g["gene"], x.get("label", ""), x.get("kind", ""), x.get("pos", ""),
+                       x.get("ref", ""), x.get("alt", ""),
+                       ("yes" if x.get("in_second_reference") else
+                        "no" if "in_second_reference" in x else ""),
+                       x.get("isolates_in_run", ""), x.get("provean", ""),
+                       x.get("provean_verdict", ""), x.get("sift", ""),
+                       x.get("sift_verdict", ""), _ref]
+                      for g in _c.get("genes", []) for x in g.get("substitutions", []) or []])
+        except Exception:
+            pass
         if (sd / "serovar").is_dir():          # v2.81: SISTR / SeqSero2 output, Salmonella only
             for _f in sorted((sd / "serovar").rglob("*")):
                 if _f.is_file() and _f.suffix in (".json", ".tsv", ".txt", ".csv"):

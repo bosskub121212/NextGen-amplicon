@@ -552,6 +552,10 @@ TOOL_ENVS = {
     # pins biopython 1.73, which cannot sit beside a current sistr_cmd.
     "sistr": ["ngamp-sero", "ngamp-typing"],
     **{t: ["ngamp-seqsero", "ngamp-sero"] for t in ("SeqSero2_package.py", "SeqSero2_package")},
+    # PROVEAN scores for the colistin substitutions (setup_wgs.sh --provean) — v2.82
+    **{t: ["ngamp-provean"] for t in ("provean", "psiblast", "cd-hit")},
+    "sift4g": ["ngamp-provean", "ngamp-sift"],
+    **{t: ["ngamp-isescan"] for t in ("isescan.py", "isescan")},
     # fungal isolates (setup_wgs.sh: ngamp-fungi)
     **{t: ["ngamp-fungi"] for t in ("compleasm", "augustus", "miniprot")},
     "minimap2": ["ngamp-phylo", "phylo", "ngamp-wgs", "wgs", "medaka"],
@@ -3332,6 +3336,13 @@ def parse_args(argv=None):
     p.add_argument("--skip_cgview", action="store_true")
     p.add_argument("--skip_serovar", action="store_true",
                    help="Salmonella isolates: no SISTR / SeqSero2 serovar call")
+    p.add_argument("--skip_colistin", action="store_true",
+                   help="no colistin-resistance genes (mgrB, phoP, phoQ, pmrA, pmrB)")
+    p.add_argument("--colistin_refs", default="",
+                   help="reference strain(s) for the colistin genes; blank = K. pneumoniae MGH "
+                        "78578 and ATCC 700603, or the closest type strain of another species")
+    p.add_argument("--provean_db", default="",
+                   help="BLAST protein database for PROVEAN scores (setup_wgs.sh --provean)")
     p.add_argument("--map_genes", default="card", choices=["card", "amr", "vf", "all"],
                    help="the gene source marked on the circular map: card (default) | amr | vf | "
                         "all (the three rings of v2.80 and earlier)")
@@ -3452,7 +3463,8 @@ def main(argv=None) -> int:
               "blastn", "nucmer", "mafft", "iqtree3", "iqtree2", "iqtree", "fastme",
               "minimap2", "samtools", "prodigal", "hmmsearch", "cgview", "COGclassifier",
               "fastp", "spades.py", "bwa", "polypolish", "pypolca", "compleasm", "augustus",
-              "unicycler", "quast.py", "sistr", "SeqSero2_package.py"):
+              "unicycler", "quast.py", "sistr", "SeqSero2_package.py", "provean", "sift4g",
+              "isescan.py"):
         v = tool_version(t)
         if v:
             versions[t] = v
@@ -3491,6 +3503,7 @@ def main(argv=None) -> int:
                             "status": "failed", "error": f"{type(e).__name__}: {e}"})
 
     extras = [] if args.kingdom == "fungi" else [t for t, skip in (("card", args.skip_card), ("serovar", args.skip_serovar),
+                                ("colistin", args.skip_colistin),
                                 ("mlst_tree", args.skip_mlst_tree),
                                 ("core_tree", args.skip_core_tree), ("cog", args.skip_cog),
                                 ("cgview", args.skip_cgview))
@@ -3509,7 +3522,8 @@ def main(argv=None) -> int:
                           progress=lambda _p, lab: progress(93, lab), core_max=args.core_max,
                           cgview_modes=tuple(x.strip() for x in args.cgview_modes.split(",") if x.strip()),
                           tree_scope=args.tree_scope, map_genes=args.map_genes,
-                          user_refs=_urefs)
+                          user_refs=_urefs, colistin_refs=args.colistin_refs,
+                          provean_db=args.provean_db)
         except Exception as e:                       # never lose the run over these
             import traceback
             traceback.print_exc()
@@ -3543,7 +3557,8 @@ def main(argv=None) -> int:
             "ts_max", "ts_download_max", "core_max", "cgview_modes", "keep_bam", "input_type", "skip_card",
             "skip_mlst_tree", "skip_core_tree", "tree_scope", "skip_cog", "skip_cgview",
             "short_min_len", "short_min_q", "min_contig", "skip_short_polish", "kingdom",
-            "busco_lineage", "augustus_species", "skip_serovar", "map_genes", "ref_genomes")},
+            "busco_lineage", "augustus_species", "skip_serovar", "map_genes", "ref_genomes",
+            "skip_colistin", "colistin_refs", "provean_db")},
         "input": "assembly" if asm_mode else "reads",
         "kingdom": args.kingdom,
         "seq_modes": dict(Counter(r.get("seq_mode", "") for r in results if r.get("seq_mode"))),

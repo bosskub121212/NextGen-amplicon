@@ -274,6 +274,9 @@ class RunParams(BaseModel):
     wgs_map_genes:        str   = "card"   # the gene source marked on the map: card | amr | vf | all (v2.81)
     wgs_ref_genomes:      str   = ""       # the customer's own reference genomes for the trees (v2.81)
     wgs_run_serovar:      bool  = True     # Salmonella serovar: SISTR + SeqSero2 (v2.81)
+    wgs_run_colistin:     bool  = True     # colistin genes: mgrB, phoP, phoQ, pmrA, pmrB (v2.82)
+    wgs_colistin_refs:    str   = ""       # their reference strain(s); blank = K. pneumoniae / type strain
+    wgs_provean_db:       str   = ""       # BLAST protein database for PROVEAN scores (v2.82)
     # --- Functional prediction ---
     run_tax4fun:   bool  = False
     run_picrust2:  bool  = False
@@ -1645,6 +1648,13 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--ref_genomes", params.wgs_ref_genomes.strip()]
         if not params.wgs_run_serovar:
             cmd += ["--skip_serovar"]
+        if not params.wgs_run_colistin:
+            cmd += ["--skip_colistin"]
+        if (params.wgs_colistin_refs or "").strip():
+            cmd += ["--colistin_refs", params.wgs_colistin_refs.strip()]
+        _pv = (params.wgs_provean_db or _provean_db()).strip()
+        if _pv:
+            cmd += ["--provean_db", _pv]
         for _flag, _on in (("--skip_card", params.wgs_run_card), ("--skip_mlst_tree", params.wgs_run_mlst_tree),
                            ("--skip_core_tree", params.wgs_run_core_tree), ("--skip_cog", params.wgs_run_cog),
                            ("--skip_cgview", params.wgs_run_cgview)):
@@ -3946,9 +3956,11 @@ class ExtrasRequest(BaseModel):
     tree_scope: str = "sample"              # MLST / core-gene tree: sample (one each) | together (the samples given)
     map_genes: str = ""                     # v2.81: card | amr | vf | all ("" = the job's own setting)
     ref_genomes: str = ""                   # v2.81: the customer's reference genomes ("" = the job's own)
+    colistin_refs: str = ""                 # v2.82: reference strain(s) for the colistin genes
 
 
 _WGS_EXTRAS = {"card": "CARD resistance genes", "serovar": "Salmonella serovar (SISTR + SeqSero2)",
+               "colistin": "Colistin genes (mgrB, phoP, phoQ, pmrA, pmrB)",
                "mlst_tree": "MLST tree (7 genes)",
                "core_tree": "Core-gene tree (autoMLST-style)", "cog": "COG categories (COGclassifier)",
                "cgview": "CGView genome map"}
@@ -3981,6 +3993,19 @@ def wgs_extras_status(job_id: str):
         c = r.get("cog") or {}
         st["cog"] = ((f"{c.get('n_classified', 0):,} / {c.get('n_proteins', 0):,} proteins"
                       if c.get("status") == "ok" else c.get("status", "")) if c else "")
+        sv = r.get("serovar") or {}                     # v2.81 / v2.82: both tick when they ran
+        st["serovar"] = (((sv.get("serovar") or "no serovar called")
+                          if sv.get("status") == "ok" else sv.get("status", "")) if sv else "")
+        co = r.get("colistin") or {}
+        if co:
+            bad = [g["gene"] for g in co.get("genes", [])
+                   if g.get("verdict") in ("absent", "truncated", "frameshift",
+                                           "interrupted by an insertion", "pseudogene")]
+            st["colistin"] = (("done · " + (", ".join(bad) + " disrupted" if bad
+                                            else "all five genes intact"))
+                              if co.get("status") == "ok" else co.get("status", ""))
+        else:
+            st["colistin"] = ""
         if st["cgview"] == "done":
             cgv = r.get("cgview") or {}
             kinds = (["COG"] if cgv.get("cog_categories") else []) + \
@@ -4024,6 +4049,12 @@ def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
         _rg = (req.ref_genomes or str(p.get("wgs_ref_genomes") or "")).strip()
         if _rg:
             cmd += ["--ref_genomes", _rg]
+        _cr = (req.colistin_refs or str(p.get("wgs_colistin_refs") or "")).strip()
+        if _cr:
+            cmd += ["--colistin_refs", _cr]
+        _pv = (str(p.get("wgs_provean_db") or "") or _provean_db()).strip()
+        if _pv:
+            cmd += ["--provean_db", _pv]
         rc = _run_streaming(t, cmd, out / "extras.log")
         if rc != 0 and t["status"] == "running":
             t.update(status="error", step_label="Failed",
@@ -4034,6 +4065,18 @@ def wgs_extras_start(job_id: str, req: Optional[ExtrasRequest] = None):
     if isinstance(t, JSONResponse):
         return t
     return {"task": _task_view(t)}
+
+
+def _provean_db() -> str:
+    """The protein database setup_wgs.sh --provean installed, if it did (v2.82). A PROVEAN score
+    needs one; without it the colistin table simply carries no scores."""
+    d = BASE_DIR / "databases" / "wgs" / "provean"
+    try:
+        for f in sorted(d.glob("*.phr")) + sorted(d.glob("*.pal")):
+            return str(f.with_suffix(""))
+    except Exception:
+        pass
+    return ""
 
 
 # ── The isolate summary table of a WGS run (v2.81) ───────────────────────────

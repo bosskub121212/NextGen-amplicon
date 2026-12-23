@@ -2995,6 +2995,8 @@ svg.pm{overflow:visible}
         row("Genes marked on the genome map", {card:"CARD only", amr:"AMRFinderPlus only", vf:"VFDB only"}[p.wgs_map_genes] || p.wgs_map_genes);
       if(p.wgs_ref_genomes) row("Reference genomes in the trees", p.wgs_ref_genomes);
       if(p.wgs_run_serovar === false) row("Salmonella serovar", "off");
+      if(p.wgs_run_colistin === false) row("Colistin genes", "off");
+      if(p.wgs_colistin_refs) row("Colistin reference strain", p.wgs_colistin_refs);
       if(p.wgs_core_max || p.wgs_cgview_modes)
         row("Core-gene tree · genome maps", (p.wgs_core_max ? p.wgs_core_max + " genomes" : "—")
             + (p.wgs_tree_scope ? " · " + (p.wgs_tree_scope === "together" ? "all samples in one tree" : "one tree per sample") : "") + " · "
@@ -9685,6 +9687,8 @@ svg.pm{overflow:visible}
          ["wgs_tree_scope",    "MLST / core-gene tree", "select", "sample", [["sample", "one tree per sample (the isolate + its own references)"],
            ["together", "all samples together (one tree per MLST scheme / genus)"]], "per sample = the usual customer report; to put only some samples together, use Typing trees on the finished job"],
          ["wgs_run_cog",       "COG functional categories (COGclassifier)", "bool", "true", "every protein against the COG profiles of NCBI CDD — table per category and the colours of the genome map; ~1-2 min per genome (first run downloads ~600 MB once)"],
+         ["wgs_run_colistin",    "Colistin genes (mgrB, phoP, phoQ, pmrA, pmrB)", "bool", "true", "every amino-acid change against a reference strain, and whether the gene is disrupted \u2014 the report says what differs, never that the isolate is resistant"],
+         ["wgs_colistin_refs",   "Reference strain for the colistin genes", "mono", "", "left empty = K. pneumoniae MGH 78578 and ATCC 700603 (the strains the BI\u2019s method names), or the closest type strain for another species \u00b7 or give accessions yourself"],
          ["wgs_run_cgview",    "CGView genome map", "bool", "true", "circular map: genes by COG, the gene source picked below, GC content and skew"],
          ["wgs_cgview_modes",  "Genome maps drawn", "select", "cog,genes", [["cog,genes", "both: COG categories + annotated genes"],
            ["cog", "genes coloured by COG category (COGclassifier)"], ["genes", "annotated genes (Bakta: known function / hypothetical, gene names)"]]],
@@ -13506,7 +13510,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.81.4";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.82.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

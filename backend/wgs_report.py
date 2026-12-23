@@ -877,6 +877,174 @@ def section_serovar(r: dict) -> str:
     return "".join(out)
 
 
+# ── colistin: the LPS-modification genes (v2.82) ──────────────────────────────
+COLISTIN_BAD = ("absent", "truncated", "frameshift", "interrupted by an insertion", "pseudogene")
+
+
+def _lolliplot(gene: str, length: int, subs: list, width: int = 520) -> str:
+    """The substitutions of one protein on its own axis: the protein as a bar, a lollipop per
+    change, taller where more isolates of the run carry it. Drawn here rather than with
+    trackViewer so the WGS report keeps its one way of drawing a figure."""
+    if not length or not subs:
+        return ""
+    top = max(1, max(int(s.get("isolates_in_run") or 1) for s in subs))
+    x0, x1 = 34, width - 14
+    scale = (x1 - x0) / max(1, length)
+    # work out how high the labels will stack before deciding how tall the canvas must be,
+    # or a crowded protein pushes its topmost labels off the picture
+    order = sorted(subs, key=lambda z: z.get("pos") or 0)
+    lv: dict = {}
+    spread: list = []
+    for s in order:
+        x = x0 + scale * max(0, min(length, int(s.get("pos") or 0)))
+        w = 6 * max(4, len(str(s.get("label", ""))))
+        k = 0
+        while any(abs(px - x) < w for px in lv.get(k, [])):
+            k += 1
+        lv.setdefault(k, []).append(x)
+        spread.append(k)
+    h = 70 + 12 * min(top, 6) + 10 * max(spread or [0])
+    base = h - 22
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h}" '
+           f'viewBox="0 0 {width} {h}" font-family="DejaVu Sans" font-size="7.5">']
+    out.append(f'<rect x="{x0}" y="{base - 5}" width="{x1 - x0}" height="10" rx="3" '
+               f'fill="{FAINT}" stroke="{RULE}" stroke-width=".7"/>')
+    out.append(f'<text x="{x0 - 4}" y="{base + 3}" text-anchor="end" fill="{MUT}">{esc(gene)}</text>')
+    out.append(f'<text x="{x1}" y="{base + 16}" text-anchor="end" fill="{MUT}">{length} aa</text>')
+    out.append(f'<text x="{x0}" y="{base + 16}" fill="{MUT}">1</text>')
+    labels: list[str] = []
+    for s, lvl in zip(order, spread):
+        pos = int(s.get("pos") or 0)
+        x = x0 + scale * max(0, min(length, pos))
+        n = int(s.get("isolates_in_run") or 1)
+        stem = 14 + 11 * min(n, 6)
+        y = base - 5 - stem
+        col = (STOP if s.get("kind") != "substitution"
+               or s.get("provean_verdict") == "deleterious"
+               or s.get("sift_verdict") == "affects function"
+               else ACC if s.get("in_second_reference") is False else MUT)
+        dy = -10 * lvl
+        out.append(f'<line x1="{x:.1f}" y1="{base - 5}" x2="{x:.1f}" y2="{y + dy:.1f}" '
+                   f'stroke="{col}" stroke-width="1.1"/>')
+        out.append(f'<circle cx="{x:.1f}" cy="{y + dy:.1f}" r="{3 + min(n - 1, 3)}" fill="{col}"/>')
+        # the labels go on last, each on a white halo, so a neighbour's stem cannot cross one
+        labels.append(f'<text x="{x:.1f}" y="{y + dy - 6:.1f}" text-anchor="middle" fill="{INK}" '
+                      f'stroke="#fff" stroke-width="2.6" paint-order="stroke">'
+                      f'{esc(s.get("label", ""))}' + (f' ×{n}' if n > 1 else "") + '</text>')
+    out += labels
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _colistin_tools(c: dict) -> str:
+    """Which of the scoring tools ran, and the one that cannot: PolyPhen-2 scores human proteins
+    only, so it is named here rather than left as a blank column."""
+    db = Path(c.get("provean_db", "")).name
+    ran, silent, missing = [], [], []
+    for key, label in (("provean", "PROVEAN (deleterious below −2.5)"),
+                       ("sift", "SIFT4G (affects function below 0.05)")):
+        if c.get(key):
+            ran.append(label)
+        elif c.get(key + "_installed"):
+            silent.append(label.split(" (")[0])
+        else:
+            missing.append(label.split(" (")[0])
+    out = ""
+    if ran:
+        out += ("Substitutions scored with " + " and ".join(ran)
+                + (f", homologs from <span class='mono'>{esc(db)}</span>" if db else "") + ". ")
+    if silent:
+        out += (", ".join(silent) + (" is" if len(silent) == 1 else " are")
+                + " installed but returned no score for this run, so "
+                + ("that column is" if len(silent) == 1 else "those columns are")
+                + " empty — see logs_colistin.log. ")
+    if missing:
+        out += ("Not installed on the computer that ran this, so "
+                + ("that column is" if len(missing) == 1 else "those columns are")
+                + " empty: " + ", ".join(missing) + " (setup_wgs.sh --colistin). ")
+    out += ("PolyPhen-2 is not run on any computer: it scores human proteins only — its training "
+            "set, its features and its databases are human — so it cannot be applied to a "
+            "bacterial protein. ")
+    if c.get("isescan"):
+        out += "Insertion sequences named by ISEScan. "
+    return out
+
+
+def section_colistin(r: dict) -> str:
+    """mgrB, phoP, phoQ, pmrA and pmrB against the reference strain. The verdict first, because a
+    disrupted gene matters more than any substitution; then the substitutions with their
+    evidence; then one figure per gene that has something on it."""
+    c = r.get("colistin") or {}
+    if not c:
+        return ""
+    out = ["<h3>Colistin resistance — the LPS-modification genes</h3>"]
+    if c.get("status") != "ok":
+        return "".join(out) + f"<p class='dim'>{esc(c.get('status', 'not run'))}</p>"
+    ref = c.get("reference") or {}
+    sec = c.get("second_reference") or {}
+    out.append("<p>mgrB, phoP, phoQ, pmrA (basR) and pmrB (basS) compared with "
+               f"<i>{esc(ref.get('organism', ''))}</i> {esc(ref.get('strain', ''))} "
+               f"<span class='mono'>{esc(ref.get('accession', ''))}</span>"
+               + (f", with <span class='mono'>{esc(sec.get('accession', ''))}</span> as the second "
+                  "opinion" if sec else "") + ". "
+               + _colistin_tools(c)
+               + "A gene that differs from the reference is not by itself a resistant isolate: "
+               "read this beside the colistin MIC.</p>")
+    genes = c.get("genes") or []
+    rows = []
+    for g in genes:
+        v = g.get("verdict", "")
+        mark = (f"<span style='color:{STOP}'><b>{esc(v)}</b></span>" if v in COLISTIN_BAD
+                else f"<b>{esc(v)}</b>" if v == "substitutions" else esc(v))
+        rows.append([f"<i>{esc(g['gene'])}</i>", mark, esc(g.get("detail", "")) or "—",
+                     str(len([s for s in g.get("substitutions", [])
+                              if s.get("kind") == "substitution"])),
+                     esc("; ".join(g.get("amrfinder", []) or [])) or "—",
+                     esc(g.get("source", "")) or "—"])
+    out.append(tbl(["Gene", "Verdict", "What was found", "Substitutions", "AMRFinderPlus",
+                    "Read from"], rows, left=(1, 2, 4), nowrap=(0,), caption=
+                   "'Read from': the isolate's own annotation, or the reference gene found in the "
+                   "assembly by BLAST. A verdict in red is a disrupted gene — for mgrB that is the "
+                   "usual route to colistin resistance in Klebsiella, and it matters more than any "
+                   "substitution. Table: colistin_summary.csv."))
+    subs = [(g["gene"], s) for g in genes for s in g.get("substitutions", [])]
+    if subs:
+        rows = []
+        for gene, s in subs:
+            ev = []
+            if s.get("in_second_reference") is True:
+                ev.append("also in the second reference")
+            elif s.get("in_second_reference") is False:
+                ev.append("not in the second reference")
+            if s.get("isolates_in_run", 0) > 1:
+                ev.append(f"{s['isolates_in_run']} isolates of this run")
+            rows.append([f"<i>{esc(gene)}</i>",
+                         f"<span class='mono'>{esc(s.get('label', ''))}</span>",
+                         esc(s.get("kind", "")),
+                         (f"{s['provean']:.2f} ({esc(s.get('provean_verdict', ''))})"
+                          if s.get("provean") is not None else "—"),
+                         (f"{s['sift']:.3f} ({esc(s.get('sift_verdict', ''))})"
+                          if s.get("sift") is not None else "—"),
+                         esc("; ".join(ev)) or "—"])
+        out.append(tbl(["Gene", "Change", "Kind", "PROVEAN", "SIFT", "Evidence"], rows,
+                       left=(2, 3, 4, 5), nowrap=(0, 1), caption=
+                       "Numbering is the reference protein's. A change the second reference "
+                       "carries too is a difference between reference strains, not a finding of "
+                       "this isolate. Table: colistin_variants.csv — the same rows, for "
+                       "trackViewer or any other plotting tool."))
+    figs = []
+    for g in genes:
+        ss = g.get("substitutions") or []
+        if ss and g.get("ref_length"):
+            figs.append(f'<figure>{_lolliplot(g["gene"], g["ref_length"], ss)}'
+                        f'<figcaption>{esc(g["gene"])} — where each change sits on the protein. '
+                        "A taller lollipop is carried by more isolates of this run; red marks a "
+                        "change PROVEAN or SIFT calls damaging, or one that is not a plain "
+                        "substitution.</figcaption></figure>")
+    out += figs
+    return "".join(out)
+
+
 def section_qrdr(r: dict) -> str:
     """The quinolone-resistance point mutations, from the AMRFinderPlus rows of this run."""
     try:
@@ -1460,6 +1628,7 @@ def section_sample(r: dict, out_dir=None, genome_map: str = "both") -> str:
         out.append(section_qrdr(r))
     else:
         out.append("<p class='dim'>Not run.</p>")
+    out.append(section_colistin(r))
 
     out.append(section_card(r))
 
