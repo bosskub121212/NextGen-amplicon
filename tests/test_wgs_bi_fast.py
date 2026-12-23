@@ -467,11 +467,15 @@ def _wiring():
     check("the serovar tools are looked for in their own environments",
           '"ngamp-sero"' in pl and '"ngamp-seqsero"' in pl)
     check("SeqSero2 is installed apart from SISTR (its recipe pins biopython 1.73)",
-          "ngamp-seqsero" in sh and "--no-deps seqsero2" in sh)
+          "ngamp-seqsero" in sh and "python=3.7 seqsero2" in sh)
+    check("a tool that is installed but throws is not reported as working",
+          "is installed but does not start" in sh and "*Traceback*" in sh)
     check("a failed SeqSero2 install does not stop the serovar being reported",
           "the serovar will come from SISTR alone" in sh)
     check("a missing serovar tool names the command that installs it",
           "setup_wgs.sh --sero" in sh)
+    check("setup_wgs.sh can report what a computer has without installing anything",
+          "--status)        DO_TOOLS=0; DO_DBS=0" in sh)
 
 
 def _argparse():

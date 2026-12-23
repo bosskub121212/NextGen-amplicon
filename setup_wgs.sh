@@ -20,6 +20,7 @@
 #                   (force with --centrifuge-old / --centrifuger)
 #      GOTTCHA2  RefSeq-GTDB multi-domain+ "fast" bundle (fast-profile mode)            32 GB
 #    bash ~/r16s-app/setup_wgs.sh --sero       # Salmonella serovar: SISTR + SeqSero2 (v2.81)
+#    bash ~/r16s-app/setup_wgs.sh --status     # install nothing: what this computer already has
 #    Before each download the free space on the target is checked; a download that would
 #    leave less than 20 GB free is refused.  --no-centrifuge / --no-gottcha skip one.
 #
@@ -99,6 +100,7 @@ for ((i = 0; i < ${#ARGS[@]}; i++)); do
     --no-gtdb)       NO_GTDB=1 ;;
     --prokka)        PROKKA=1 ;;
     --sero)          SERO=1; DO_TOOLS=0; DO_DBS=0 ;;
+    --status)        DO_TOOLS=0; DO_DBS=0 ;;
     --skip-bakta)    SKIP_BAKTA=1 ;;
     --skip-checkm2)  SKIP_CHECKM2=1 ;;
     --skip-mobsuite) SKIP_MOB=1 ;;
@@ -342,23 +344,33 @@ if [[ $SERO == 1 ]]; then
     [[ -d "$CONDA_BASE/envs/ngamp-seqsero" ]] && { info "rebuilding incomplete ngamp-seqsero"; \
       "${SOLVER[@]}" env remove -y -n ngamp-seqsero >/dev/null 2>&1 || true; }
     info "creating ngamp-seqsero (SeqSero2 — a few minutes)"
-    # 1st: the package as bioconda has it (works where biopython 1.73 is still in the index)
-    "${SOLVER[@]}" create -y -n ngamp-seqsero "${CH[@]}" python=3.8 seqsero2 >/dev/null 2>&1 \
+    # biopython 1.73 is built for python 2.7, 3.6 and 3.7 only, so the environment is pinned to
+    # 3.7 — with any newer python the recipe's own pin cannot be met and nothing installs.
+    "${SOLVER[@]}" create -y -n ngamp-seqsero "${CH[@]}" python=3.7 seqsero2 \
       || {
-        info "the bioconda pin (biopython 1.73) did not solve — building the environment from "\
-"SeqSero2's real dependencies instead"
+        warn "the bioconda recipe did not solve — installing SeqSero2 from its source instead"
         "${SOLVER[@]}" env remove -y -n ngamp-seqsero >/dev/null 2>&1 || true
-        # biopython is held at 1.76: 1.78 removed Bio.Alphabet, which SeqSero2 still imports
-        "${SOLVER[@]}" create -y -n ngamp-seqsero "${CH[@]}" python=3.8 "biopython=1.76" \
+        # its real dependencies from conda, the program itself from its own repository.
+        # biopython is held at 1.76: 1.78 removed Bio.Alphabet, which SeqSero2 still imports.
+        "${SOLVER[@]}" create -y -n ngamp-seqsero "${CH[@]}" python=3.7 "biopython=1.76" \
           bwa samtools blast bedtools spades seqtk \
-          && "${SOLVER[@]}" install -y -n ngamp-seqsero "${CH[@]}" --no-deps seqsero2
+          && "$(env_bin ngamp-seqsero pip)" install --no-cache-dir \
+               "https://github.com/denglab/SeqSero2/archive/refs/heads/master.zip"
       } || warn "SeqSero2 could not be installed — the serovar will be reported from SISTR alone "\
 "(the report says so; SISTR is the primary tool)"
     for b in SeqSero2_package.py SeqSero2_package; do has ngamp-seqsero "$b" && SS="$b"; done
   fi
   echo ""
   if has ngamp-sero sistr; then
-    ok "sistr: $("$(env_bin ngamp-sero sistr)" --version 2>&1 | head -1)"
+    SV=$("$(env_bin ngamp-sero sistr)" --version 2>&1 | head -3)
+    RC=$?
+    if [[ $RC -eq 0 && "$SV" != *Traceback* && "$SV" != *Error* ]]; then
+      ok "sistr: $(echo "$SV" | head -1)"
+    else
+      fail "sistr is installed but does not start:"
+      echo "$SV" | sed 's/^/      /'
+      echo "      full error: $(env_bin ngamp-sero sistr) --version"
+    fi
   else
     fail "sistr missing — no serovar will be reported"
   fi
@@ -681,10 +693,13 @@ done
 python3 - "$DBP" <<'PY'
 import json, sys, pathlib
 d = json.loads(pathlib.Path(sys.argv[1]).read_text()) if pathlib.Path(sys.argv[1]).exists() else {}
-for k in ("gtdb_sourmash", "gtdb_lineages", "bakta_db", "checkm2_db", "ncbi_16s_type"):
+# the five this script installs first, then everything else db_paths.json holds, so two
+# computers can be compared line by line
+first = ("gtdb_sourmash", "gtdb_lineages", "bakta_db", "checkm2_db", "ncbi_16s_type")
+for k in list(first) + sorted(k for k in d if k not in first):
     v = d.get(k, "")
     mark = "\033[0;32m  ✓\033[0m" if v and pathlib.Path(v).exists() else "\033[1;33m  !\033[0m"
-    print(f"{mark}  {k:<14} {v or '(not set)'}")
+    print(f"{mark}  {k:<16} {v or '(not set)'}")
 PY
 echo ""
 info "No backend restart needed — the pipeline finds tools and databases at run time."
