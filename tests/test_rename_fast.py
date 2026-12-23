@@ -162,6 +162,33 @@ def main():
         check("a .xlsx in the results is rewritten too (the delivery workbooks of Long-PCR and Sanger)",
               "NEW1" in ss and "S1xx" not in ss and "S10xx" in ss, ss)
 
+        # ── the app runs it as a script, so the test does too ─────────────
+        # Everything above imports the module, which runs the whole file before calling main().
+        # The app starts a python with the file as a script: then main() runs where it stands, and
+        # anything defined below it does not exist yet. That is how "NameError: name 'db_names' is
+        # not defined" reached a customer's rename at 5 % with every check here green.
+        import subprocess as _sp
+        cli = amplicon_run(tmp / "cli", samples=("S1xx", "S2xx"))
+        r = _sp.run([sys.executable, str(ROOT / "backend" / "sample_rename.py"),
+                     "--results", str(cli), "--names", '{"S1xx": "CLI1"}', "--marker", "16S"],
+                    capture_output=True, text=True, timeout=300)
+        said = (r.stdout or "") + (r.stderr or "")
+        check("sample_rename.py run as a script finishes, as the app runs it",
+              r.returncode == 0 and "PROGRESS:100" in said and "NameError" not in said,
+              (r.returncode, said[-300:]))
+        check("…and it really renamed, run that way",
+              "CLI1" in (cli / "asv_table.csv").read_text() and "S1xx" not in (cli / "asv_table.csv").read_text())
+        check("nothing is defined after the __main__ block of sample_rename.py or wgs_rename.py",
+              all((lambda s: s.rstrip().endswith('sys.exit(_cli())') or s.rstrip().endswith('sys.exit(_cli(main))'))(
+                  (ROOT / "backend" / n).read_text(encoding="utf-8"))
+                  for n in ("sample_rename.py", "wgs_rename.py")))
+        # a reason in the log beats "the rename did not finish"
+        r2 = _sp.run([sys.executable, str(ROOT / "backend" / "sample_rename.py"),
+                      "--results", str(cli), "--names", '{"nope": "x"}'],
+                     capture_output=True, text=True, timeout=120)
+        check("a rename that cannot start says why, and says it in the log the console points at",
+              r2.returncode != 0 and "ERROR:" in ((r2.stdout or "") + (r2.stderr or "")))
+
         # ── a rename that dies half-way leaves nothing hidden ─────────────
         half = amplicon_run(tmp / "half", samples=("S1xx", "S2xx"))
         (half / "1.QC" / ".__rn0__LEFTOVER").mkdir()

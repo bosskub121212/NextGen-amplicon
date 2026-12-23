@@ -126,9 +126,9 @@ def rewrite_files(root: Path, sub, log=print) -> int:
                     n += 1
                 else:
                     tmp.unlink()
-            except OSError as e:
+            except Exception as e:          # one unreadable file must not end the whole rename
                 p.with_name(p.name + ".__rn__").unlink(missing_ok=True)
-                log(f"  [WARN] {p}: {e}")
+                log(f"  [WARN] {p}: {type(e).__name__}: {e}")
     return n
 
 
@@ -391,8 +391,6 @@ def main(argv=None) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
 
 
 # ── workbooks and documents: a zip of XML, so the text parts are rewritten inside ────────────
@@ -429,9 +427,9 @@ def rewrite_office(root: Path, sub, log=print) -> int:
                     n += 1
                 else:
                     tmp.unlink(missing_ok=True)
-            except (OSError, zipfile.BadZipFile) as e:
+            except Exception as e:          # a corrupt or locked workbook is skipped, not fatal
                 p.with_name(p.name + ".__rn__").unlink(missing_ok=True)
-                log(f"  [WARN] {p}: {e}")
+                log(f"  [WARN] {p}: {type(e).__name__}: {e}")
     return n
 
 
@@ -451,3 +449,30 @@ def db_names(out: Path, marker: str = "") -> set:
                                        or "reference" in k.lower()):
                 keep |= {v, Path(v).name, Path(v).stem}
     return {x for x in keep if x and len(x) > 1}
+
+
+def _cli(argv=None, fn=None) -> int:
+    """main() with its own net: a rename that stops must leave the reason in rename.log, not only
+    "the rename did not finish" on the job page. wgs_rename hands its own main() in as fn."""
+    try:
+        return (fn or main)() if (fn or argv is None) else main(argv)
+    except KeyboardInterrupt:
+        print("ERROR: the rename was stopped")
+        return 130
+    except SystemExit:
+        raise
+    except BaseException as e:
+        import traceback
+        print(f"ERROR: the rename stopped on {type(e).__name__}: {e}")
+        traceback.print_exc()
+        return 1
+
+
+# The entry point is LAST on purpose. It used to sit above the office / database helpers, and a
+# module runs top to bottom: as a script, main() was called before OFFICE_EXT, rewrite_office and
+# db_names existed, so every rename that the app starts died with
+#   NameError: name 'db_names' is not defined
+# at 5 %. Imported (wgs_rename does that) the whole file had already run, which is why the WGS
+# rename worked and nothing else did. Nothing may be defined below this block.
+if __name__ == "__main__":
+    sys.exit(_cli())

@@ -109,4 +109,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from sample_rename import _cli                 # the same net: the reason lands in rename.log
+    sys.exit(_cli(main))
