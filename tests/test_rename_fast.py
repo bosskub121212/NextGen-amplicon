@@ -189,6 +189,56 @@ def main():
         check("a rename that cannot start says why, and says it in the log the console points at",
               r2.returncode != 0 and "ERROR:" in ((r2.stdout or "") + (r2.stderr or "")))
 
+        # ── after a rename the raw reads must still be findable ───────────
+        # The upload's own file names are never renamed (a Run again has to find them), so a
+        # download that rebuilds the raw-read QC looked the new name up in the upload folder and
+        # found nothing: "A2: raw reads not found in the upload folder: no FastQC / fastp".
+        rr = amplicon_run(tmp / "rawreads", samples=("yee-2_S178", "yee-3_S179"))
+        up = tmp / "rawreads_upload"
+        up.mkdir()
+        for s in ("yee-2_S178", "yee-3_S179"):
+            for mate in ("R1", "R2"):
+                (up / f"{s}_{mate}.fastq.gz").write_bytes(b"@r\nACGT\n+\nIIII\n")
+        (up / "sample_manifest.json").write_text(json.dumps(
+            [{"sample": s, "file1": f"{s}_R1.fastq.gz", "file2": f"{s}_R2.fastq.gz"}
+             for s in ("yee-2_S178", "yee-3_S179")]))
+        import custom_report as CR
+        before = CR._find_reads(up, "yee-2_S178", None, rr)[0]
+        SR.main(["--results", str(rr), "--names", '{"yee-2_S178": "A2"}', "--marker", "16S",
+                 "--upload_dir", str(up)])
+        hist = json.loads((rr / "rename_history.json").read_text())
+        check("the rename records what each sample was called when its reads were uploaded",
+              hist.get("A2") == "yee-2_S178" and "yee-2_S178" not in hist, hist)
+        after = CR._find_reads(up, "A2", None, rr)[0]
+        check("the raw reads of a renamed sample are still found (the download's read QC)",
+              before is not None and after is not None and after.name == "yee-2_S178_R1.fastq.gz",
+              (before, after))
+        check("the upload's own file names are left alone, as a Run again needs them",
+              (up / "yee-2_S178_R1.fastq.gz").exists() and not list(up.glob("A2*")))
+        check("a name that was never a sample of this run finds nothing",
+              CR._find_reads(up, "ZZZ", None, rr)[0] is None)
+        # a second rename (the in-place rule asks for a name of at least 4 characters as the source)
+        SR.main(["--results", str(rr), "--names", '{"yee-3_S179": "Plate2A3"}', "--marker", "16S",
+                 "--upload_dir", str(up)])
+        SR.main(["--results", str(rr), "--names", '{"Plate2A3": "Plate9Z3"}', "--marker", "16S",
+                 "--upload_dir", str(up)])
+        hist2 = json.loads((rr / "rename_history.json").read_text())
+        check("a second rename keeps the trail back to the upload, and the first name is not kept twice",
+              hist2.get("Plate9Z3") == "yee-3_S179" and "Plate2A3" not in hist2
+              and hist2.get("A2") == "yee-2_S178"
+              and CR._find_reads(up, "Plate9Z3", None, rr)[0] is not None, hist2)
+        check("the rename's own bookkeeping is not rewritten by a later rename",
+              "yee-3_S179" in (rr / "rename_history.json").read_text())
+        # a run renamed before v2.84.2 has no history file, only the note the rename left
+        old = amplicon_run(tmp / "oldrename", samples=("A9",))
+        (old / "rename_notes.json").write_text(json.dumps({"renamed": [{"from": "yee-9_S9", "to": "A9"}]}))
+        (up / "yee-9_S9_R1.fastq.gz").write_bytes(b"@r\nACGT\n+\nIIII\n")
+        man = json.loads((up / "sample_manifest.json").read_text())
+        man.append({"sample": "yee-9_S9", "file1": "yee-9_S9_R1.fastq.gz"})
+        (up / "sample_manifest.json").write_text(json.dumps(man))
+        check("a job renamed by an older version is rescued by the note it did leave",
+              CR._find_reads(up, "A9", None, old)[0] is not None)
+
         # ── a rename that dies half-way leaves nothing hidden ─────────────
         half = amplicon_run(tmp / "half", samples=("S1xx", "S2xx"))
         (half / "1.QC" / ".__rn0__LEFTOVER").mkdir()

@@ -528,13 +528,13 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
                 else:
                     out.append(f"{s}: raw reads not found in the upload folder: no NanoPlot")
             elif engine == "pacbio":           # long single reads: NanoPlot, not FastQC
-                r1 = CR._find_reads(upload_dir, s, run.peer_names)[0]
+                r1 = CR._find_reads(upload_dir, s, run.peer_names, run.dir)[0]
                 if r1:
                     _nano([r1], sd, s, out)
                 else:
                     out.append(f"{s}: raw reads not found in the upload folder: no NanoPlot")
             else:
-                raw = CR._find_reads(upload_dir, s, run.peer_names)
+                raw = CR._find_reads(upload_dir, s, run.peer_names, run.dir)
                 r1, r2 = raw if raw else (None, None)
                 if r1:
                     fq = CR._tool(tools, "fastqc")

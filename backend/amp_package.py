@@ -147,7 +147,7 @@ def build_sample(run_dir: Path, upload_dir: Path | None, sample: str, out_dir: P
     notes = []
 
     # 1. reads: QC tools on the raw reads, filtered reads
-    raw = CR._find_reads(upload_dir, s, run.peer_names) if not emu else ()
+    raw = CR._find_reads(upload_dir, s, run.peer_names, run.dir) if not emu else ()
     filt = CR._filtered(run, s)
     reads_rel = None
     if include_reads and filt:

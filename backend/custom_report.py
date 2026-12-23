@@ -155,7 +155,28 @@ def _alias_ok(sample: str, peers) -> bool:
     return sum(1 for x in (peers or [sample]) if safe(x) == safe(sample)) <= 1
 
 
-def _find_reads(upload_dir: Path, sample: str, peers=None) -> tuple[Path | None, Path | None]:
+def was_called(run_dir, sample: str) -> str:
+    """What this sample was called when its reads were uploaded, when it has been renamed since
+    (sample_rename.py writes rename_history.json). The upload's own file names never change, so
+    this is the only way back to the raw reads of a renamed sample."""
+    try:
+        d = json.loads((Path(run_dir) / "rename_history.json").read_text(encoding="utf-8"))
+        v = d.get(sample)
+        if isinstance(v, str) and v and v != sample:
+            return v
+    except Exception:
+        pass
+    try:                 # a run renamed before this file existed: the last rename's own note
+        notes = json.loads((Path(run_dir) / "rename_notes.json").read_text(encoding="utf-8"))
+        for r in notes.get("renamed") or []:
+            if r.get("to") == sample and r.get("from") and r["from"] != sample:
+                return r["from"]
+    except Exception:
+        pass
+    return ""
+
+
+def _find_reads(upload_dir: Path, sample: str, peers=None, run_dir=None) -> tuple[Path | None, Path | None]:
     if not upload_dir or not Path(upload_dir).is_dir():
         return None, None
     try:
@@ -163,9 +184,10 @@ def _find_reads(upload_dir: Path, sample: str, peers=None) -> tuple[Path | None,
         found = read_qc.find_samples(Path(upload_dir))
     except Exception:
         found = {}
-    hits = [n for n in found if n == sample]
+    names = [sample] + ([was_called(run_dir, sample)] if run_dir else [])
+    hits = [n for n in found if n in [x for x in names if x]]
     if not hits and _alias_ok(sample, peers):
-        hits = [n for n in found if safe(n) == safe(sample)]
+        hits = [n for n in found if safe(n) in {safe(x) for x in names if x}]
         hits = hits if len(hits) == 1 else []
     for name in hits:
         fs = sorted(found[name])
@@ -880,7 +902,9 @@ def _ont_raw(run: AD.RunData, upload_dir: Path | None, s: str) -> list[Path]:
     """Raw reads of an ONT sample: the pipeline's merged file (all chunk files of the barcode),
     else every upload file the manifest maps to the sample, else a file named after it."""
     m = run.dir / "merged_reads"
-    names = [s] + ([safe(s)] if _alias_ok(s, run.peer_names) and safe(s) != s else [])
+    was = was_called(run.dir, s)
+    names = [s] + ([safe(s)] if _alias_ok(s, run.peer_names) and safe(s) != s else []) \
+        + ([was] if was else [])
     for n in names:
         for ext in (".fastq.gz", ".fq.gz", ".fastq"):
             if (m / f"{n}{ext}").exists():
@@ -890,13 +914,13 @@ def _ont_raw(run: AD.RunData, upload_dir: Path | None, s: str) -> list[Path]:
         if man.exists():
             try:
                 rows = json.loads(man.read_text())
-                fs = [Path(upload_dir) / r[k] for r in rows if r.get("sample") == s
+                fs = [Path(upload_dir) / r[k] for r in rows if r.get("sample") in names
                       for k in ("file1", "file2") if r.get(k) and (Path(upload_dir) / r[k]).exists()]
                 if fs:
                     return fs
             except Exception:
                 pass
-        r1, _ = _find_reads(upload_dir, s, run.peer_names)
+        r1, _ = _find_reads(upload_dir, s, run.peer_names, run.dir)
         if r1:
             return [r1]
     return []
@@ -933,7 +957,7 @@ def _build_one(run: AD.RunData, upload_dir: Path | None, out: Path, tools: dict,
         img = out / folder / "Images_and_Outfiles"
         for sub in ("Taxonomic profiles/outfiles", "Heatmap", "Krona plot", "Rarefaction curves"):
             (img / sub).mkdir(parents=True, exist_ok=True)
-        raw = _find_reads(upload_dir, s, run.peer_names) if run.kind != "emu" else ()
+        raw = _find_reads(upload_dir, s, run.peer_names, run.dir) if run.kind != "emu" else ()
         filt = _filtered(run, s)
         fr = out / folder / "filtered_reads"
         fr.mkdir(exist_ok=True)
@@ -996,7 +1020,7 @@ def _build_one(run: AD.RunData, upload_dir: Path | None, out: Path, tools: dict,
             else:
                 q["missing"] = True
         else:
-            r1, r2 = _find_reads(upload_dir, s, run.peer_names)
+            r1, r2 = _find_reads(upload_dir, s, run.peer_names, run.dir)
             if r1:
                 q["fastqc"] = Q.fastqc([x for x in (r1, r2) if x], work / str(i) / "fastqc", _tool(tools, "fastqc"))
                 q["fastp"] = Q.fastp_check(r1, r2, work / str(i) / "fastp", _tool(tools, "fastp"))

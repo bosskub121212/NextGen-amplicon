@@ -33,6 +33,9 @@ TEXT_EXT = {".json", ".csv", ".tsv", ".txt", ".tab", ".fasta", ".fa", ".fna", ".
             ".treefile", ".contree", ".svg", ".xml", ".html", ".htm", ".paf", ".tbl", ".md", ".gfa",
             ".phy", ".aln", ".nex", ".vcf", ".bed", ".sam", ".log_summary", ".info"}
 SKIP_DIRS = {"packages"}
+# The rename's own bookkeeping: it holds the names the samples HAD, and a later rename rewriting
+# those would lose the trail back to the upload's file names.
+SKIP_FILES = {"rename_history.json", "rename_notes.json"}
 MAX_TEXT = 3_000_000_000
 
 
@@ -108,7 +111,8 @@ def rewrite_files(root: Path, sub, log=print) -> int:
         dns[:] = [d for d in dns if not (Path(dp) == root and d in SKIP_DIRS)]
         for fn in fns:
             p = Path(dp) / fn
-            if p.suffix.lower() not in TEXT_EXT or p.is_symlink() or fn.endswith(".__rn__"):
+            if (p.suffix.lower() not in TEXT_EXT or p.is_symlink() or fn.endswith(".__rn__")
+                    or (fn in SKIP_FILES and Path(dp) == root)):
                 continue
             try:
                 if p.stat().st_size > MAX_TEXT:
@@ -383,6 +387,27 @@ def main(argv=None) -> int:
     if stale:
         print(f"  {len(stale)} picture(s) still carry the old name inside the image: "
               + ", ".join(stale[:6]) + (" …" if len(stale) > 6 else "") + " — Run again rebuilds those.")
+    # What each sample was called when the reads were uploaded. The upload's own file names are
+    # never renamed (a Run again has to find them again), so after a rename the results say A2 and
+    # the upload still says yee-2_S178: a download that rebuilds the raw-read QC, and the ONT
+    # manifest, look the sample up by name and find nothing. This is that map, kept through a
+    # second and third rename.
+    hist_f = out / "rename_history.json"
+    try:
+        hist = json.loads(hist_f.read_text(encoding="utf-8"))
+        if not isinstance(hist, dict):
+            hist = {}
+    except (OSError, ValueError):
+        hist = {}
+    for o, n in pairs:
+        was = hist.pop(o, o)
+        if was != n:
+            hist[n] = was
+    try:
+        hist_f.write_text(json.dumps(hist, indent=1, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        print(f"  [WARN] rename_history.json not written: {e}")
+
     (out / "rename_notes.json").write_text(json.dumps(
         {"renamed": [{"from": o, "to": n} for o, n in pairs], "drawn_again": drawn,
          "pictures_fixed": fixed, "not_redrawn": stale,
