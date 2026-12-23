@@ -333,8 +333,16 @@ if [[ $SERO == 1 ]]; then
     [[ -d "$CONDA_BASE/envs/ngamp-sero" ]] && { info "rebuilding incomplete ngamp-sero"; \
       "${SOLVER[@]}" env remove -y -n ngamp-sero >/dev/null 2>&1 || true; }
     info "creating ngamp-sero (sistr_cmd — a few minutes)"
-    "${SOLVER[@]}" create -y -n ngamp-sero "${CH[@]}" python=3.11 sistr_cmd \
+    "${SOLVER[@]}" create -y -n ngamp-sero "${CH[@]}" python=3.11 sistr_cmd "setuptools<81" \
       || fail "ngamp-sero create failed — Salmonella isolates will have no serovar at all"
+  fi
+  # sistr imports pkg_resources; a python 3.11 environment no longer carries setuptools by
+  # itself, so an env built before this check starts with ModuleNotFoundError. Repair it in
+  # place rather than rebuilding the ~1 GB cgMLST database.
+  if has ngamp-sero sistr && ! "$(env_bin ngamp-sero sistr)" --version >/dev/null 2>&1; then
+    info "sistr does not start — adding setuptools (pkg_resources) to ngamp-sero"
+    "${SOLVER[@]}" install -y -n ngamp-sero "${CH[@]}" "setuptools<81" \
+      || warn "setuptools could not be added to ngamp-sero"
   fi
   SS=""
   for b in SeqSero2_package.py SeqSero2_package; do has ngamp-seqsero "$b" && SS="$b"; done
