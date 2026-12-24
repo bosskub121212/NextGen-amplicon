@@ -58,6 +58,7 @@ def main():
           '_pipe_dbs = [("kraken2", _k2)]' in br)
     check("a missing or wrong index is refused at the endpoint, not in the worker thread",
           "def _shotgun_check(" in m and "_se = _shotgun_check(params)" in m)
+    _full_index()
     _ram_hint()
     _behaviour()
     check("the read-QC step for amplicons is skipped on a metagenome",
@@ -115,6 +116,25 @@ def main():
         return 1
     print("All shotgun-restored checks passed")
     return 0
+
+
+def _full_index():
+    """setup_shotgun.sh can fetch the full PlusPF index, and the archive patterns
+    do not cross-match. A capped archive pulled in as the full one would install
+    12 GB where 96 GB was asked for, and nothing downstream would notice."""
+    import re
+    s = (ROOT / "setup_shotgun.sh").read_text(encoding="utf-8")
+    check("the full PlusPF index can be asked for by name",
+          '"pluspf": r"k2_pluspf_\\d{8}"' in s)
+    pats = dict(re.findall(r'"(pluspf|pluspf_16|standard|standard_16)": r"([^"]+)"', s))
+    check("every one of the four kinds has a pattern", len(pats) == 4, sorted(pats))
+    names = {"pluspf": "k2_pluspf_20261022", "pluspf_16": "k2_pluspf_16_GB_20261022",
+             "standard": "k2_standard_20261022", "standard_16": "k2_standard_16_GB_20261022"}
+    for kind, pat in pats.items():
+        matched = [k for k, n in names.items() if re.fullmatch(pat, n)]
+        check(f"--index {kind} matches its own archive and no other", matched == [kind], matched)
+    check("the script says what to do when the index will not fit in memory",
+          "Read the index from disk" in s and "It will NOT fit in memory" in s and "SSD" in s)
 
 
 def _ram_hint():

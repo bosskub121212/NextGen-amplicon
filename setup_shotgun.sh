@@ -4,7 +4,8 @@
 #
 #    bash ~/r16s-app/setup_shotgun.sh                  # tools + Kraken2 Standard-16 + human host index
 #    bash ~/r16s-app/setup_shotgun.sh --tools-only
-#    bash ~/r16s-app/setup_shotgun.sh --index standard_16   # or pluspf_08, standard_08, standard
+#    bash ~/r16s-app/setup_shotgun.sh --index standard_16   # or pluspf_08, standard_08,
+#                                                           # pluspf (full), standard (full)
 #                                       # (the default index is pluspf_16: same size, adds fungi and protozoa)
 #    bash ~/r16s-app/setup_shotgun.sh --no-host        # skip the human index for host removal
 #    bash ~/r16s-app/setup_shotgun.sh --mags           # only the MAG tools (env ngamp-mags)
@@ -36,7 +37,17 @@
 #                 + protozoa and fungi                                     — the default since v2.80.0
 #    standard_16  the same without protozoa and fungi                      ~12 GB, needs ~16 GB RAM
 #    standard_08 / pluspf_08                                                 ~6 GB,  needs ~8 GB RAM
-#    standard     full size (most sensitive)                                ~85 GB, needs ~90 GB RAM
+#    pluspf       full size, with fungi and protozoa (most sensitive for   ~96 GB download
+#                 clinical work; the capped pluspf_16 above is the same
+#                 content with most of the k-mers thrown away)
+#    standard     full size, no fungi or protozoa                           ~91 GB download
+#
+#  A full index does not fit in the RAM of any of our servers (NGS2 has 78 GB),
+#  so a run that uses one has to tick "Read the index from disk" in the form —
+#  Kraken 2 then reads the index as it goes instead of loading it, which needs
+#  no RAM and a fast disk. The pipeline turns that on by itself when it sees
+#  the index is bigger than the memory available, so a run cannot be killed for
+#  picking the wrong one; it is only the speed that is yours to choose.
 #  The capped (16 / 8 GB) indexes keep a subset of k-mers: slightly less sensitive
 #  for rare taxa, same species calls for abundant ones.
 # =============================================================================
@@ -158,7 +169,9 @@ import sys
 k = sys.argv[1]
 m = {"standard_16": r"k2_standard_16(gb|_GB)_\d{8}", "standard_08": r"k2_standard_08(gb|_GB)_\d{8}",
      "pluspf_16": r"k2_pluspf_16(gb|_GB)_\d{8}", "pluspf_08": r"k2_pluspf_08(gb|_GB)_\d{8}",
-     "standard": r"k2_standard_\d{8}"}
+     # the full ones: 8 digits straight after the name, so these cannot match a
+     # capped archive (k2_pluspf_16_GB_20261022 has "16_GB_" in between)
+     "pluspf": r"k2_pluspf_\d{8}", "standard": r"k2_standard_\d{8}"}
 print(m.get(k, ""))
 PY
 )
@@ -200,6 +213,28 @@ d["kraken2_db"] = sys.argv[2]
 p.write_text(json.dumps(d, indent=2))
 PY
   ok "registered as kraken2_db"
+  # The number that has to fit is the index itself: Kraken 2 loads the .k2d
+  # files and little else. Saying so here, once, beats finding out when a run
+  # crawls or the kernel kills it.
+  python3 - "$DEST" <<'PY'
+import pathlib, sys
+d = pathlib.Path(sys.argv[1])
+idx = sum(f.stat().st_size for f in d.glob("*.k2d")) / 1e9
+ram = 0.0
+try:
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal:"):
+            ram = int(line.split()[1]) / 1e6
+except OSError:
+    pass
+print(f"  index {idx:.0f} GB of .k2d files; this computer has {ram:.0f} GB of RAM")
+if ram and idx + 4 > ram:
+    print("  It will NOT fit in memory. Tick \"Read the index from disk\" in the form")
+    print("  (the pipeline also turns it on by itself) and keep the index on an SSD —")
+    print("  on a spinning disk this is slow enough to not be worth running.")
+else:
+    print("  It fits in memory — leave \"Read the index from disk\" off for full speed.")
+PY
   ls "$DEST" | grep -c kmer_distrib | xargs -I{} echo "  Bracken read lengths available: {}"
 fi
 
