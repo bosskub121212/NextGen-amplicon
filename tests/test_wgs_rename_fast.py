@@ -32,7 +32,11 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="wgsren_"))
     try:
         import ont_wgs_pipeline as OW
-        ns = {"json": json, "UPLOAD_DIR": tmp, "jobs": {}}
+        # job_in() is main.py's "where are this job's uploads" resolver: a job
+        # whose files were moved to a backup drive answers somewhere else. Here
+        # every job is on the server, so it is the plain folder.
+        ns = {"json": json, "UPLOAD_DIR": tmp, "jobs": {},
+              "job_in": lambda jid: tmp / jid}
         plan_of = _plan_fn(ns)
         up = tmp / "J1"
         up.mkdir()

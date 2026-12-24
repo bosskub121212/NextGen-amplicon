@@ -410,6 +410,10 @@ def main():
     test_species_memory_fast.main()
     FAILS.extend(test_species_memory_fast.FAILS)
 
+    import test_job_archive_fast             # moving a job's files to a backup drive, and back
+    test_job_archive_fast.main()
+    FAILS.extend(test_job_archive_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

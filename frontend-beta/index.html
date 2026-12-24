@@ -149,6 +149,14 @@ button{font:inherit;color:inherit;cursor:pointer}
 .chip.err{background:var(--err-soft);color:var(--err)}
 .chip.wait{background:var(--warn-soft);color:var(--warn)}
 .chip.mk{background:var(--surface-2);color:var(--fg-2)}
+.chip.bk{background:var(--surface-2);color:var(--fg-2);border:1px solid var(--line)}
+.chip.bkgone{background:var(--warn-soft);color:var(--warn)}
+.chip.bkmov{background:var(--accent-soft);color:var(--accent)}
+.selbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;
+  border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);margin:0 0 10px}
+.selbar .grow{flex:1;min-width:120px;font-size:12px;color:var(--fg-2)}
+#archBox .note{white-space:pre-wrap}
+.jtick{width:16px;height:16px;flex:none;cursor:pointer;accent-color:var(--accent)}
 .stat{width:9px;height:9px;border-radius:50%;flex:none}
 .stat.run{background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
 .stat.done{background:var(--ok)}
@@ -389,7 +397,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .del{display:flex;flex-direction:column;gap:9px;margin-top:14px;padding:13px 14px;
   background:var(--err-soft);border:1px solid var(--err);border-radius:var(--r)}
 .del b{color:var(--err)}
-.del .what{font-size:12.5px;color:var(--fg-2);line-height:1.5}
+.del .what{font-size:12.5px;color:var(--fg-2);line-height:1.5;white-space:pre-line}
 .del .what .mono{color:var(--fg)}
 .del .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .btn.danger{border-color:var(--err);color:var(--err);background:var(--surface)}
@@ -1594,6 +1602,26 @@ svg.pm{overflow:visible}
        "error" is data, and the caller decides what it means. */
   }
 
+  /* POST with a JSON body. api() above is GET-only, and every POST in this file
+     was hand-rolled fetch with its own error handling — which meant the backend's
+     own message ("the drive cannot be reached") was dropped and the user saw a
+     bare HTTP number. This keeps the message. */
+  function post(path, body){
+    return fetch(path, {method:"POST", headers:{"Content-Type":"application/json",
+                                                "Accept":"application/json"},
+                        body: body === undefined ? null : JSON.stringify(body)})
+      .then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          /* message first, error second — every endpoint in this app puts the
+             machine code in "error" (pipeline_not_licensed) and the sentence a
+             person should read in "message" */
+          if(!r.ok) throw new Error((j && (j.message || j.error))
+                                    || ("POST " + path + " → HTTP " + r.status));
+          return j;
+        });
+      });
+  }
+
   function esc(s){
     return String(s === null || s === undefined ? "" : s)
       .replace(/[&<>"]/g, function(c){
@@ -1929,6 +1957,17 @@ svg.pm{overflow:visible}
         + 'kept in <span class="mono">~/.ngamp_wgs_refs</span>. With it, ANIb / ANIm / TETRA, the genome tree and '
         + 'reference mapping run without an internet connection. Update downloads only what is new.</div></div>'
 
+      + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Backup folder</h3>'
+        + '<span class="hint" id="stBkHint">where a job\'s files go when it is moved off this disk</span></div>'
+        + '<div style="padding:12px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+        + '<input type="text" class="mono" id="stBk" style="min-width:260px;flex:1" '
+        + 'placeholder="/mnt/i/Backup_result">'
+        + '<button class="btn" id="stBkSave">Save</button><span class="s" id="stBkMsg"></span></div>'
+        + '<div class="s" style="padding:0 14px 12px">A folder on a bigger drive, on this machine. With one set, '
+        + 'Project history gets a tick box per finished job and a button that moves those jobs there — the files '
+        + 'move, the jobs stay in the program, and their results are read straight from that folder. Leave it '
+        + 'empty to turn the feature off; nothing already moved comes back on its own.</div></div>'
+
       + '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>Housekeeping</h3>'
         + '<span class="hint">permanent — there is no trash</span></div>'
         + '<div style="padding:12px 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
@@ -1950,6 +1989,33 @@ svg.pm{overflow:visible}
         .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){
           if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); return j; }); });
     }
+
+    function loadBk(){
+      api("/archive/status").then(function(s){
+        var i = document.getElementById("stBk");
+        if(i) i.value = s.root || "";
+        var h = document.getElementById("stBkHint");
+        if(h) h.textContent = !s.configured ? "not set up"
+          : (s.reachable ? ("ready" + (s.free_gb != null ? " · " + s.free_gb + " GB free" : ""))
+                         : "set, but the folder cannot be written to right now");
+      }).catch(function(){
+        var h = document.getElementById("stBkHint");
+        if(h) h.textContent = "this backend does not have the feature yet";
+      });
+    }
+    loadBk();
+    var bkSave = document.getElementById("stBkSave");
+    if(bkSave) bkSave.addEventListener("click", function(){
+      var v = (document.getElementById("stBk").value || "").trim();
+      msg("stBkMsg", "saving…");
+      send("POST", "/archive/root", {path: v})
+        .then(function(s){
+          msg("stBkMsg", v ? (s.reachable ? "saved" : "saved, but the folder cannot be written to")
+                           : "turned off", v && !s.reachable);
+          loadBk();
+        })
+        .catch(function(e){ msg("stBkMsg", e.message || String(e), true); });
+    });
 
     function loadLic(){
       Promise.all([api("/license/status").catch(function(){ return null; }),
@@ -2151,15 +2217,53 @@ svg.pm{overflow:visible}
     return (b.started_at || 0) - (a.started_at || 0);   /* then newest first */
   }
 
+  /* ── where a job's files are ───────────────────────────────────────────
+     A job can be moved to a backup drive to free the server disk; it keeps its
+     row and its report, and job_in()/job_out() on the backend point at the new
+     place. The console's job here is to never leave the person guessing which
+     of the two a job is in, and to say when the drive is not attached — an
+     archived job whose drive is missing looks exactly like a broken one
+     otherwise. */
+  /* Only a job that has RUN can be archived: an "uploaded" job's files are what
+     a run reads, so moving them would leave a job the console still offers to
+     run and that can no longer run. Matches _ARCHIVABLE_STATUSES in main.py. */
+  var ARCHIVABLE = {completed:1, error:1, cancelled:1};
+
+  function archOf(j){ return (j && j.archive) || null; }
+
+  function archChip(a, reachable){
+    if(!a) return "";
+    if(a.state === "moving" || a.state === "restoring"){
+      var pct = a.bytes ? Math.round((a.moved_bytes || 0) * 100 / a.bytes) : 0;
+      return '<span class="chip bkmov">' + (a.state === "moving" ? "กำลังย้าย " : "กำลังกู้คืน ")
+           + pct + '%</span>';
+    }
+    if(a.state === "done")
+      return reachable === false ? '<span class="chip bkgone">Backup · ไดรฟ์ไม่พบ</span>'
+                                 : '<span class="chip bk">Backup</span>';
+    if(a.error) return '<span class="chip bkgone">ย้ายไม่สำเร็จ</span>';
+    return "";
+  }
+
+  function gbTxt(n){ return (Number(n) || 0).toFixed(n >= 10 ? 0 : 2) + " GB"; }
+
+  function archRefresh(){
+    return api("/archive/status").then(function(s){ STATE.arch = s; return s; })
+      .catch(function(){ STATE.arch = null; });
+  }
+
   function renderHistory(){
     work.innerHTML = '<div id="tsBanner"></div><div class="crumb">Project history</div>'
       + '<h2 class="ttl">Jobs on this machine</h2>'
       + '<p class="sub">Open any job for its step timeline, the log exactly as the pipeline wrote it, '
       + 'and the settings it actually ran with.</p>'
       + '<div class="panel"><div class="sechdr"><h3>Recent</h3><span class="hint" id="hSum">loading…</span></div>'
+      + '<div id="selBar"></div>'
       + '<div id="jobsBox"><div class="skel">Reading the job list…</div></div></div>'
       + '<div id="histNote"></div>';
 
+    STATE.ticked = STATE.ticked || {};
+    archRefresh().then(paintHistory);
     paintHistory();
     paintTsReminder();
     refreshJobs().then(paintHistory);
@@ -2213,11 +2317,22 @@ svg.pm{overflow:visible}
       var meta = j.step_label ? esc(j.step_label)
                : (j.status === "error" && j.error) ? esc(String(j.error).split("\n")[0])
                : esc(j.database || "—");
+      var a = archOf(j);
+      var done = a && a.state === "done";
+      var canTick = !isLive(j.status) && !done && !(a && (a.state === "moving" || a.state === "restoring"))
+                 && ARCHIVABLE[j.status] && STATE.arch && STATE.arch.configured;
       return '<div class="job" data-id="' + esc(j.job_id) + '" tabindex="0" role="button">'
+        + (canTick
+            ? '<input type="checkbox" class="jtick" data-tick="' + esc(j.job_id) + '"'
+              + (STATE.ticked[j.job_id] ? ' checked' : '')
+              + ' title="เลือกเพื่อย้ายไป backup"'
+              + ' aria-label="เลือก ' + esc(j.job_name || j.job_id) + '">'
+            : '')
         + '<span class="stat ' + kind + '"></span>'
         + '<div style="min-width:0">'
           + '<div class="nm">' + esc(j.job_name || j.job_id) + chip(j.status)
-            + '<span class="chip mk">' + esc(j.marker || "—") + '</span></div>'
+            + '<span class="chip mk">' + esc(j.marker || "—") + '</span>'
+            + archChip(a, STATE.arch && STATE.arch.reachable) + '</div>'
           + '<div class="meta">' + meta + (j.owner ? ' · ' + 'โดย ' + esc(j.owner) : '') + '</div>'
           + (kind === "run"
               ? '<div class="bar"><i style="width:' + (Number(j.progress) || 0) + '%"></i></div>'
@@ -2238,6 +2353,15 @@ svg.pm{overflow:visible}
       + '</div>';
     }).join("") + '</div>';
 
+    Array.prototype.forEach.call(box.querySelectorAll(".jtick"), function(b){
+      b.addEventListener("click", function(ev){ ev.stopPropagation(); });   /* not "open the job" */
+      b.addEventListener("change", function(){
+        if(b.checked) STATE.ticked[b.dataset.tick] = true;
+        else delete STATE.ticked[b.dataset.tick];
+        paintSelBar();
+      });
+    });
+
     Array.prototype.forEach.call(box.querySelectorAll(".jdel"), function(b){
       b.addEventListener("click", function(ev){
         ev.stopPropagation();
@@ -2254,6 +2378,72 @@ svg.pm{overflow:visible}
     });
 
     if(note) note.innerHTML = '';
+    paintSelBar();
+  }
+
+  /* The bar only appears once something is ticked: an empty toolbar on a screen
+     people use to open jobs is clutter that teaches them to ignore the bar. */
+  function paintSelBar(){
+    var bar = document.getElementById("selBar");
+    if(!bar) return;
+    var ids = Object.keys(STATE.ticked || {}).filter(function(id){
+      return STATE.jobs.some(function(j){ return j.job_id === id; });
+    });
+    if(!ids.length){ bar.innerHTML = ""; return; }
+    var st = STATE.arch || {};
+    bar.innerHTML = '<div class="selbar"><span class="grow"><b>' + ids.length + '</b> งานถูกเลือก'
+      + (st.root ? ' · ย้ายไป <span class="mono">' + esc(st.root) + '</span>' : '')
+      + (st.free_gb != null ? ' · ไดรฟ์ว่าง ' + gbTxt(st.free_gb) : '')
+      + '</span>'
+      + '<button class="btn" id="selClear" type="button">ล้างที่เลือก</button>'
+      + '<button class="btn pri" id="selArch" type="button"'
+      + (st.reachable ? '' : ' disabled title="' + esc(st.why || "ไดรฟ์ backup ติดต่อไม่ได้") + '"')
+      + '>ย้ายไป backup</button>'
+      + (st.reachable ? '' : '<div class="s" style="flex-basis:100%;color:var(--warn)">'
+          + esc(st.why || "ไดรฟ์ backup ติดต่อไม่ได้") + '</div>')
+      + '</div>';
+    document.getElementById("selClear").addEventListener("click", function(){
+      STATE.ticked = {}; paintHistory();
+    });
+    var b = document.getElementById("selArch");
+    if(b) b.addEventListener("click", function(){ archConfirm(ids); });
+  }
+
+  /* The confirmation has to carry two facts the person cannot see: how much
+     this actually frees, and that the moved copy is the only copy. */
+  function archConfirm(ids){
+    var b = document.getElementById("selArch");
+    if(b){ b.disabled = true; b.textContent = "กำลังคำนวณ…"; }
+    api("/archive/plan?job_ids=" + encodeURIComponent(ids.join(","))).then(function(p){
+      if(!p.jobs.length){
+        alert("ไม่มีงานที่ย้ายได้ในที่เลือกไว้"
+          + ((p.skipped || []).length ? "\n\n" + p.skipped.map(function(s){
+              return "• " + (s.job_name || s.job_id) + " — " + s.why; }).join("\n") : ""));
+        STATE.ticked = {}; paintHistory(); return;
+      }
+      var names = p.jobs.map(function(j){ return "• " + (j.job_name || j.job_id)
+        + " (" + gbTxt(j.gb) + ")"; }).join("\n");
+      var ok = confirm("ย้าย " + p.jobs.length + " งานไปที่\n" + p.root + "\n\n"
+        + names + "\n\nรวม " + gbTxt(p.gb) + " · " + p.files + " ไฟล์\n\n"
+        + "ไฟล์จะถูกย้าย ไม่ใช่คัดลอก — หลังย้ายแล้วสำเนาบนไดรฟ์ backup คือสำเนาเดียวที่มี\n"
+        + "งานยังเปิดดูและออก result ได้ตามปกติตราบที่ไดรฟ์ต่ออยู่\n"
+        + "ถ้าจะรันงานนี้ใหม่ ต้องกู้ไฟล์กลับมาที่เซิร์ฟเวอร์ก่อน"
+        + ((p.skipped || []).length
+            ? "\n\nข้ามไป " + p.skipped.length + " งาน: "
+              + p.skipped.map(function(s){ return (s.job_name || s.job_id) + " (" + s.why + ")"; }).join(", ")
+            : ""));
+      if(!ok){ paintSelBar(); return; }
+      return post("/jobs/archive", {job_ids: ids}).then(function(r){
+        STATE.ticked = {};
+        if(r.skipped && r.skipped.length)
+          alert("ข้ามไป " + r.skipped.length + " งาน:\n"
+            + r.skipped.map(function(s){ return "• " + s.job_id + " — " + s.why; }).join("\n"));
+        return refreshJobs().then(archRefresh).then(paintHistory);
+      });
+    }).catch(function(e){
+      alert("ย้ายไม่ได้: " + (e.message || e));
+      paintSelBar();
+    });
   }
 
   function refreshJobs(){
@@ -2267,6 +2457,81 @@ svg.pm{overflow:visible}
     }).catch(function(e){
       STATE.listErr = e.message || String(e);
     });
+  }
+
+  /* Where this job's files are, said on the job's own screen. A person who
+     opens an archived job and finds the result buttons dead needs to be told
+     which drive to attach — not left to conclude the job is broken. */
+  var ARCH_GEN = 0;          /* one live poll chain; re-entering a job cancels the old one */
+
+  function paintArch(id, gen){
+    var box = document.getElementById("archBox");
+    if(!box) return;
+    if(gen === undefined){ gen = ++ARCH_GEN; }
+    else if(gen !== ARCH_GEN){ return; }
+    api("/jobs/" + encodeURIComponent(id) + "/archive").then(function(a){
+      /* the job screen and the results screen both show this panel */
+      if(gen !== ARCH_GEN || STATE.view.id !== id) return;
+      box = document.getElementById("archBox");
+      if(!box) return;
+      if(a.where !== "backup" && a.state !== "moving" && a.state !== "restoring" && !a.error){
+        box.innerHTML = "";
+        archGrey(false);          /* restored while the page was open */
+        return;
+      }
+      if(a.state === "moving" || a.state === "restoring"){
+        var pct = a.bytes ? Math.round((a.moved_bytes || 0) * 100 / a.bytes) : 0;
+        box.innerHTML = '<div class="note"><b>'
+          + (a.state === "moving" ? "กำลังย้ายไฟล์ไป backup" : "กำลังกู้ไฟล์กลับมาที่เซิร์ฟเวอร์")
+          + ' — ' + pct + '%</b>\nอย่าปิดเครื่องระหว่างนี้ ไฟล์ต้นทางจะถูกลบก็ต่อเมื่อคัดลอกครบและตรวจแล้วเท่านั้น'
+          + '<div class="bar" style="margin-top:8px"><i style="width:' + pct + '%"></i></div></div>';
+        setTimeout(function(){ paintArch(id, gen); }, 3000);
+        return;
+      }
+      if(a.error && a.where !== "backup"){
+        box.innerHTML = '<div class="note bad"><b>ย้ายไป backup ไม่สำเร็จ</b>\n' + esc(a.error)
+          + '\nไฟล์ของงานนี้ยังอยู่บนเซิร์ฟเวอร์ครบ ไม่มีอะไรถูกลบ</div>';
+        return;
+      }
+      box.innerHTML = '<div class="note' + (a.reachable ? '' : ' bad') + '"><b>'
+        + (a.reachable ? 'ไฟล์ของงานนี้อยู่บนไดรฟ์ backup'
+                       : 'ไฟล์ของงานนี้อยู่บนไดรฟ์ backup ที่ตอนนี้ติดต่อไม่ได้') + '</b>\n'
+        + '<span class="mono">' + esc(a.path) + '</span>'
+        + (a.bytes ? '  ·  ' + gbTxt(a.bytes / 1e9) : '')
+        + (a.reachable
+            ? '\nเปิดดูผล ออก report และสร้าง package ได้ตามปกติ โปรแกรมอ่านจากไดรฟ์นี้ตรง ๆ'
+              + '\nถ้าจะ Run again ต้องกู้ไฟล์กลับมาที่เซิร์ฟเวอร์ก่อน — ปุ่มนั้นจะลบผลเดิมทิ้ง'
+            : '\n' + esc(a.why || "ต่อไดรฟ์กลับเข้าเครื่องแล้วรีเฟรชหน้านี้")
+              + '\nปุ่มที่ต้องใช้ไฟล์จะกลับมาเองเมื่อไดรฟ์กลับมา')
+        + '<div style="margin-top:9px"><button class="btn" id="archBack" type="button"'
+        + (a.reachable ? '' : ' disabled') + '>กู้ไฟล์กลับมาที่เซิร์ฟเวอร์</button></div></div>';
+      archGrey(!a.reachable);
+      var b = document.getElementById("archBack");
+      if(b) b.addEventListener("click", function(){
+        if(!confirm("คัดลอกไฟล์ของงานนี้กลับมาที่เซิร์ฟเวอร์\n\n"
+                    + "ต้องมีพื้นที่ว่างบนเซิร์ฟเวอร์พอ "
+                    + (a.bytes ? "(" + gbTxt(a.bytes / 1e9) + ")" : "") + "\n"
+                    + "สำเนาบนไดรฟ์ backup จะถูกลบเมื่อคัดลอกกลับครบแล้ว")) return;
+        b.disabled = true;
+        post("/jobs/" + encodeURIComponent(id) + "/restore")
+          .then(function(){ paintArch(id); })
+          .catch(function(e){ alert("กู้กลับไม่ได้: " + (e.message || e)); b.disabled = false; });
+      });
+    }).catch(function(){ /* an older backend has no such endpoint: show nothing */ });
+  }
+
+  /* With the drive detached, every button that reads the job's files fails with
+     a raw 404. Grey them out and let the panel above say why — a dead button
+     with an explanation beside it beats a live button that lies. */
+  function archGrey(off){
+    /* the buttons sit in the screen header, which is a SIBLING of #dBody and
+       does not exist at all on the results screen — looking inside #dBody meant
+       this greyed nothing, ever, while the panel promised the opposite */
+    Array.prototype.forEach.call(
+      work.querySelectorAll("button[data-needs-files], a[data-needs-files]"), function(el){
+        if(off){ el.setAttribute("disabled", "disabled"); el.classList.add("off"); }
+        else   { el.removeAttribute("disabled"); el.classList.remove("off"); }
+      });
   }
 
   /* ═══ job detail ═══════════════════════════════════════════════════════ */
@@ -2290,9 +2555,11 @@ svg.pm{overflow:visible}
       + '<p class="sub" id="dSub">' + chip(listed.status) + ' <span class="chip mk">'
         + esc(listed.marker || "—") + '</span></p>'
       + '</div><div class="thr" id="dActs"></div></div>'
+      + '<div id="archBox"></div>'
       + '<div id="dBody"><div class="panel"><div class="skel">Reading job detail…</div></div></div>';
 
     document.getElementById("backBtn").addEventListener("click", function(){ go({name:"history"}); });
+    paintArch(id);
 
     var built     = null;   /* the status the current shell was built for */
     var atBottom  = true;   /* follow the log only while the user is at the end of it */
@@ -2853,8 +3120,18 @@ svg.pm{overflow:visible}
                               : '<b>Delete “' + esc(U.job_name || jid) + '” permanently?</b>')
             + '<div class="what">'
             + (bits.length
-                ? 'This removes ' + bits.join(" and ") + ' from disk, and the job from the list.'
+                ? 'This removes ' + bits.join(" and ")
+                  + (U.archived ? ' from the backup drive (<span class="mono">'
+                                  + esc(U.archive_path) + '</span>)'
+                                : ' from disk')
+                  + ', and the job from the list.'
                 : 'This job has no files left on disk. Only the entry in the list goes.')
+            + (U.archived
+                ? '\nไฟล์ของงานนี้อยู่บนไดรฟ์ backup '
+                  + (SERVER.enabled
+                      ? 'จะถูกย้ายไปที่โฟลเดอร์ถังขยะบนไดรฟ์เดียวกัน (ไม่ได้คัดลอกกลับมาที่เซิร์ฟเวอร์) และถูกลบจริงเมื่อครบ 15 วัน'
+                      : 'และจะถูกลบทิ้งถาวรพร้อมกับงานนี้')
+                : "")
             + (U.upload_files
                 ? ' <br>The uploaded reads go too — if this is the only copy on this machine, '
                   + 'the job cannot be re-run afterwards.'
@@ -3155,12 +3432,14 @@ svg.pm{overflow:visible}
       + '<h2 class="ttl">' + esc(listed.job_name || id) + ' — results</h2>'
       + '<p class="sub" id="rSub">Reading the result folder…</p>'
       + '</div><div class="thr">'
-        + '<button class="btn" id="chartBtn">Customise charts</button>'
-        + '<button class="btn" id="rPdf" title="One run = full report; tick more runs for a comparison report">PDF report</button>'
-        + '<a class="btn pri" href="/results/' + encodeURIComponent(id) + '/download">Download everything (.zip)</a>'
+        + '<button class="btn" id="chartBtn" data-needs-files="1">Customise charts</button>'
+        + '<button class="btn" id="rPdf" data-needs-files="1" title="One run = full report; tick more runs for a comparison report">PDF report</button>'
+        + '<a class="btn pri" data-needs-files="1" href="/results/' + encodeURIComponent(id) + '/download">Download everything (.zip)</a>'
       + '</div></div>'
+      + '<div id="archBox"></div>'
       + '<div id="rRep"></div>'
       + '<div id="rBody"><div class="panel"><div class="skel">Loading…</div></div></div>';
+    paintArch(id);
     var cbt = document.getElementById("chartBtn");
     if(cbt) cbt.addEventListener("click", function(){ go({name:"charts", id:id}); });
     var rpd = document.getElementById("rPdf");
@@ -10287,12 +10566,8 @@ svg.pm{overflow:visible}
 
   function rerunPost(jid, params, btn, label){
     if(btn){ btn.disabled = true; btn.textContent = "Starting\u2026"; }
-    return fetch("/jobs/" + encodeURIComponent(jid) + "/reset", {method:"POST"})
-      .then(function(r){ if(!r.ok) throw new Error("reset \u2192 HTTP " + r.status);
-        return fetch("/run/" + encodeURIComponent(jid), {method:"POST",
-          headers:{"Content-Type":"application/json"}, body: JSON.stringify(params)}); })
-      .then(function(r){ return r.json().then(function(j){
-        if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); }); })
+    return post("/jobs/" + encodeURIComponent(jid) + "/reset")   /* keeps the server's wording */
+      .then(function(){ return post("/run/" + encodeURIComponent(jid), params); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
         if(btn){ btn.disabled = false; btn.textContent = label || "Run again"; }
@@ -10570,13 +10845,9 @@ svg.pm{overflow:visible}
         }
         delete params.ont_align_speed;      /* the fast Emu alignment (v2.38.0-2) is gone: a re-run is exact */
         if(btn){ btn.disabled = true; btn.textContent = "Starting…"; }
-        return fetch("/jobs/" + encodeURIComponent(jid) + "/reset", {method:"POST"});
+        return post("/jobs/" + encodeURIComponent(jid) + "/reset");
       })
-      .then(function(r){ if(!r.ok) throw new Error("reset → HTTP " + r.status);
-        return fetch("/run/" + encodeURIComponent(jid), {method:"POST",
-          headers:{"Content-Type":"application/json"}, body: JSON.stringify(params)}); })
-      .then(function(r){ return r.json().then(function(j){
-        if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); }); })
+      .then(function(){ return post("/run/" + encodeURIComponent(jid), params); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
         if(btn){ btn.disabled = false; btn.textContent = "Run again"; }
@@ -10619,14 +10890,11 @@ svg.pm{overflow:visible}
     api("/detail/" + encodeURIComponent(jid))
       .then(function(D){
         params = D.params || {};
-        return fetch("/jobs/" + encodeURIComponent(jid) + "/reset", {method:"POST"});
+        return post("/jobs/" + encodeURIComponent(jid) + "/reset");
       })
-      .then(function(r){ if(!r.ok) throw new Error("reset → HTTP " + r.status);
+      .then(function(){
         params.marker = "ONT-WGS";
-        return fetch("/run/" + encodeURIComponent(jid), {method:"POST",
-          headers:{"Content-Type":"application/json"}, body: JSON.stringify(params)}); })
-      .then(function(r){ return r.json().then(function(j){
-        if(!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status)); }); })
+        return post("/run/" + encodeURIComponent(jid), params); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
         if(btn){ btn.disabled = false;
@@ -13910,7 +14178,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.84.6";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.0";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

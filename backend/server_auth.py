@@ -219,6 +219,9 @@ def _admin_only(path: str, method: str) -> bool:
         return True
     if path == "/results/cleanup" and method.upper() == "DELETE":
         return True
+    # where archived jobs are moved to decides where every user's data ends up
+    if path == "/archive/root":
+        return True
     # the console's older update buttons: in server mode only an admin updates the server
     return path in ("/license/activate", "/license/deactivate", "/update/apply", "/update/save-token")
 

@@ -21,6 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+import shutil
 import server_auth as SA
 import server_config as SC
 import server_export as SE
@@ -160,12 +161,41 @@ def delete_job_to_trash(job_id: str, user: str, ip: str = "") -> dict:
     trash items on their drive, the job leaves the list (restored with it on cancel)."""
     with M.jobs_lock:
         record = dict(M.jobs[job_id])
+    # A job whose files were moved to the backup drive keeps them under
+    # <archive_root>/<id>/. The trash lives on the server disk, so dragging that
+    # folder into it would copy hundreds of GB back onto the disk the user had
+    # just emptied — and the upload half was not even in this list, so the raw
+    # reads stayed on the backup drive under an id with no row pointing at it.
+    # An archived job is deleted where it stands, after the same confirmation.
+    import job_archive as _ja
+    bk = _ja.job_root(job_id, record, any_state=True)
+    archive_move = None
+    if bk and bk.is_dir():
+        # NOT deleted outright: this dialog promises 15 days and a way back, and
+        # for a 200 GB archived job that promise has to hold. The trash lives on
+        # the server disk, though, so dragging the folder into it would copy
+        # everything back onto the disk the user had just emptied. Instead it is
+        # renamed into a trash folder ON THE BACKUP DRIVE — instant, no copy —
+        # and the same purge thread removes it when its 15 days are up.
+        n, b = _ja.measure(bk)
+        # the rename runs inside request_job's lock, with the record — never
+        # before it, or a failure further on leaves the folder renamed with
+        # nothing pointing at it
+        archive_move = (str(bk), lambda: _ja.to_trash(job_id, bk), b)
     dirs = []
-    for d in (Path(M.RESULTS_DIR) / job_id, Path(record.get("output_dir") or Path(M.RESULTS_DIR) / job_id),
-              Path(M.UPLOAD_DIR) / job_id):
-        if d not in dirs:
+    for d in (Path(M.RESULTS_DIR) / job_id, Path(M.UPLOAD_DIR) / job_id,
+              Path(record.get("output_dir") or Path(M.RESULTS_DIR) / job_id),
+              Path(record.get("input_dir") or Path(M.UPLOAD_DIR) / job_id)):
+        if d not in dirs and not (bk and (d == bk or bk in d.parents)):
             dirs.append(d)
-    it = S.trash.request_job(job_id, record, dirs, user)
+    try:
+        it = S.trash.request_job(job_id, record, dirs, user, archive=archive_move)
+    except Exception as e:
+        raise RuntimeError(
+            f"this job's files could not be moved to the trash: {e}. Nothing was deleted."
+        ) from e
+    if archive_move:
+        print(f"[server] the backup copy went to {it.get('archive_trash')}")
     exports = []
     for d in _export_dirs(job_id):
         try:
@@ -190,6 +220,14 @@ def purge_once() -> None:
         SL.append(S.log, "", "", "purge_auto", [it["original"]], size=it.get("size", 0))
     for it in failed:
         SL.append(S.log, "", "", "purge_failed", [it["original"]], result="error", note=it.get("error", ""))
+    # an archived job's folder was set aside on the backup drive, not copied
+    # into this trash — it is tidied on the same 15-day schedule
+    try:
+        import job_archive as _ja
+        for d in _ja.purge_trash():
+            print(f"[server purge] removed {d} from the backup drive")
+    except Exception as e:
+        print(f"[server purge] backup drive: {e}")
 
 
 def start_purge_thread(every_s: float = 6 * 3600) -> None:

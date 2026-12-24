@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from pydantic import BaseModel
 from concurrent.futures import ThreadPoolExecutor
-import subprocess, os, sys, uuid, json, threading, time, shutil, re
+import subprocess, os, sys, uuid, json, threading, time, shutil, re, queue
 from typing import Dict, List, Optional
 
 # Ensure backend/ directory is on sys.path so local modules (license, updater, etc.) can be imported
@@ -66,6 +66,19 @@ R_SCRIPTS_DIR = BASE_DIR / "r_scripts"
 JOBS_FILE     = BASE_DIR / "jobs_history.json"   # ← persistent storage
 UPLOAD_DIR.mkdir(exist_ok=True)
 RESULTS_DIR.mkdir(exist_ok=True)
+
+
+def job_in(job_id: str) -> Path:
+    """Where this job's uploaded files are. Normally uploads/<id>, but a job whose
+    files were moved to a backup drive carries 'input_dir' and lives there — see
+    job_archive.py. Every reader of a FINISHED job goes through this, which is
+    what lets an archived job still build a report."""
+    return Path((jobs.get(job_id) or {}).get("input_dir") or str(UPLOAD_DIR / job_id))
+
+
+def job_out(job_id: str) -> Path:
+    """Where this job's results are: results/<id>, or the backup drive."""
+    return Path((jobs.get(job_id) or {}).get("output_dir") or str(RESULTS_DIR / job_id))
 
 # ── Job store + thread pool ───────────────────────────────────────────────────
 jobs: dict = {}
@@ -1124,6 +1137,9 @@ def resolve_taxonomy_db(marker: str, db_path: str, db_paths_json: str = ""):
 async def run_analysis(job_id: str, params: RunParams):
     if job_id not in jobs:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
+    blocked = _archive_blocks_run(job_id)
+    if blocked:
+        return blocked
     if (params.marker or "").upper() == "POPGEN":
         _pe = _popgen_check(params)
         if _pe:
@@ -1329,9 +1345,58 @@ def _requeue_waiting() -> int:
     return n
 
 
+def _archive_reconcile_all():
+    """A move that was interrupted by a restart left the job saying "moving" for
+    ever: the console showed a progress bar that never advanced, archiving
+    refused ("already being moved") and restoring refused ("already on the
+    server"). On start-up, look at the disk and write down where each unsettled
+    job's files actually are."""
+    try:
+        import job_archive as _ja
+    except Exception:
+        return
+    changed = False
+    for jid, j in list(jobs.items()):
+        try:
+            r = _ja.reconcile(jid, j, UPLOAD_DIR / jid, RESULTS_DIR / jid)
+        except Exception as e:
+            print(f"[archive] could not work out where {jid} is: {e}")
+            continue
+        if not r:
+            continue
+        with jobs_lock:
+            j = jobs.get(jid)
+            if not j:
+                continue
+            if r.get("clear_dirs"):
+                j.pop("input_dir", None)
+                j.pop("output_dir", None)
+            if r.get("uploads"):
+                j["input_dir"] = r["uploads"]
+            if r.get("results"):
+                j["output_dir"] = r["results"]
+            a = dict(j.get("archive") or {})
+            a.update({"state": r["state"], "error": r.get("error", "")})
+            if r.get("root"):
+                a["root"] = r["root"]
+            j["archive"] = a
+            changed = True
+        print(f"[archive] {jid}: the move did not finish — files are on the {r['where']}")
+    if changed:
+        with jobs_lock:
+            save_jobs()
+    for d in _ja.partials(keep_ids=set(jobs)):
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+            print(f"[archive] removed the leftovers of an interrupted move: {d}")
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 def _startup_requeue():
     _requeue_waiting()
+    _archive_reconcile_all()
     _srv.start_purge_thread()          # server mode: trash items older than 15 days
 
 
@@ -2653,6 +2718,7 @@ def list_jobs():
             "started_at": j.get("started_at"),
             "finished_at": j.get("finished_at"),
             "owner":      j.get("owner", ""),
+            "archive":    j.get("archive") or None,
         })
     return {"jobs": summary, "max_workers": MAX_WORKERS}
 
@@ -2690,6 +2756,12 @@ def checkpoint_continue(job_id: str):
 def checkpoint_abort(job_id: str):
     if job_id not in jobs:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
+    # only a job actually paused at a checkpoint: this had no status check at
+    # all, so on a finished job it wrote a signal file into the result folder
+    # (the backup drive, for an archived job) and relabelled it "cancelled"
+    if jobs[job_id].get("status") != "waiting_checkpoint":
+        return JSONResponse(status_code=400, content={"error":
+            f"This job is not paused at a checkpoint (it is '{jobs[job_id].get('status')}')"})
     output_dir = jobs[job_id].get("output_dir", "")
     if output_dir:
         signal_file = Path(output_dir) / "checkpoint_signal"
@@ -2721,14 +2793,17 @@ def resume_job(job_id: str):
     j = jobs.get(job_id)
     if not j:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
+    blocked = _archive_blocks_run(job_id)
+    if blocked:
+        return blocked
     if j.get("status") not in ("error", "cancelled"):
         return JSONResponse(status_code=400, content={
             "error": f"Only a run that stopped can be resumed (this one is '{j.get('status')}')"})
     params_d = dict(j.get("params") or {})
     if (params_d.get("marker") or j.get("marker") or "").upper() not in RESUMABLE_MARKERS:
         return JSONResponse(status_code=400, content={"error": "Resume is available for ONT 16S runs"})
-    out_dir = RESULTS_DIR / job_id
-    if not (UPLOAD_DIR / job_id).is_dir():
+    out_dir = job_out(job_id)
+    if not job_in(job_id).is_dir():
         return JSONResponse(status_code=400, content={"error": "The input files of this job are gone"})
     try:
         params = RunParams(**params_d)
@@ -2762,6 +2837,16 @@ def reset_job(job_id: str):
     if j.get("status") not in allowed:
         return JSONResponse(status_code=400,
                             content={"error": f"Cannot reset a job with status '{j.get('status')}'"})
+
+    # A job whose files were moved to the backup drive has its output_dir
+    # pointing THERE, and the rmtree below would delete the only copy of its
+    # results — on a button whose warning says only that the current results are
+    # replaced. The re-run would then read an empty uploads folder and produce
+    # nothing, so there is no version of this that works: bring the job back
+    # first and say so.
+    blocked = _archive_blocks_run(job_id)
+    if blocked:
+        return blocked
 
     # Write abort signal if pipeline is still waiting at checkpoint
     output_dir = j.get("output_dir", "")
@@ -2945,7 +3030,7 @@ _JOB_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
 def _custom_out(job_id: str) -> Path:
     j = jobs.get(job_id) or {}
-    return Path(j.get("output_dir") or str(RESULTS_DIR / job_id))
+    return job_out(job_id)
 
 
 def _custom_name(job_id: str) -> str:
@@ -3041,6 +3126,9 @@ def custom_report_samples(job_id: str):
 
 @app.post("/custom_report/{job_id}")
 def start_custom_report(job_id: str, req: Optional[CustomReportRequest] = None):
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
     req = req or CustomReportRequest()
     out_dir, err = _custom_check(job_id)
     if err:
@@ -3078,7 +3166,7 @@ def start_custom_report(job_id: str, req: Optional[CustomReportRequest] = None):
             import custom_report as _cr
             dest = out_dir / "customer_report"
             shutil.rmtree(dest, ignore_errors=True)
-            res = _cr.build(out_dir, UPLOAD_DIR / job_id, dest, job_label=name, samples=want["samples"],
+            res = _cr.build(out_dir, job_in(job_id), dest, job_label=name, samples=want["samples"],
                             split=want["split"])
             CUSTOM_REPORTS[job_id].update({"status": "done", "zip": res.get("zip"),
                                            "warnings": [v for k, v in res.items() if k.endswith("_error")]})
@@ -3154,6 +3242,9 @@ def _task_runner(t: dict, work, seq: float, light: bool = False):
 def _submit_task(job_id: str, kind: str, label: str, work, request=None, light: bool = False):
     """Queue an add-on task; the same request while it waits/runs returns the running one,
     a different one → 409."""
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy                     # the mover is about to copy this folder
     tid = f"{job_id}~{kind}"
     with TASKS_LOCK:
         cur = TASKS.get(tid)
@@ -3362,7 +3453,7 @@ def popgen_references():
 def _popgen_out(job_id: str):
     if not _JOB_ID_RE.fullmatch(job_id) or job_id not in jobs:
         return None
-    return Path(jobs[job_id].get("output_dir", str(RESULTS_DIR / job_id)))
+    return job_out(job_id)
 
 
 @app.get("/popgen/{job_id}/report.{ext}")
@@ -3399,7 +3490,7 @@ def wgs_readtax_status(job_id: str):
     if err:
         return err
     t = TASKS.get(f"{job_id}~readtax")
-    work = UPLOAD_DIR / job_id / "_wgs_work"
+    work = job_in(job_id) / "_wgs_work"
     rows = []
     for sd in sorted((out / "samples").iterdir()) if (out / "samples").is_dir() else []:
         if not sd.is_dir():
@@ -3432,7 +3523,7 @@ def wgs_readtax_start(job_id: str, req: Optional[ReadtaxRequest] = None):
     if bad or not want:
         return JSONResponse(status_code=400, content={"error": f"not in this run: {', '.join(bad)}" if bad
                                                       else "pick at least one sample"})
-    work = UPLOAD_DIR / job_id / "_wgs_work"
+    work = job_in(job_id) / "_wgs_work"
     gone = [s for s in want if not ((work / s / "reads.filtered.fastq.gz").exists()
                                     or (work / s / "short" / "R1.trim.fastq.gz").exists())]
     if len(gone) == len(want):
@@ -3524,7 +3615,7 @@ def wgs_remap_status(job_id: str):
         res = json.loads((out / "wgs_results.json").read_text())
     except Exception:
         res = []
-    work = UPLOAD_DIR / job_id / "_wgs_work"
+    work = job_in(job_id) / "_wgs_work"
     try:
         last = json.loads((out / "remap_status.json").read_text())
     except Exception:
@@ -3588,7 +3679,7 @@ def wgs_remap_start(job_id: str, req: Optional[RemapRequest] = None):
     p = (jobs.get(job_id) or {}).get("params") or {}
     threads = int(p.get("nThreads") or 8)
     script = Path(__file__).resolve().parent / "wgs_remap.py"
-    work = UPLOAD_DIR / job_id / "_wgs_work"
+    work = job_in(job_id) / "_wgs_work"
 
     def _work(t):
         cmd = [sys.executable, script, "--results", out, "--work_dir", work, "--threads", threads,
@@ -3619,7 +3710,7 @@ def _wgs_rename_plan(job_id: str, names: dict) -> dict:
     p = dict((jobs.get(job_id) or {}).get("params") or {})
     if (p.get("marker") or "").upper() != "ONT-WGS":
         return {"error": "only ONT-WGS jobs"}
-    inp = UPLOAD_DIR / job_id
+    inp = job_in(job_id)
     if not inp.is_dir():
         return {"error": "the upload folder of this job is gone — run it again from the files"}
     itype = p.get("wgs_input_type") or "auto"
@@ -3674,7 +3765,7 @@ def wgs_samples(job_id: str):
     except Exception:
         res = []
     return {"samples": [r.get("sample") for r in res if r.get("sample")],
-            "upload_kept": (UPLOAD_DIR / job_id).is_dir()}
+            "upload_kept": job_in(job_id).is_dir()}
 
 
 @app.post("/wgs/{job_id}/rename")
@@ -3712,7 +3803,7 @@ def _wgs_relabel(job_id: str, out: Path, names: dict):
     if bad:
         return JSONResponse(status_code=400, content={"error": f"'{bad[0]}' would be shortened by the upload's naming "
                                                                "rule (a leading 'sample_') — pick another name"})
-    inp = UPLOAD_DIR / job_id
+    inp = job_in(job_id)
     plan = _wgs_rename_plan(job_id, dict(pairs)) if inp.is_dir() else {"error": "upload folder gone"}
     if "error" not in plan and sorted(plan["expect"]) != sorted(dict(pairs).get(x, x) for x in samples):
         plan = {"error": "the upload groups into other samples than the results hold"}
@@ -3822,7 +3913,7 @@ async def jobs_rename(job_id: str, req: RenameRequest):
             meta = str(out / "metadata.csv") if (out / "metadata.csv").is_file() else ""
         script = Path(__file__).resolve().parent / "sample_rename.py"
         names_json = json.dumps(dict(pairs), ensure_ascii=False)
-        inp = UPLOAD_DIR / job_id
+        inp = job_in(job_id)
 
         work = {"longpcr": "_lpcr_work", "popgen": "_popgen_work", "wgs": "_wgs_work"}.get(family, "")
         work_dir = inp / work if work and (inp / work).is_dir() else None
@@ -3890,7 +3981,7 @@ async def _wgs_rename(job_id: str, req: WgsRenameRequest):
     if "error" in plan:
         return JSONResponse(status_code=400, content={"error": plan["error"]})
     p, pairs = plan["params"], plan["pairs"]
-    inp = UPLOAD_DIR / job_id
+    inp = job_in(job_id)
     man = inp / "sample_manifest.json"
     man_old = man.read_text() if man.exists() else None
 
@@ -4252,7 +4343,7 @@ def packages_start(job_id: str, req: Optional[PackageRequest] = None):
             if t.get("status") == "cancelled":
                 raise RuntimeError("cancelled")
         try:
-            man = P.build(out, UPLOAD_DIR / job_id, kind, want, req.split, dest, job_label=label,
+            man = P.build(out, job_in(job_id), kind, want, req.split, dest, job_label=label,
                           include_reads=req.include_reads, progress=prog,
                           ncbi_names=bool(req.ncbi_names and (out / "ncbi_unassigned.tsv").exists()),
                           combined=bool(req.combined and kind == "amplicon"))
@@ -4697,8 +4788,8 @@ def _job_disk_usage(job_id: str) -> dict:
     """
     info = {"results_files": 0, "results_mb": 0.0,
             "upload_files": 0, "upload_mb": 0.0}
-    for folder, nkey, mkey in ((RESULTS_DIR / job_id, "results_files", "results_mb"),
-                               (UPLOAD_DIR / job_id,  "upload_files",  "upload_mb")):
+    for folder, nkey, mkey in ((job_out(job_id), "results_files", "results_mb"),
+                               (job_in(job_id),  "upload_files",  "upload_mb")):
         if not folder.exists():
             continue
         n = 0
@@ -4717,14 +4808,400 @@ def _job_disk_usage(job_id: str) -> dict:
     return info
 
 def _delete_job_files(job_id: str):
-    """Delete upload folder and results folder for a job (best-effort)."""
-    for folder in (UPLOAD_DIR / job_id, RESULTS_DIR / job_id):
+    """Delete upload folder and results folder for a job (best-effort).
+
+    An archived job's files are on the backup drive, so that is what has to go:
+    deleting only the (empty) server folders would drop the row from the history
+    and leave hundreds of GB on the backup drive under an id nobody can map back
+    to a job."""
+    import job_archive as _ja
+    j = jobs.get(job_id) or {}
+    bk = _ja.job_root(job_id, j)
+    if bk and bk.is_dir():
+        try:
+            shutil.rmtree(bk)
+            print(f"[delete] Removed the backup copy {bk}")
+        except Exception as e:
+            print(f"[delete] Could not remove the backup copy {bk}: {e}")
+    for folder in (job_in(job_id), job_out(job_id), UPLOAD_DIR / job_id, RESULTS_DIR / job_id):
         if folder.exists():
             try:
                 shutil.rmtree(folder)
                 print(f"[delete] Removed {folder}")
             except Exception as e:
                 print(f"[delete] Could not remove {folder}: {e}")
+
+# ── 7c. Move a finished job's files to a backup drive ─────────────────────────
+# The whole job (uploads and results) goes to archive_root/<job_id>/, the job
+# keeps its row, and job_in()/job_out() point at the new place so a report can
+# still be opened and rebuilt from there. One mover at a time: ticking ten jobs
+# queues ten moves rather than starting ten copies across one drive.
+# Design: docs/superpowers/specs/2026-12-24-job-archive-design.md
+import job_archive as _ja
+
+_ARCHIVE_Q: "queue.Queue[tuple[str, str]]" = queue.Queue()
+_ARCHIVE_THREAD = None
+_ARCHIVE_LOCK = threading.Lock()
+
+
+def _archive_set(job_id: str, save: bool = True, **kw):
+    """Update a job's archive record. save=False for progress: save_jobs()
+    serialises the WHOLE history, and twice a second for the hours a 200 GB copy
+    takes is tens of GB written to the disk this feature exists to empty, plus
+    that much lock contention against every console poll."""
+    with jobs_lock:
+        j = jobs.get(job_id)
+        if not j:
+            return
+        a = dict(j.get("archive") or {})
+        a.update(kw)
+        j["archive"] = a
+        if save:
+            save_jobs()
+
+
+def _archive_worker():
+    while True:
+        job_id, what = _ARCHIVE_Q.get()
+        try:
+            j = jobs.get(job_id)
+            if not j:
+                continue
+            last = [0.0, 0.0]
+
+            def prog(done, total, files):
+                # in memory twice a second (the console polls it), on disk once
+                # a minute — enough that a crash does not lose the whole story,
+                # cheap enough not to rewrite the history 60 times a minute
+                now = time.time()
+                if now - last[0] < 0.5 and done < total:
+                    return
+                to_disk = now - last[1] > 60 or done >= total
+                if to_disk:
+                    last[1] = now
+                last[0] = now
+                _archive_set(job_id, save=to_disk, moved_bytes=done, bytes=total, files=files)
+
+            if what == "archive":
+                _archive_set(job_id, state="moving", root=str(_ja.root() or ""),
+                             moved_bytes=0, error="")
+                res = _ja.move_job(job_id, j, job_in(job_id), job_out(job_id), progress=prog)
+                with jobs_lock:
+                    jobs[job_id]["input_dir"]  = res["uploads"]
+                    jobs[job_id]["output_dir"] = res["results"]
+                    jobs[job_id]["archive"] = {"state": "done", "root": str(_ja.root() or ""),
+                                               "at": time.time(), "files": res["files"],
+                                               "bytes": res["bytes"], "moved_bytes": res["bytes"]}
+                    save_jobs()
+                print(f"[archive] {job_id} moved to {res['results']}")
+            else:
+                _archive_set(job_id, state="restoring", error="")
+                res = _ja.restore_job(job_id, j, UPLOAD_DIR / job_id, RESULTS_DIR / job_id,
+                                      progress=prog)
+                with jobs_lock:
+                    jobs[job_id].pop("input_dir", None)
+                    jobs[job_id].pop("output_dir", None)
+                    jobs[job_id].pop("archive", None)
+                    save_jobs()
+                print(f"[archive] {job_id} restored to the server")
+        except Exception as e:
+            # Nothing was deleted: move_job/restore_job only delete after a
+            # verified copy. Where the files are is decided by looking at the
+            # disk, never by what the request was trying to do — a second
+            # archive attempt that fails because the destination already exists
+            # used to mark a finished archive "on the server" while its files
+            # were only on the backup drive, which wedged the job for good.
+            print(f"[archive] {job_id} failed: {e}")
+            j = jobs.get(job_id) or {}
+            bk = _ja.job_root(job_id, j, any_state=True)
+            # "a folder exists over there" is not evidence that THIS job was
+            # archived: a second attempt that fails because the destination
+            # already exists would otherwise mark the job Backup while its
+            # complete server copy is untouched, telling the user 200 GB was
+            # freed when nothing was.
+            whole = _ja.is_complete_archive(bk, job_id)
+            server_has = any(d.is_dir() and any(d.iterdir())
+                             for d in (UPLOAD_DIR / job_id, RESULTS_DIR / job_id))
+            if what == "restore" and whole:
+                # A restore that stopped part way: the backup copy is complete
+                # (it is removed only as the last step), so the job stays
+                # archived and whatever reached the server is swept up — it is
+                # a duplicate, and leaving it would both waste the space the
+                # restore was meant to use and block the next attempt.
+                for d in (UPLOAD_DIR / job_id, RESULTS_DIR / job_id):
+                    shutil.rmtree(d, ignore_errors=True)
+                server_has = False
+            still_there = whole and not server_has
+            if still_there:
+                with jobs_lock:
+                    if job_id in jobs:
+                        jobs[job_id]["input_dir"]  = str(bk / "uploads")
+                        jobs[job_id]["output_dir"] = str(bk / "results")
+                        save_jobs()
+                _archive_set(job_id, state="done", error=str(e)[:300])
+            else:
+                # The files are on the server (or half of them are, after a
+                # failed restore). Clear the pointers with the state, or the job
+                # says "on the server" while input_dir/output_dir still name the
+                # backup drive — readable, but un-archivable, un-restorable and
+                # invisible to the orphan sweep.
+                with jobs_lock:
+                    if job_id in jobs:
+                        jobs[job_id].pop("input_dir", None)
+                        jobs[job_id].pop("output_dir", None)
+                        save_jobs()
+                _archive_set(job_id, state="", error=str(e)[:300])
+        finally:
+            _ARCHIVE_Q.task_done()
+
+
+def _archive_start():
+    global _ARCHIVE_THREAD
+    with _ARCHIVE_LOCK:
+        if _ARCHIVE_THREAD is None or not _ARCHIVE_THREAD.is_alive():
+            _ARCHIVE_THREAD = threading.Thread(target=_archive_worker, daemon=True)
+            _ARCHIVE_THREAD.start()
+
+
+# A job worth archiving is one that has run. An "uploaded" job's only purpose is
+# to be run, and the run reads the server's upload folder — archiving it would
+# make it permanently unrunnable while the console still offers the run button.
+_ARCHIVABLE_STATUSES = ("completed", "error", "cancelled")
+
+
+def _archive_busy_block(job_id: str):
+    """A JSONResponse when the job's files are being moved, else None. The guard
+    the other way round: _job_task_running stops a move while work is in flight,
+    and this stops work being started on a folder the mover is about to copy —
+    a write that lands mid-copy fails verification and throws away the whole
+    move, reported to the user as if the disk were faulty."""
+    import job_archive as _ja
+    if _ja.is_busy(jobs.get(job_id) or {}):
+        return JSONResponse(status_code=409, content={"error":
+            "This job's files are being moved to the backup drive right now. "
+            "Try again when that has finished."})
+    return None
+
+
+def _archive_blocks_run(job_id: str):
+    """A JSONResponse when this job must not be run, re-run or reset, else None.
+
+    A job whose files are on the backup drive has its input_dir and output_dir
+    pointing THERE. Running it would read an empty upload folder on the server,
+    write its results to the server, and — through reset — delete the only copy
+    of the old results. Every entry point has to ask: /run, /jobs/{id}/resume
+    and /jobs/{id}/reset, not just the one that happened to be found first."""
+    import job_archive as _ja
+    j = jobs.get(job_id) or {}
+    if _ja.is_archived(j):
+        return JSONResponse(status_code=400, content={"error":
+            "The files of this job are on the backup drive. Bring them back to the server "
+            "first (the job page has the button) — running it from here would read an empty "
+            "folder and could delete the only copy of its results."})
+    if _ja.is_busy(j):
+        return JSONResponse(status_code=400, content={"error":
+            "This job's files are being moved right now. Wait for that to finish."})
+    return None
+
+
+def _same_disk(p: Path) -> bool:
+    """A root on the same filesystem as the results folder frees nothing — and on
+    WSL that is exactly what an unmounted drive looks like, so this is also what
+    stops a job being 'archived' into an empty mount point on the server disk."""
+    try:
+        return p.stat().st_dev == RESULTS_DIR.stat().st_dev
+    except OSError:
+        return False
+
+
+def _job_task_running(job_id: str) -> bool:
+    """A package build or customer report in flight writes into the job's result
+    folder. Moving it out from under that is how a half-written zip happens."""
+    for tid, t in list(TASKS.items()):
+        if str(tid).split("~")[0] == job_id and t.get("status") in ("running", "queued"):
+            return True
+    if (CUSTOM_REPORTS.get(job_id) or {}).get("status") == "running":
+        return True
+    # /results/{id}/render_r runs Rscript for minutes in a bare thread, writing
+    # into the job's own result folder
+    r = (R_RENDER.get(job_id) or {}) if isinstance(globals().get("R_RENDER"), dict) else {}
+    return str(r.get("state") or r.get("status") or "") == "running"
+
+
+class ArchiveRequest(BaseModel):
+    job_ids: List[str]
+
+
+class ArchiveRootRequest(BaseModel):
+    path: str
+
+
+@app.get("/archive/status")
+def archive_status():
+    """Is a backup drive set up, is it reachable, and how much room is on it."""
+    st = _ja.status()
+    st["busy"] = [jid for jid, j in jobs.items() if _ja.is_busy(j)]
+    return st
+
+
+@app.post("/archive/root")
+def archive_set_root(req: ArchiveRootRequest):
+    """Where archived jobs go. Empty turns the feature off (nothing moves back)."""
+    path = (req.path or "").strip()
+    if path:
+        # resolve first and store the resolved path: a relative root is read
+        # against whatever folder the backend happens to start in next time, and
+        # it is copied into every archived job's record. Validate before
+        # creating, so a refused path does not leave a folder behind.
+        try:
+            p = Path(path).expanduser()
+            if not p.is_absolute():
+                p = (Path.cwd() / p)
+            p = p.resolve()
+        except Exception as e:
+            return JSONResponse(status_code=400,
+                                content={"error": f"cannot use {path}: {e}"})
+        # p.parent == p is only "/" here; a drive on this machine is /mnt/i,
+        # whose parent is /mnt — and the whole drive is not ours to keep a
+        # marker, a trash folder and a cleanup sweep in
+        if p.parent == p or os.path.ismount(p) or p.parent == Path("/mnt"):
+            return JSONResponse(status_code=400, content={"error":
+                f"{p} is a whole drive — make a folder on it (for example "
+                f"{p / 'Backup_result'}) and use that instead"})
+        if p == BASE_DIR.resolve() or BASE_DIR.resolve() in p.parents:
+            return JSONResponse(status_code=400, content={"error":
+                f"{p} is inside the program's own folder — pick a folder on another drive"})
+        probe = p
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        if _same_disk(probe):
+            return JSONResponse(status_code=400, content={"error":
+                f"{p} is on the same disk as the results folder, so moving a job there would "
+                "free nothing. If this is meant to be a separate drive, it is not mounted right "
+                "now — mount it first, or the files would be written to the folder the mount "
+                "point hides."})
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            return JSONResponse(status_code=400,
+                                content={"error": f"cannot use {p}: {e}"})
+        if not os.access(p, os.W_OK):
+            return JSONResponse(status_code=400,
+                                content={"error": f"{p} cannot be written to"})
+        if _same_disk(p):
+            return JSONResponse(status_code=400, content={"error":
+                f"{p} is on the same disk as the results folder, so moving a job there would "
+                "free nothing. If this is meant to be a separate drive, it is not mounted "
+                "right now — mount it first."})
+        path = str(p)
+    _ja.set_root(path)
+    return _ja.status()
+
+
+@app.get("/archive/plan")
+def archive_plan(job_ids: str = ""):
+    """What ticking these jobs would move — files and GB, for the confirmation."""
+    out, files, total = [], 0, 0
+    skip = []
+    for jid in [s for s in job_ids.split(",") if s]:
+        j = jobs.get(jid)
+        if not j:
+            continue
+        n, b = _ja.measure(job_in(jid), job_out(jid))
+        # a job already on the backup drive frees nothing: measuring it there
+        # and adding it to the total promised space that was never coming back
+        done = _ja.is_archived(j) or _ja.is_busy(j)
+        movable = j.get("status") in _ARCHIVABLE_STATUSES and j.get("status") not in _LIVE_STATUSES
+        if done or not movable:
+            skip.append({"job_id": jid, "job_name": j.get("job_name", ""),
+                         "why": "already on the backup drive" if done
+                                else "has not been run yet"})
+            continue
+        files += n
+        total += b
+        out.append({"job_id": jid, "job_name": j.get("job_name", ""), "files": n,
+                    "gb": round(b / 1e9, 2), "archived": False,
+                    "status": j.get("status")})
+    return {"jobs": out, "skipped": skip, "files": files, "gb": round(total / 1e9, 2),
+            "root": str(_ja.root() or ""), "reachable": _ja.reachable(),
+            "why": "" if _ja.reachable() else _ja.why_unreachable()}
+
+
+@app.post("/jobs/archive")
+def archive_jobs(req: ArchiveRequest):
+    """Queue these finished jobs to have their files moved to the backup drive."""
+    if not _ja.root():
+        return JSONResponse(status_code=400, content={
+            "error": "No backup folder is set up. Settings → Backup folder."})
+    if not _ja.reachable():
+        return JSONResponse(status_code=400, content={
+            "error": "Cannot move anything: " + _ja.why_unreachable()})
+    queued, skipped = [], []
+    # The check and the claim are one step, under the lock: two tabs (or a
+    # double click) both passed the is_busy() test a moment apart, both queued,
+    # and the second move then failed on a destination that already existed.
+    for jid in req.job_ids:
+        with jobs_lock:
+            j = jobs.get(jid)
+            why = None
+            if not j:
+                why = "not found"
+            elif j.get("status") in _LIVE_STATUSES:
+                why = "the job is still running"
+            elif j.get("status") not in _ARCHIVABLE_STATUSES:
+                why = "this job has not been run yet — there is nothing to archive"
+            elif _ja.is_archived(j):
+                why = "already on the backup drive"
+            elif _ja.is_busy(j):
+                why = "already being moved"
+            elif _job_task_running(jid):
+                why = "a report or package is being built for this job right now"
+            if why:
+                skipped.append({"job_id": jid, "why": why})
+                continue
+            a = dict(j.get("archive") or {})
+            a.update({"state": "moving", "moved_bytes": 0, "error": "",
+                      "root": str(_ja.root() or "")})
+            j["archive"] = a
+        _ARCHIVE_Q.put((jid, "archive"))
+        queued.append(jid)
+    if queued:
+        with jobs_lock:
+            save_jobs()                      # once for the batch, not once per job
+        _archive_start()
+    return {"queued": queued, "skipped": skipped}
+
+
+@app.post("/jobs/{job_id}/restore")
+def restore_job(job_id: str):
+    """Bring an archived job's files back to the server."""
+    j = jobs.get(job_id)
+    if not j:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    if not _ja.is_archived(j):
+        return JSONResponse(status_code=400, content={"error": "This job is already on the server"})
+    if not _ja.reachable():
+        return JSONResponse(status_code=400, content={
+            "error": "Cannot bring it back: " + _ja.why_unreachable()})
+    _archive_set(job_id, state="restoring", moved_bytes=0, error="")
+    _ARCHIVE_Q.put((job_id, "restore"))
+    _archive_start()
+    return {"job_id": job_id, "state": "restoring"}
+
+
+@app.get("/jobs/{job_id}/archive")
+def job_archive_state(job_id: str):
+    """Where this job's files are, for the badge and the progress line."""
+    j = jobs.get(job_id)
+    if not j:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    a = dict(j.get("archive") or {})
+    a["where"] = "backup" if _ja.is_archived(j) else "server"
+    a["reachable"] = _ja.reachable() if a["where"] == "backup" else True
+    a["why"] = "" if a["reachable"] else _ja.why_unreachable()
+    a["path"] = str(_ja.job_root(job_id, j, any_state=True) or "")
+    return a
+
 
 # ── 8. Delete single job from history ─────────────────────────────────────────
 # Statuses where the job is still the executor's business. "running" was the
@@ -4744,6 +5221,11 @@ def history_usage(job_id: str):
     info["job_name"]  = jobs[job_id].get("job_name", "")
     info["status"]    = st
     info["deletable"] = st not in _LIVE_STATUSES
+    # the counts above are of the backup drive for an archived job, so the
+    # dialog has to say which disk "from disk" means
+    import job_archive as _ja
+    info["archived"] = _ja.is_archived(jobs[job_id])
+    info["archive_path"] = str(_ja.job_root(job_id, jobs[job_id]) or "")
     return info
 
 @app.delete("/history/{job_id}")
@@ -4764,7 +5246,12 @@ def delete_history(job_id: str):
         })
     removed = _job_disk_usage(job_id)
     if _srv.server_on():                           # server mode: 15-day trash, not rmtree
-        it = _srv.delete_job_to_trash(job_id, _srv_auth.current_user_name() or "")
+        try:
+            it = _srv.delete_job_to_trash(job_id, _srv_auth.current_user_name() or "")
+        except Exception as e:
+            # the message says what happened and that nothing was lost; raised,
+            # it would reach the console as a 500 with no body to read
+            return JSONResponse(status_code=400, content={"error": str(e)})
         return {"deleted": job_id, "removed": removed, "trash": it["id"], "purge_at": it["purge_at"]}
     _delete_job_files(job_id)
     with jobs_lock:
@@ -4779,9 +5266,17 @@ def clear_history():
         with jobs_lock:
             to_del = [jid for jid, j in jobs.items()
                       if j.get("status") in ("completed", "cancelled", "error", "uploaded")]
+        done, failed = [], []
         for jid in to_del:
-            _srv.delete_job_to_trash(jid, _srv_auth.current_user_name() or "")
-        return {"cleared": len(to_del), "trash": True}
+            try:
+                _srv.delete_job_to_trash(jid, _srv_auth.current_user_name() or "")
+                done.append(jid)
+            except Exception as e:
+                # one job that cannot be trashed (its backup drive is away) must
+                # not abandon the rest half way through with a 500
+                failed.append({"job_id": jid, "job_name": (jobs.get(jid) or {}).get("job_name", ""),
+                               "why": str(e)})
+        return {"cleared": len(done), "trash": True, "failed": failed}
     with jobs_lock:
         # Same rule as the single delete: anything the executor still owns is
         # left alone. Listing the safe statuses rather than excluding the live
@@ -4813,6 +5308,24 @@ def cleanup_orphan_results():
                 except Exception as e:
                     errors.append(str(e))
                     print(f"[cleanup] Could not remove {subfolder}: {e}")
+    # The backup drive collects orphans of its own: a job folder whose row is
+    # gone, and the debris of a move that was interrupted. Nothing else ever
+    # looks there, so they would sit on that drive for good.
+    # The backup drive is a folder the USER chose, on a drive that holds their
+    # other work. The old sweep deleted every folder there whose name was not a
+    # job id, which on a drive root would take $RECYCLE.BIN and the lab's own
+    # folders with it — permanently, behind a confirmation that says only
+    # "result / upload folders". So: only what this app demonstrably wrote —
+    # a folder carrying the job.json an archive always has, and the debris of
+    # an interrupted move.
+    import job_archive as _ja
+    for d in _ja.orphans(known_ids):
+        try:
+            shutil.rmtree(d)
+            removed.append(str(d))
+            print(f"[cleanup] Removed orphan on the backup drive: {d}")
+        except Exception as e:
+            errors.append(str(e))
     return {"removed": len(removed), "paths": removed, "errors": errors}
 
 # -- 9c. Database paths -------------------------------------------------------
@@ -4821,7 +5334,7 @@ def read_quality(job_id: str, primer_f: str = "", primer_r: str = "", expected_l
     """Read quality of an upload, before any run: per-position quality, lengths,
     and a truncLen suggestion for paired amplicons (read_qc.py). Cached until
     the files or the primers change."""
-    d = UPLOAD_DIR / job_id
+    d = job_in(job_id)
     if not d.is_dir():
         return JSONResponse(status_code=404, content={"error": "upload not found"})
     try:
@@ -5082,7 +5595,10 @@ def download_zip(job_id: str):
     nothing in the results changed — a big job no longer has to fit in memory."""
     if job_id not in jobs:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
-    output_dir = Path(jobs[job_id].get("output_dir", str(RESULTS_DIR / job_id)))
+    busy = _archive_busy_block(job_id)      # it writes the zip into the folder
+    if busy:
+        return busy
+    output_dir = job_out(job_id)
     if not output_dir.exists():
         return JSONResponse(status_code=404, content={"error": "Results not found"})
     import importlib
@@ -5114,7 +5630,7 @@ def get_taxonomy(job_id: str, level: str = "Phylum"):
     output_dir = jobs[job_id].get("output_dir", "")
     tax_file = Path(output_dir) / "taxonomy_table.csv" if output_dir else None
     if not tax_file or not tax_file.exists():
-        tax_file = RESULTS_DIR / job_id / "taxonomy_table.csv"
+        tax_file = job_out(job_id) / "taxonomy_table.csv"
     if not tax_file or not tax_file.exists():
         return JSONResponse(status_code=404, content={"error": "taxonomy_table.csv not found"})
     import csv
@@ -5222,7 +5738,7 @@ def preview_tables(job_id: str):
     Priority: r_tables/ and r_plots/ subdirs first (viz_pipeline output).
     Fallback: scan root dir for DADA2-generated taxonomy_*.csv and related files.
     """
-    job_dir      = RESULTS_DIR / job_id
+    job_dir      = job_out(job_id)
     tables_dir   = job_dir / "r_tables"
     plots_dir    = job_dir / "r_plots"
     summary_file = job_dir / "summary.json"
@@ -5288,7 +5804,7 @@ def wgs_report_html(job_id: str, sample: str = "", genome_map: str = "both"):
     """The ONT-WGS report as a page (rebuilt from the run's JSON each time, so a
     report_builder / wgs_report fix shows up without re-running anything)."""
     from fastapi.responses import HTMLResponse
-    out = Path((jobs.get(job_id) or {}).get("output_dir") or str(RESULTS_DIR / job_id))
+    out = job_out(job_id)
     if not (out / "wgs_results.json").exists():
         return JSONResponse(status_code=404, content={"error": "Not an ONT-WGS result"})
     try:
@@ -5305,7 +5821,7 @@ def wgs_report_html(job_id: str, sample: str = "", genome_map: str = "both"):
 
 
 def _sanger_out(job_id: str):
-    out = Path((jobs.get(job_id) or {}).get("output_dir") or str(RESULTS_DIR / job_id))
+    out = job_out(job_id)
     return out if (out / "sanger_results.json").exists() else None
 
 
@@ -5664,7 +6180,7 @@ def sanger_package(job_id: str):
 @app.get("/results/{job_id}/wgs_files")
 def wgs_files(job_id: str):
     """Deliverable files of an ONT-WGS run, per sample."""
-    out = Path((jobs.get(job_id) or {}).get("output_dir") or str(RESULTS_DIR / job_id))
+    out = job_out(job_id)
     if not (out / "wgs_results.json").exists():
         return JSONResponse(status_code=404, content={"error": "Not an ONT-WGS result"})
     res = {"root": sorted(f.name for f in out.iterdir() if f.is_file()), "samples": {}}
@@ -5680,7 +6196,7 @@ def wgs_files(job_id: str):
 
 @app.get("/results/{job_id}/wgs_file/{relpath:path}")
 def wgs_file(job_id: str, relpath: str):
-    out = Path((jobs.get(job_id) or {}).get("output_dir") or str(RESULTS_DIR / job_id)).resolve()
+    out = job_out(job_id).resolve()
     f = (out / relpath).resolve()
     if out not in f.parents or not f.is_file():
         return JSONResponse(status_code=404, content={"error": "File not found"})
@@ -5694,7 +6210,7 @@ def preview_table(job_id: str, filename: str):
     """
     if not _re.match(r'^[\w\-]+\.csv$', filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
-    job_dir = RESULTS_DIR / job_id
+    job_dir = job_out(job_id)
     # Try r_tables/ first, then root
     for search_dir in (job_dir / "r_tables", job_dir):
         path = search_dir / filename
@@ -5707,7 +6223,7 @@ def preview_plot_pdf(job_id: str, filename: str):
     """Serve a pre-generated PDF from r_plots/ or job root."""
     if not _re.match(r'^[\w\-\.]+\.pdf$', filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
-    job_dir = RESULTS_DIR / job_id
+    job_dir = job_out(job_id)
     # Try r_plots/ first, then root
     for search_dir in (job_dir / "r_plots", job_dir):
         path = search_dir / filename
@@ -5721,8 +6237,8 @@ def get_preview_settings(job_id: str):
     """Return saved preview customization settings — legacy endpoint (checks both locations)."""
     # Try new edit_charts/ location first, then legacy root
     for candidate in (
-        RESULTS_DIR / job_id / "edit_charts" / "settings.json",
-        RESULTS_DIR / job_id / "preview_settings.json",
+        job_out(job_id) / "edit_charts" / "settings.json",
+        job_out(job_id) / "preview_settings.json",
     ):
         if candidate.exists():
             try:
@@ -5734,8 +6250,11 @@ def get_preview_settings(job_id: str):
 @app.post("/results/{job_id}/settings")
 async def save_preview_settings(job_id: str, request: Request):
     """Legacy save — redirects to edit_charts/settings.json."""
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
     body = await request.json()
-    ec_dir = RESULTS_DIR / job_id / "edit_charts"
+    ec_dir = job_out(job_id) / "edit_charts"
     ec_dir.mkdir(parents=True, exist_ok=True)
     (ec_dir / "settings.json").write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True}
@@ -5753,7 +6272,7 @@ R_RENDER: dict = {}          # job_id -> {"state", "started", "log", "n"}
 R_RENDER_LOCK = threading.Lock()
 
 def _r_png_dir(job_id: str) -> Path:
-    return RESULTS_DIR / job_id / "edit_charts" / "r_png"
+    return job_out(job_id) / "edit_charts" / "r_png"
 
 def _r_warnings(text: str) -> list:
     """The lines where viz_pipeline.R says a figure was skipped or failed."""
@@ -5765,7 +6284,7 @@ def _r_warnings(text: str) -> list:
     return out[:60]
 
 def _run_r_render(job_id: str, group_col: str) -> None:
-    out_dir = RESULTS_DIR / job_id
+    out_dir = job_out(job_id)
     png_dir = _r_png_dir(job_id)
     try:
         if png_dir.exists():
@@ -5824,8 +6343,11 @@ def _run_r_render(job_id: str, group_col: str) -> None:
 
 @app.post("/results/{job_id}/render_r")
 async def start_r_render(job_id: str, request: Request):
-    if not (RESULTS_DIR / job_id).is_dir():
+    if not (job_out(job_id)).is_dir():
         raise HTTPException(status_code=404, detail="No such job")
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
     body = {}
     try:
         body = await request.json()
@@ -5849,7 +6371,7 @@ def r_render_status(job_id: str):
     if not st:
         # Nothing running, but a previous render may still be on disk.
         st = {"state": "done" if files else "idle", "n": len(files), "log": ""}
-        lf = RESULTS_DIR / job_id / "edit_charts" / "r_render.log"
+        lf = job_out(job_id) / "edit_charts" / "r_render.log"
         if lf.is_file():
             try:
                 st["warnings"] = _r_warnings(lf.read_text(encoding="utf-8", errors="replace"))
@@ -5935,10 +6457,10 @@ def delete_chart_preset(name: str):
 @app.get("/results/{job_id}/edit_charts/settings")
 def get_edit_charts_settings(job_id: str):
     """Return saved Edit Charts settings from edit_charts/settings.json."""
-    path = RESULTS_DIR / job_id / "edit_charts" / "settings.json"
+    path = job_out(job_id) / "edit_charts" / "settings.json"
     if not path.exists():
         # Fall back to legacy location
-        legacy = RESULTS_DIR / job_id / "preview_settings.json"
+        legacy = job_out(job_id) / "preview_settings.json"
         if legacy.exists():
             try:
                 return json.loads(legacy.read_text(encoding="utf-8"))
@@ -5953,8 +6475,11 @@ def get_edit_charts_settings(job_id: str):
 @app.post("/results/{job_id}/edit_charts/settings")
 async def save_edit_charts_settings(job_id: str, request: Request):
     """Save Edit Charts customization to edit_charts/settings.json (included in ZIP export)."""
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
     body = await request.json()
-    ec_dir = RESULTS_DIR / job_id / "edit_charts"
+    ec_dir = job_out(job_id) / "edit_charts"
     ec_dir.mkdir(parents=True, exist_ok=True)
     (ec_dir / "settings.json").write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True}
@@ -5968,7 +6493,7 @@ async def save_edit_charts_png(job_id: str, request: Request):
     b64    = body.get("b64", "")
     if not b64:
         raise HTTPException(status_code=400, detail="Missing b64 image data")
-    ec_dir = RESULTS_DIR / job_id / "edit_charts"
+    ec_dir = job_out(job_id) / "edit_charts"
     ec_dir.mkdir(parents=True, exist_ok=True)
     png_bytes = _b64.b64decode(b64)
     (ec_dir / f"{tab_id}.png").write_bytes(png_bytes)
@@ -5979,7 +6504,7 @@ async def save_edit_charts_png(job_id: str, request: Request):
 @app.get("/results/{job_id}/metadata")
 def get_metadata(job_id: str):
     """Return metadata.csv for a job as JSON array of {SampleID, Group, ...}."""
-    path = RESULTS_DIR / job_id / "metadata.csv"
+    path = job_out(job_id) / "metadata.csv"
     if not path.exists():
         return {"rows": [], "columns": []}
     try:
@@ -5995,7 +6520,10 @@ def get_metadata(job_id: str):
 @app.post("/results/{job_id}/metadata")
 async def save_metadata(job_id: str, request: Request):
     """Save metadata.csv (CSV text) to the job results directory."""
-    job_dir = RESULTS_DIR / job_id
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
+    job_dir = job_out(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Job not found")
     body = await request.body()
@@ -6016,7 +6544,7 @@ async def upload_metadata(job_id: str, file: UploadFile = File(...)):
     sample column is found by its values and matched to the job's names ignoring case and
     punctuation; the old file is kept as metadata.csv.bak-<time>. Answers what matched."""
     import metadata_upload as MU
-    job_dir = RESULTS_DIR / job_id
+    job_dir = job_out(job_id)
     if not job_dir.is_dir():
         raise HTTPException(status_code=404, detail="Job not found")
     raw = await file.read()
@@ -6042,7 +6570,7 @@ async def upload_metadata(job_id: str, file: UploadFile = File(...)):
 async def save_metadata_json(job_id: str, request: Request):
     """Save metadata from JSON array [{SampleID, Group, ...}] → metadata.csv."""
     import csv as _csv, io as _io
-    job_dir = RESULTS_DIR / job_id
+    job_dir = job_out(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Job not found")
     body = await request.json()
@@ -6060,8 +6588,11 @@ async def save_metadata_json(job_id: str, request: Request):
 @app.post("/results/{job_id}/rerun-viz")
 def rerun_visualization(job_id: str):
     """Re-run viz_pipeline.R on an existing job's data to generate r_tables/ and r_plots/."""
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
     import subprocess as _sp
-    job_dir = RESULTS_DIR / job_id
+    job_dir = job_out(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -6119,7 +6650,10 @@ def rerun_visualization(job_id: str):
 async def save_preview_charts(job_id: str, request: Request):
     """Receive rendered PNG charts from frontend and save into job directory."""
     import base64 as _b64
-    job_dir = RESULTS_DIR / job_id
+    busy = _archive_busy_block(job_id)
+    if busy:
+        return busy
+    job_dir = job_out(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Results not found")
     charts_dir = job_dir / "preview_charts"
@@ -6150,7 +6684,7 @@ def results_log(job_id: str, tail: int = 2000):
 
     The full log is on disk the whole time. Serve it.
     """
-    log_file = RESULTS_DIR / job_id / "pipeline.log"
+    log_file = job_out(job_id) / "pipeline.log"
     if not log_file.exists():
         return JSONResponse(status_code=404, content={
             "error": "No pipeline.log for this job",
@@ -6173,7 +6707,7 @@ def download_results(job_id: str):
     slow recompression; text files use ZIP_DEFLATED.
     """
     import zipfile, io as _io
-    job_dir = RESULTS_DIR / job_id
+    job_dir = job_out(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Results not found")
 
