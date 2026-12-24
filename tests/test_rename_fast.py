@@ -92,6 +92,33 @@ def main():
               and (w / "1.QC" / "NEW1" / "NEW1_quality.txt").is_file()
               and (w / "1.QC" / "S10xx" / "S10xx_quality.txt").is_file(),
               (txt.splitlines()[0], sorted(p.name for p in (w / "1.QC").iterdir())))
+        # ── gzipped tables (PICRUSt2 writes every one of its tables .tsv.gz) ──
+        # A renamed 16S run kept the OLD names in its functional-prediction
+        # tables, so the pathway heatmap — which is drawn FROM those tables —
+        # showed the old names after the redraw, and the rename looked as if it
+        # had worked everywhere except there.
+        import gzip
+        pw = w / "7.Functional_prediction" / "PICRUSt2" / "pathways_out"
+        pw.mkdir(parents=True, exist_ok=True)
+        gz = pw / "path_abun_unstrat_descrip.tsv.gz"
+        with gzip.open(gz, "wt") as f:
+            f.write("pathway\tdescription\tS1xx\tS10xx\n1\tx\t1.0\t2.0\n")
+        ec = pw.parent / "EC_metagenome_out"
+        ec.mkdir(parents=True, exist_ok=True)
+        with gzip.open(ec / "pred_metagenome_unstrat.tsv.gz", "wt") as f:
+            f.write("function\tS1xx\tS10xx\n")
+        SR.rewrite_files(w, sub, lambda *a: None)
+        with gzip.open(gz, "rt") as f:
+            head = f.readline().strip()
+        check("a gzipped table is renamed, and comes back out gzipped",
+              head == "pathway\tdescription\tNEW1\tS10xx" and gz.read_bytes()[:2] == b"\x1f\x8b", head)
+        with gzip.open(ec / "pred_metagenome_unstrat.tsv.gz", "rt") as f:
+            check("every PICRUSt2 table is covered, not just the pathways one",
+                  f.readline().strip() == "function\tNEW1\tS10xx")
+        check("a gzip that is not a text table is left alone",
+              SR._is_text(Path("reads_R1.fastq.gz")) is False
+              and SR._is_text(Path("path_abun.tsv.gz")) is True)
+
         # ── the redraw and the CLI ────────────────────────────────────────
         check("redraw on a run with nothing to draw from does not raise and reports what it did",
               isinstance(SR.redraw(amp, "amplicon", "16S", 2, None, log=lambda *a: None), list))

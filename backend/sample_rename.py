@@ -15,6 +15,7 @@ it imports the core below.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import csv
@@ -32,6 +33,13 @@ TEXT_EXT = {".json", ".csv", ".tsv", ".txt", ".tab", ".fasta", ".fa", ".fna", ".
             ".gff", ".gff3", ".gbk", ".gbff", ".gb", ".embl", ".nwk", ".newick", ".tre", ".tree",
             ".treefile", ".contree", ".svg", ".xml", ".html", ".htm", ".paf", ".tbl", ".md", ".gfa",
             ".phy", ".aln", ".nex", ".vcf", ".bed", ".sam", ".log_summary", ".info"}
+# Gzipped text counts as text. PICRUSt2 writes every one of its tables as
+# <name>.tsv.gz, so matching on the last suffix alone ("​.gz") skipped all of
+# them: a renamed 16S run kept the OLD sample names in its functional-prediction
+# tables, and because the pathway heatmap is drawn FROM those tables, redrawing
+# the figures reproduced the old names — the rename looked as if it had worked
+# everywhere except there.
+TEXT_GZ_EXT = {e + ".gz" for e in TEXT_EXT}
 SKIP_DIRS = {"packages"}
 # The rename's own bookkeeping: it holds the names the samples HAD, and a later rename rewriting
 # those would lose the trail back to the upload's file names.
@@ -105,21 +113,31 @@ def protected_names(results_dir: Path, upload_dir: Path | None, results: list) -
     return {x for x in out if x}
 
 
+def _is_text(p: Path) -> bool:
+    """A file whose sample names are ours to rewrite — plain, or gzipped text."""
+    low = p.name.lower()
+    if p.suffix.lower() in TEXT_EXT:
+        return True
+    return any(low.endswith(e) for e in TEXT_GZ_EXT)
+
+
 def rewrite_files(root: Path, sub, log=print) -> int:
     n = 0
     for dp, dns, fns in os.walk(root):
         dns[:] = [d for d in dns if not (Path(dp) == root and d in SKIP_DIRS)]
         for fn in fns:
             p = Path(dp) / fn
-            if (p.suffix.lower() not in TEXT_EXT or p.is_symlink() or fn.endswith(".__rn__")
+            if (not _is_text(p) or p.is_symlink() or fn.endswith(".__rn__")
                     or (fn in SKIP_FILES and Path(dp) == root)):
                 continue
             try:
                 if p.stat().st_size > MAX_TEXT:
                     continue
+                gz = p.name.lower().endswith(".gz")
+                opener = (lambda f, m: gzip.open(f, m)) if gz else (lambda f, m: open(f, m))
                 tmp = p.with_name(p.name + ".__rn__")
                 changed = False
-                with open(p, "rb") as fi, open(tmp, "wb") as fo:
+                with opener(p, "rb") as fi, opener(tmp, "wb") as fo:
                     for line in fi:
                         new = sub(line)
                         changed |= new != line
