@@ -2296,9 +2296,32 @@ if (!is.null(tax)) {
 # ═══════════════════════════════════════════════════════════════
 #  PLOT SECTION 7 — BETA DIVERSITY (PCoA / UPGMA / Heatmap / PERMANOVA)
 # ═══════════════════════════════════════════════════════════════
+# tryCatch()'s expression runs in THIS frame, so the per-sample vectors narrowed
+# below would stay narrowed for every later section. They are put back after it.
+.bd_was <- list(sn = sample_names, ns = n_samp,
+                sc = if (exists("samp_cols")) samp_cols else NULL,
+                gv = if (exists("group_vec")) group_vec else NULL)
 tryCatch({
-  if (n_samp >= 3 && has_vegan) {
-    rel_ab  <- seqtab_nochim / rowSums(seqtab_nochim)
+  # A sample that kept no reads divides by zero here, and the whole row of
+  # relative abundances becomes NaN: vegdist() then stops with "missing values
+  # are not allowed" and the error is caught at the bottom of this block, so
+  # ONE empty sample silently removes every beta-diversity figure from the
+  # report — PCoA, NMDS, UPGMA, the heatmap and PERMANOVA — and the distance
+  # matrix the dendrogram and the NJ tree fall back on. A 176-sample run where
+  # 90 libraries failed lost all of it and said only "[skip] beta diversity".
+  # An empty sample has no community to compare, so it is left out by name.
+  bd_keep  <- rowSums(seqtab_nochim) > 0
+  bd_names <- rownames(seqtab_nochim)[bd_keep]
+  if (any(!bd_keep))
+    cat(sprintf("  [beta] %d sample(s) kept no reads and are left out of the distances: %s\n",
+                sum(!bd_keep), paste(rownames(seqtab_nochim)[!bd_keep], collapse=", ")))
+  if (sum(bd_keep) >= 3 && has_vegan) {
+    seqtab_bd    <- seqtab_nochim[bd_keep, , drop=FALSE]
+    sample_names <- bd_names                     # everything below is per-sample
+    n_samp       <- length(bd_names)
+    if (exists("samp_cols") && !is.null(samp_cols))  samp_cols  <- samp_cols[bd_names]
+    if (exists("group_vec") && !is.null(group_vec))  group_vec  <- group_vec[bd_names]
+    rel_ab  <- seqtab_bd / rowSums(seqtab_bd)
     bc_dist <- vegan::vegdist(rel_ab, method="bray")
 
     # ── 7a. PCoA — coloured by each metadata column ─────────────
@@ -2564,6 +2587,11 @@ tryCatch({
     }, error=function(e) { if (sink.number() > 0) sink(); cat("  [skip] PERMANOVA:", e$message, "\n") })
   }
 }, error=function(e) cat("  [skip] beta diversity:", e$message, "\n"))
+sample_names <- .bd_was$sn
+n_samp       <- .bd_was$ns
+if (!is.null(.bd_was$sc)) samp_cols <- .bd_was$sc
+if (!is.null(.bd_was$gv)) group_vec <- .bd_was$gv
+rm(.bd_was)
 
 # ── BETA EXTRA: Jaccard NMDS ────────────────────────────────────
 tryCatch({

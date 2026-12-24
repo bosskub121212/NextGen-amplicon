@@ -612,13 +612,26 @@ save_pdf <- function(plot_obj, filename, width=10, height=7) {
   .dev_cleanup()
   if (DEVICE == "png") filename <- sub("\\.pdf$", ".png", filename)
   path <- file.path(PLOTS_DIR, filename)
+  # ggsave refuses anything over 50 inches, and the PDF branch did not pass
+  # limitsize=FALSE as the PNG one does — so on a 176-sample run the per-sample
+  # figures (height grows with the sample count) were not written at all:
+  # "Dimensions exceed 50 inches". Clamping says what the limit is instead of
+  # losing the figure, and a page taller than this is unreadable anyway.
+  MAX_IN <- 50
+  if (width > MAX_IN || height > MAX_IN) {
+    cat(sprintf("  [note] %s: %.0f x %.0f in is past the %d in limit — drawn at the limit\n",
+                filename, width, height, MAX_IN))
+    width  <- min(width, MAX_IN)
+    height <- min(height, MAX_IN)
+  }
   tryCatch({
     if (inherits(plot_obj, "ggplot")) {
       if (DEVICE == "png")
         ggsave(path, plot=plot_obj, width=width, height=height,
                device="png", dpi=DPI, bg="white", limitsize=FALSE)
       else
-        ggsave(path, plot=plot_obj, width=width, height=height, device="pdf")
+        ggsave(path, plot=plot_obj, width=width, height=height, device="pdf",
+               limitsize=FALSE)
     } else {
       if (DEVICE == "png")
         png(path, width=width, height=height, units="in", res=DPI, bg="white")

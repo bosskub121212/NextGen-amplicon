@@ -414,6 +414,10 @@ def main():
     test_job_archive_fast.main()
     FAILS.extend(test_job_archive_fast.FAILS)
 
+    import test_big_run_fast                 # a run where most of the plate kept no reads
+    test_big_run_fast.main()
+    FAILS.extend(test_big_run_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

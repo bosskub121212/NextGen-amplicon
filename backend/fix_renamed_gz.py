@@ -8,7 +8,9 @@ OLD sample names in its functional-prediction tables, and the pathway heatmap �
 drawn from those tables — kept them too. From v2.85.1 the rename covers them;
 this is for runs renamed before that.
 
-  python3 ~/r16s-app/backend/fix_renamed_gz.py <results folder> [<upload folder>]
+  python3 ~/r16s-app/backend/fix_renamed_gz.py <results folder> [<upload folder>] [names]
+
+names is only for a run with no record of its rename: '{"old name": "new name"}'.
 
 Reads the rename's own record (rename_history.json) and touches nothing but
 gzipped text tables. Raw reads (.fastq.gz) are not text tables and are left
@@ -22,11 +24,27 @@ import sample_rename as SR
 
 res = Path(sys.argv[1]).resolve()
 up = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
-hist = res / "rename_history.json"
-if not hist.is_file():
-    sys.exit(f"no rename_history.json in {res} — this run was not renamed by the app")
-h = json.loads(hist.read_text())                 # {current name: original name}
-pairs = [(old, new) for new, old in h.items() if old != new]
+# rename_history.json ({current: original}) only exists from v2.84.2. A run
+# renamed before that left rename_notes.json ({"renamed": [{"from", "to"}]}),
+# which says the same thing — and those are exactly the runs that need this.
+hist, notes = res / "rename_history.json", res / "rename_notes.json"
+if hist.is_file():
+    h = json.loads(hist.read_text())
+    pairs = [(o, n) for n, o in h.items() if o != n]
+elif notes.is_file():
+    d = json.loads(notes.read_text())
+    pairs = [(r["from"], r["to"]) for r in d.get("renamed", [])
+             if r.get("from") and r.get("to") and r["from"] != r["to"]]
+    print(f"read the rename from {notes.name} (this run was renamed before v2.84.2)")
+elif len(sys.argv) > 3:
+    # neither record is there (an older rename, or one done by hand): the names
+    # can be given directly, '{"old": "new", ...}'
+    pairs = [(o, n) for o, n in json.loads(sys.argv[3]).items() if o != n]
+    print(f"using the {len(pairs)} name(s) given on the command line")
+else:
+    sys.exit(f"no rename_history.json or rename_notes.json in {res} — this run was not "
+             'renamed by the app. If you know the names, pass them as a third argument: '
+             '\'{"old name": "new name"}\'')
 if not pairs:
     sys.exit("nothing to put right")
 samples, _fam = SR.samples_of(res)
