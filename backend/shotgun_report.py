@@ -9,6 +9,7 @@ primers, amplicons or ASVs, and abundances are reads per species.
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 
 import report_builder as RB
@@ -684,6 +685,52 @@ def _key_findings_body(run, sm, an, S) -> str:
             + "".join(f"<li>{x}</li>" for x in items) + "</ul></div>")
 
 
+CAPPED_RE = re.compile(r"[_-](\d+)[_-]?gb(?![A-Za-z0-9])", re.I)   # k2_pluspf_16_GB_20261022,
+#                                                           k2_standard_08gb
+
+
+def capped_index(name: str):
+    """The size a Kraken 2 index was capped to, when its name says so. A capped index holds a
+    fraction of the full index's k-mers and classifies far fewer reads — the question every run
+    with a low classified share raises, and the one the index's own name can answer."""
+    m = CAPPED_RE.search(str(name or ""))
+    if not m:
+        return None
+    gb = int(m.group(1))
+    # the published capped indexes are 8, 16 and 32 GB; a number as large as the full index
+    # (k2_pluspf_71GB) is someone naming the full one by its size, which is not a capped index
+    return gb if 1 <= gb <= 48 else None
+
+
+def _why_unclassified(sm: dict, p: dict, classified: float, after_qc: float, host: str) -> str:
+    """Said out loud when Kraken 2 placed few of the reads: which index was used, whether it is a
+    capped one, and whether the host reads were left in. Without this the reader sees 22 million
+    reads become 1.3 million and reads it as a failed QC step, which it is not."""
+    if not after_qc:
+        return ""
+    rate = 100.0 * classified / after_qc
+    if rate >= 30:
+        return ""
+    name = str(sm.get("kraken_db_name") or p.get("sg_kraken_db") or "")
+    gb = capped_index(name)
+    bits = [f"<b>Kraken 2 placed {rate:.1f}% of the QC-passed reads.</b> They were not lost at QC: they "
+            "are reads the index could not match. Two things decide this share."]
+    bits.append("<b>The index.</b> This run used "
+                + (f'<span class="mono">{esc(name)}</span>' if name else "the index chosen in the form")
+                + (f", which is capped to {gb} GB. A capped index keeps a fraction of the k-mers of the "
+                   "full one and classifies far fewer reads of the same sample: the full PlusPF index "
+                   "(about 71 GB on disk, and as much again in RAM while it runs) is what to compare "
+                   "against before reading anything into this number."
+                   if gb else ". An index classifies only what it holds: a sample full of organisms "
+                              "outside it (environmental material, uncultured taxa) leaves most reads "
+                              "unplaced however well the run went."))
+    if str(host or "none") == "none":
+        bits.append("<b>Host reads.</b> Host removal was switched off for this run, so reads from the host "
+                    "— most of the sample in a biopsy, a swab or any host-rich material — are still in the "
+                    "count and end up unclassified. Switching it on says how many there were.")
+    return '<div class="note">' + "".join(f'<p style="margin:0 0 4px">{x}</p>' for x in bits) + "</div>"
+
+
 def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) -> str:
     an = Analysis(run)
     S = an.samples
@@ -807,6 +854,8 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
                  "anywhere in the taxonomy; <i>species reads</i> are Bracken's estimate of reads per "
                  "species, the basis of every figure below. A low classified share usually means organisms "
                  "the index does not contain (environmental samples), not a failed run."))
+    # 92 % unclassified reads read like a failed QC step to anyone who has not been told otherwise.
+    out.append(_why_unclassified(sm, p, clas, after, host))
     low = [r.get("sample") for r in tr if num(r, "final") < 10000]
     if low:
         out.append(f"<p><b>Low depth:</b> {esc(', '.join(low))} — fewer than 10,000 reads reached species "

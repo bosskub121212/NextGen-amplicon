@@ -58,6 +58,7 @@ def main():
           '_pipe_dbs = [("kraken2", _k2)]' in br)
     check("a missing or wrong index is refused at the endpoint, not in the worker thread",
           "def _shotgun_check(" in m and "_se = _shotgun_check(params)" in m)
+    _ram_hint()
     _behaviour()
     check("the read-QC step for amplicons is skipped on a metagenome",
           '"ONT-LPCR", "SHOTGUN")' in m)
@@ -114,6 +115,22 @@ def main():
         return 1
     print("All shotgun-restored checks passed")
     return 0
+
+
+def _ram_hint():
+    """What the form tells the user an index needs. Kraken 2 holds the .k2d files in memory and
+    little else, so the hint must be close to the index's own size: a third on top told a machine
+    with 85 GB free that the 71 GB full PlusPF index could not be used, which was not true."""
+    m = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+    check("the RAM hint of an index is its own size plus a small margin",
+          '"ram_hint_gb": max(8, int(gb * 1.12 + 2))' in m)
+    hint = lambda gb: max(8, int(gb * 1.12 + 2))
+    check("a 71 GB index asks for less than a machine with 85 GB free, a 16 GB one for about 19",
+          hint(71.2) <= 84 and hint(71.2) >= 71 and hint(16.0) == 19, (hint(71.2), hint(16.0)))
+    h = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
+    check("the form says the index size as well, since that is the number that must fit",
+          "Kraken 2 holds " in h and '+ "the whole index (" + x.size_gb + " GB) in memory"' in h
+          and "Read the index from disk" in h)
 
 
 def _behaviour():

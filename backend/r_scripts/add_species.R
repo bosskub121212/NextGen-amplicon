@@ -26,18 +26,26 @@
 #  strings — so passing it through an RDS file costs nothing.
 #
 #  Usage:
-#    Rscript add_species.R <tax.rds> <species_ref.fa.gz> <out.rds> [helpers.R]
+#    Rscript add_species.R <tax.rds> <species_ref.fa.gz> <out.rds> [helpers.R] [chunk]
+#
+#  chunk: how many ASVs to hand addSpecies() at a time. Left out, a table big
+#  enough for the memory to matter is chunked and a small one is not; 0 never
+#  chunks. The caller passes a small number when an attempt was killed for
+#  memory. assignSpecies() holds one hit vector per QUERY for the whole call,
+#  so peak memory is the ASV count times the reference — the query table is the
+#  only thing that bounds it, and dada2's own n= does not.
 #
 #  Exit codes: 0 written, 1 failed (the caller keeps the genus-level table).
 # =============================================================================
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 3) {
-  cat("usage: add_species.R <tax.rds> <ref.fa.gz> <out.rds> [helpers.R]\n")
+  cat("usage: add_species.R <tax.rds> <ref.fa.gz> <out.rds> [helpers.R] [chunk]\n")
   quit(status = 1)
 }
 tax_rds <- args[1]; ref_fa <- args[2]; out_rds <- args[3]
 helpers <- if (length(args) >= 4) args[4] else ""
+chunk   <- if (length(args) >= 5) suppressWarnings(as.numeric(args[5])) else NA_real_
 
 ok <- tryCatch({
   suppressPackageStartupMessages(library(dada2))
@@ -51,9 +59,23 @@ ok <- tryCatch({
   # discard species that matched at 100%. Fall back to a plain addSpecies()
   # when the helpers are not on disk, so this still works standalone.
   res <- if (exists("tax_add_species", mode = "function")) {
-    tax_add_species(tax, ref_fa)
+    tax_add_species(tax, ref_fa, chunk = chunk)
   } else {
-    addSpecies(tax, ref_fa)
+    # No helpers on disk (a partial deploy). Chunk here anyway, or the caller's
+    # "trying again 400 ASVs at a time" would make the same allocation that was
+    # just killed. The genus-suffix fix is lost on this path either way.
+    k <- if (is.numeric(chunk) && !is.na(chunk)) chunk else if (nrow(tax) > 2000) 1000 else 0
+    if (k > 0 && !is.null(rownames(tax)) && anyDuplicated(rownames(tax)) == 0) {
+      seqs  <- rownames(tax)
+      parts <- split(order(nchar(seqs)), ceiling(seq_along(seqs) / k))
+      out   <- NULL
+      for (i in parts) {
+        piece <- addSpecies(tax[i, , drop = FALSE], ref_fa)
+        out <- if (is.null(out)) piece else rbind(out, piece)
+        rm(piece); gc(verbose = FALSE)
+      }
+      out[seqs, , drop = FALSE]
+    } else addSpecies(tax, ref_fa)
   }
 
   saveRDS(res, out_rds)

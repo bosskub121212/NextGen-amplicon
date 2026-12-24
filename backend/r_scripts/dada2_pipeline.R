@@ -1309,8 +1309,9 @@ if (!is.null(db_path) && db_path != "" && file.exists(db_path)) {
           # child cannot run for any reason we do it inline, exactly as before —
           # a missing species column is a far worse outcome than a slow one.
           sp_done <- FALSE
+          sp_gave_up <- FALSE
           sp_script <- file.path(SCRIPT_DIR, "add_species.R")
-          if (file.exists(sp_script)) {
+          if (file.exists(sp_script) && exists("tax_species_child", mode="function")) {
             # tempdir(), not opt$output: these are scratch, and anything left in
             # the output folder ends up in what the customer receives. on.exit()
             # is not an option here — this runs at top level, where R accepts the
@@ -1318,31 +1319,29 @@ if (!is.null(db_path) && db_path != "" && file.exists(db_path)) {
             sp_in  <- file.path(tempdir(), "tax_in.rds")
             sp_out <- file.path(tempdir(), "tax_out.rds")
             tryCatch({
-              saveRDS(tax, sp_in)
-              gc(verbose=FALSE)   # hand back what we can before forking
               cat("  Running species assignment in a separate process to free the trainset...\n")
               flush.console()
-              t0 <- Sys.time()
-              ret_sp <- suppressWarnings(system2(
-                file.path(R.home("bin"), "Rscript"),
-                args = c(shQuote(sp_script), shQuote(sp_in), shQuote(sp_file),
-                         shQuote(sp_out), shQuote(file.path(SCRIPT_DIR, "tax_helpers.R"))),
-                stdout = "", stderr = ""))
-              if (identical(ret_sp, 0L) && file.exists(sp_out)) {
-                tax     <- readRDS(sp_out)
-                sp_done <- TRUE
+              t0  <- Sys.time()
+              # tax_species_child() runs it, retries a killed child with chunks,
+              # and decides whether an inline retry is safe. See tax_helpers.R.
+              res <- tax_species_child(tax, sp_file, sp_script,
+                                       file.path(SCRIPT_DIR, "tax_helpers.R"), sp_in, sp_out)
+              sp_done    <- isTRUE(res$done)
+              sp_gave_up <- isTRUE(res$gave_up)
+              if (sp_done) {
+                tax <- res$tax
                 cat(sprintf("  Species step took %.1f min\n",
                             as.numeric(difftime(Sys.time(), t0, units="mins"))))
-              } else {
-                cat("  [warn] species subprocess exited abnormally — retrying inline\n")
               }
             }, error=function(e) cat("  [warn] species subprocess failed:", e$message,
                                      "- retrying inline\n"))
             suppressWarnings(file.remove(sp_in, sp_out))
           }
 
-          if (!sp_done) {
-            # Inline fallback. tax_add_species() also strips SILVA 144's
+          if (!sp_done && !sp_gave_up) {
+            # Inline fallback: the child never ran, or exited for a reason that
+            # has nothing to do with memory. Never after a child was killed —
+            # see tax_species_child(). tax_add_species() also strips SILVA 144's
             # "--other" genus suffix, which DADA2's matchGenera() would treat as
             # a genus mismatch and use to discard species that matched at 100%.
             if (has_tax_helpers) {
@@ -1361,7 +1360,12 @@ if (!is.null(db_path) && db_path != "" && file.exists(db_path)) {
               }
             }
           }
-          cat("  Species added from:", basename(sp_file), "\n\n")
+          # custom_report.py reads this line back and puts the file in the
+          # methods paragraph. A run that gave up has no Species column, so
+          # printing it here would make the report claim an assignment that
+          # never happened.
+          if (sp_gave_up) cat("  Species not assigned — genus-level table kept\n\n")
+          else            cat("  Species added from:", basename(sp_file), "\n\n")
         }, error=function(e) cat("  Species assignment skipped:", e$message, "\n\n"))
       }
     }, error=function(e) {

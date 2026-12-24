@@ -594,6 +594,57 @@ def _report_world(tmp: Path, platform="illumina", with_func=True, qc_patch=None)
     return d
 
 
+def t_report_low_classified(tmp: Path):
+    """A shotgun run where Kraken 2 placed few reads: the report must say why, naming the index.
+    A customer read 22 M reads becoming 1.3 M as a failed QC step; QC had dropped 3 % of them."""
+    import csv as _c
+    import json as _json
+    import test_fast as TFA
+    import report_builder as rb
+    d = tmp / "lowc"
+    TFA.make_result(d, "shotgun")
+    rows = list(_c.DictReader(open(d / "read_tracking.csv")))
+    for r in rows:                       # the run that was reported: 8.2 % placed, no host removal
+        r.update({"input": 22035158, "after_qc": 21382029, "host_removed": "", "classified": 1761238,
+                  "unclassified": 19620791, "host_classified": 6959, "below_min_abundance": 351761,
+                  "final": 1375123})
+    with open(d / "read_tracking.csv", "w", newline="") as fh:
+        w = _c.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    sm = _json.loads((d / "summary.json").read_text())
+    sm["kraken_db_name"], sm["host"] = "k2_pluspf_16_GB_20261022", "none"
+    (d / "summary.json").write_text(_json.dumps(sm))
+    html = rb.build_profile_html(rb.Run(d, set()))
+    check("low classified: the report says the share and that QC did not lose the reads",
+          "Kraken 2 placed 8.2% of the QC-passed reads" in html and "not lost at QC" in html)
+    check("low classified: the index is named, and a capped one is called capped",
+          "k2_pluspf_16_GB_20261022" in html and "capped to 16 GB" in html
+          and "full PlusPF index" in html)
+    check("low classified: host removal being off is named as the other reason",
+          "Host removal was switched off" in html)
+
+    import shotgun_report as SR
+    check("a capped index is read from its name, the full one is not called capped",
+          SR.capped_index("k2_pluspf_16_GB_20261022") == 16 and SR.capped_index("k2_standard_08gb") == 8
+          and SR.capped_index("k2_pluspf") is None and SR.capped_index("k2_pluspf_71GB") is None)
+
+    sm["kraken_db_name"], sm["host"] = "k2_pluspf_20261022", "human"
+    (d / "summary.json").write_text(_json.dumps(sm))
+    for r in rows:                       # the same run with most reads placed: no note at all
+        r.update({"classified": 19000000, "host_removed": 1000000})
+    with open(d / "read_tracking.csv", "w", newline="") as fh:
+        w = _c.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    html2 = rb.build_profile_html(rb.Run(d, set()))
+    check("a run that classified most of its reads is not lectured about it",
+          "of the QC-passed reads" not in html2.split("Read processing", 1)[-1].split("<h2", 1)[0]
+          or "Kraken 2 placed" not in html2)
+    check("…and with host removal on, the host paragraph is left out",
+          "Host removal was switched off" not in html2)
+
+
 def _html(d: Path) -> str:
     import report_builder as rb
     return rb.build_profile_html(rb.Run(d, set()))
@@ -644,7 +695,8 @@ def t_report_ont_and_warning(tmp: Path):
     check("key findings: function sentence", "pathway" in kf, kf[:400])
 
 
-TESTS += [t_report_func, t_report_func_absent, t_report_func_skipped, t_report_ont_and_warning]
+TESTS += [t_report_func, t_report_func_absent, t_report_func_skipped, t_report_ont_and_warning,
+          t_report_low_classified]
 
 
 # ── Task 8: console ───────────────────────────────────────────────────────────

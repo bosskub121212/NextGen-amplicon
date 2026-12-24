@@ -606,7 +606,11 @@ if (!is.null(dbs$genus) && file.exists(dbs$genus)) {
     if (identical(kind, "species_assignment")) {
       cat("Adding species-level assignments...\n")
       tryCatch({
-        tax <- addSpecies(tax, dbs$species, allowMultiple=FALSE)
+        # tax_add_species() chunks a big table; a plain addSpecies() on a few
+        # thousand COI ASVs against MIDORI2 — the largest species reference the
+        # app ships — is killed for memory, and tryCatch cannot catch a SIGKILL.
+        tax <- if (exists("tax_add_species", mode="function")) tax_add_species(tax, dbs$species)
+               else addSpecies(tax, dbs$species, allowMultiple=FALSE)
       }, error = function(e) {
         cat("WARNING: addSpecies failed:", e$message, "— skipping\n")
       })

@@ -299,7 +299,115 @@ tax_merge_dup_species <- function(tax, verbose = TRUE) {
 #  is real information — it is SILVA saying it could not resolve the genus —
 #  and dropping it permanently would turn a hedged call into a confident one.
 # ---------------------------------------------------------------------------
-tax_add_species <- function(tax, sp_file, verbose = TRUE) {
+# ---------------------------------------------------------------------------
+#  Species assignment in chunks — what a big table costs
+#
+#  addSpecies() -> assignSpecies() groups the query ASVs by sequence length and
+#  runs one pass over the whole reference per distinct length. A run with a few
+#  hundred ASVs has a handful of lengths; a 352-sample V3-V4 run with 9009 ASVs
+#  has dozens, and each pass allocates a result the size of the reference while
+#  the earlier ones are still waiting to be collected. On NGS2 that reached the
+#  47 GB the machine had free and the kernel killed the process mid-step — then
+#  the inline retry did the same to the pipeline itself, losing eight finished
+#  steps of a job that had run for an hour.
+#
+#  Feeding the table in chunks, ordered by length so each chunk carries as few
+#  lengths as it can, puts a ceiling on that: a chunk is a few passes, and gc()
+#  hands the memory back before the next one starts. The reference is read once
+#  per chunk, so this costs time — it is used only when the table is big enough
+#  for the memory to matter.
+# ---------------------------------------------------------------------------
+tax_species_chunk <- function(n) if (is.numeric(n) && n > 2000L) 1000L else 0L
+
+tax_add_species_chunked <- function(tax, sp_file, chunk = 1000L, verbose = TRUE) {
+  seqs <- rownames(tax)
+  if (is.null(seqs) || anyDuplicated(seqs) > 0) return(addSpecies(tax, sp_file))
+  ord   <- order(nchar(seqs))
+  parts <- split(ord, ceiling(seq_along(ord) / chunk))
+  if (verbose)
+    cat(sprintf("  %d ASVs — assigning species in %d chunk(s) of %d to keep memory flat\n",
+                length(seqs), length(parts), chunk))
+  out <- NULL
+  for (i in seq_along(parts)) {
+    piece <- addSpecies(tax[parts[[i]], , drop = FALSE], sp_file)
+    out   <- if (is.null(out)) piece else rbind(out, piece)
+    rm(piece); gc(verbose = FALSE)
+    if (verbose) {
+      cat(sprintf("    chunk %d/%d done (%d ASVs)\n", i, length(parts), length(parts[[i]])))
+      flush.console()
+    }
+  }
+  out[seqs, , drop = FALSE]      # back in the table's own order
+}
+
+
+# ---------------------------------------------------------------------------
+#  tax_species_child() — the species step in a child process, and what to do
+#  when it dies
+#
+#  Both pipelines ran this inline on failure, which is what turned one killed
+#  step into one lost job: the child was killed for memory, the pipeline made
+#  the same allocation in its own process, and eight finished steps went with
+#  it. The rules, in one place so both pipelines follow them:
+#
+#    killed by a signal (exit >= 128, 137 = SIGKILL, what the OOM killer sends)
+#        -> try once more in another child, 400 ASVs at a time. Still killed:
+#           give up, keep the genus-level table, let the run finish.
+#    any other non-zero exit (126/127 Rscript not runnable, 1 the child's own
+#        error) -> chunking would not have helped and the parent is not at risk,
+#        so the caller's inline fallback is the right answer.
+#
+#  `run` is the thing that starts the child; a test passes its own.
+#  Returns list(tax, done, gave_up): done means tax carries species, gave_up
+#  means do NOT retry inline.
+# ---------------------------------------------------------------------------
+tax_species_child <- function(tax, sp_file, sp_script, helpers, sp_in, sp_out,
+                              run = NULL, verbose = TRUE) {
+  if (is.null(run))
+    run <- function(args) suppressWarnings(system2(
+      file.path(R.home("bin"), "Rscript"), args = args, stdout = "", stderr = ""))
+  attempt <- function(chunk_arg) {
+    a <- c(shQuote(sp_script), shQuote(sp_in), shQuote(sp_file),
+           shQuote(sp_out), shQuote(helpers))
+    if (nzchar(chunk_arg)) a <- c(a, shQuote(chunk_arg))
+    run(a)
+  }
+  code   <- function(r) suppressWarnings(as.integer(r)[1])
+  won    <- function(r) isTRUE(code(r) == 0L) && file.exists(sp_out)
+  killed <- function(r) isTRUE(code(r) >= 128L)      # isTRUE(): NA is not a kill
+
+  saveRDS(tax, sp_in)
+  gc(verbose = FALSE)
+  ret <- attempt("")
+  if (!won(ret) && killed(ret)) {
+    if (verbose) {
+      cat(sprintf("  [warn] the species step was killed by signal %d%s\n", code(ret) - 128L,
+                  if (identical(code(ret), 137L)) " (SIGKILL — on this step that is the machine running out of memory)" else ""))
+      cat("         Trying again 400 ASVs at a time. It re-reads the species file once\n")
+      cat("         per chunk, so expect this attempt to take noticeably longer.\n")
+      flush.console()
+    }
+    suppressWarnings(file.remove(sp_out))
+    ret <- attempt("400")
+  }
+  if (won(ret))
+    return(list(tax = readRDS(sp_out), done = TRUE, gave_up = FALSE))
+  if (killed(ret)) {
+    if (verbose) {
+      cat("  [warn] species assignment could not finish on this machine — keeping the\n")
+      cat("         genus-level table and carrying on. Every other rank is unaffected.\n")
+      cat("         The report will say species were not assigned.\n")
+    }
+    return(list(tax = tax, done = FALSE, gave_up = TRUE))
+  }
+  if (verbose)
+    cat(sprintf("  [warn] the species child exited with %s — retrying inline\n",
+                if (is.na(code(ret))) "no status" else as.character(code(ret))))
+  list(tax = tax, done = FALSE, gave_up = FALSE)
+}
+
+
+tax_add_species <- function(tax, sp_file, verbose = TRUE, chunk = NA) {
   if (is.null(tax) || is.null(sp_file)) return(tax)
 
   # Suffixes seen in the wild. Anchored, so a genus that legitimately contains
@@ -323,7 +431,9 @@ tax_add_species <- function(tax, sp_file, verbose = TRUE) {
   }
 
   gc(verbose = FALSE)
-  tax <- addSpecies(tax, sp_file)
+  if (!is.numeric(chunk) || is.na(chunk)) chunk <- tax_species_chunk(nrow(tax))
+  tax <- if (chunk > 0) tax_add_species_chunked(tax, sp_file, chunk, verbose)
+         else           addSpecies(tax, sp_file)
 
   # Restore the hedge. addSpecies() appends a column rather than reordering,
   # so the Genus column is still at gcol and still row-aligned.

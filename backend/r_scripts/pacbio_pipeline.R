@@ -444,29 +444,26 @@ if (nchar(db_path) > 0 && file.exists(db_path)) {
         #      loads, so peak memory is their SUM. Running the species step in a
         #      child process makes it max() instead. See add_species.R.
         sp_done  <- FALSE
+        sp_gave_up <- FALSE
         .scr_dir <- dirname(.helper_path)
         sp_script <- file.path(.scr_dir, "add_species.R")
-        if (file.exists(sp_script)) {
+        if (file.exists(sp_script) && exists("tax_species_child", mode = "function")) {
           sp_in  <- file.path(tempdir(), "pb_tax_in.rds")
           sp_out <- file.path(tempdir(), "pb_tax_out.rds")
           tryCatch({
-            saveRDS(tax, sp_in); gc(verbose = FALSE)
             cat("Running species assignment in a separate process...\n"); flush.console()
-            ret_sp <- suppressWarnings(system2(
-              file.path(R.home("bin"), "Rscript"),
-              args = c(shQuote(sp_script), shQuote(sp_in), shQuote(sp_file),
-                       shQuote(sp_out), shQuote(file.path(.scr_dir, "tax_helpers.R"))),
-              stdout = "", stderr = ""))
-            if (identical(ret_sp, 0L) && file.exists(sp_out)) {
-              tax <- readRDS(sp_out); sp_done <- TRUE
-            } else {
-              cat("[warn] species subprocess exited abnormally — retrying inline\n")
-            }
+            # Same runner, same rules as the amplicon pipeline: a killed child is
+            # retried in chunks, never inline. See tax_helpers.R.
+            res <- tax_species_child(tax, sp_file, sp_script,
+                                     file.path(.scr_dir, "tax_helpers.R"), sp_in, sp_out)
+            sp_done    <- isTRUE(res$done)
+            sp_gave_up <- isTRUE(res$gave_up)
+            if (sp_done) tax <- res$tax
           }, error = function(e) cat("[warn] species subprocess failed:", e$message,
                                      "- retrying inline\n"))
           suppressWarnings(file.remove(sp_in, sp_out))
         }
-        if (!sp_done) {
+        if (!sp_done && !sp_gave_up) {
           tax <- if (exists("tax_add_species", mode = "function")) {
             tax_add_species(tax, sp_file)
           } else {
@@ -474,7 +471,8 @@ if (nchar(db_path) > 0 && file.exists(db_path)) {
             if (has_helpers) tax_merge_dup_species(t2) else t2
           }
         }
-        cat("Species added from:", basename(sp_file), "\n\n")
+        if (sp_gave_up) cat("Species not assigned — genus-level table kept\n\n")
+        else            cat("Species added from:", basename(sp_file), "\n\n")
       }, error = function(e) cat("Species skipped:", e$message, "\n"))
     }
   }, error = function(e) cat("Taxonomy error:", e$message, "\n\n"))

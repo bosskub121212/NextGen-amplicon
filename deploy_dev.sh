@@ -174,10 +174,10 @@ fi
 # exactly the failure mode that is hardest to notice. Name what is lost.
 declare -A R_HELPERS=(
   [build_tree.R]="no phylogenetic tree will be produced"
-  [tax_helpers.R]="SILVA 144 rank depth and '--other' genus names will be mishandled"
+  [tax_helpers.R]="SILVA 144 rank depth and '--other' genus names will be mishandled, and the species step loses both its memory guard and its retry"
   [plot_helpers.R]="taxonomy bars will not match between the PDFs and the browser"
   [qc_helpers.R]="truncLen will not be checked against the reads before filtering"
-  [add_species.R]="species assignment runs inline — much slower on a low-RAM machine"
+  [add_species.R]="species assignment runs inline — much slower on a low-RAM machine, and a big table can take the job down with it"
 )
 for h in "${!R_HELPERS[@]}"; do
   if [[ -f "$APP_DIR/backend/r_scripts/$h" ]]; then

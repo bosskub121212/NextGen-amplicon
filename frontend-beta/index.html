@@ -8028,9 +8028,10 @@ svg.pm{overflow:visible}
       if(row) row.hidden = !custom;
       var x = (sel._k2 || []).filter(function(y){ return y.path === sel.value; })[0];
       if(custom) k2Note("The folder that holds hash.k2d.");
-      else if(x) k2Note("Needs about <b>" + x.ram_hint_gb + " GB of RAM</b> while it runs"
+      else if(x) k2Note("Needs about <b>" + x.ram_hint_gb + " GB of RAM</b> while it runs — Kraken 2 holds "
+                        + "the whole index (" + x.size_gb + " GB) in memory"
                         + (MACHINE.ram_gb && MACHINE.ram_gb < x.ram_hint_gb
-                           ? ' — this computer reports ' + MACHINE.ram_gb + ' GB. Turn on "Read the index from disk" above, or pick a smaller index.'
+                           ? ', and this computer reports ' + MACHINE.ram_gb + ' GB. Turn on "Read the index from disk" above (slower, no limit), or pick a smaller index.'
                            : "") + ". <span class='mono'>" + esc(x.path) + "</span>");
       else if((sel._k2 || []).length) k2Note("");        /* an empty list keeps the install hint */
       if(FORM && FORM.pf) FORM.pf();                       /* the list arrives after the form is drawn: the
@@ -13909,7 +13910,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.84.2";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.84.5";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

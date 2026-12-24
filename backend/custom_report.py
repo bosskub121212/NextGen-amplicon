@@ -366,9 +366,20 @@ def _species_file(run_dir: Path) -> str:
         return ""
 
 
+def _species_skipped(run_dir: Path) -> bool:
+    """True when the pipeline gave up on the species step (it logs this instead of
+    'Species added from:'). The table then stops at genus, and the methods must
+    say so rather than leaving the reader to infer it from an absent column."""
+    try:
+        return "Species not assigned" in (Path(run_dir) / "pipeline.log").read_text(errors="replace")
+    except OSError:
+        return False
+
+
 def _dada2_text(p: dict, run_dir: Path | None = None) -> tuple[str, str]:
     db = p.get("dbPath", "") or ""
     sp = _species_file(run_dir) if run_dir else ""
+    skipped = (not sp) and bool(run_dir) and _species_skipped(run_dir)
     n = Path(db).name
     m = re.search(r"pr2_version_([\d.]+?)_", n, re.I)
     if m or "pr2" in n.lower():
@@ -384,8 +395,10 @@ def _dada2_text(p: dict, run_dir: Path | None = None) -> tuple[str, str]:
                 "nematode 18S sequences.", "18S-NemaBase (nematodes)")
     t = (f"Classify sequences with the DADA2 naive Bayesian classifier (assignTaxonomy, minBoot="
          f"{p.get('minBoot', 50)}) against {e(Path(db).name or 'the reference database')}"
-         + (f"; species were added by exact matching (addSpecies) against {e(sp)}" if sp else "") + ".")
-    return t, (Path(db).name or "—") + (f" + {sp}" if sp else "")
+         + (f"; species were added by exact matching (addSpecies) against {e(sp)}" if sp else "")
+         + ("; the species step could not finish on this computer, so the table stops at genus"
+            if skipped else "") + ".")
+    return t, (Path(db).name or "—") + (f" + {sp}" if sp else (" (no species step)" if skipped else ""))
 
 
 def emu_db_name(run) -> str:

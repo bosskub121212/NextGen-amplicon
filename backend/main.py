@@ -4890,9 +4890,13 @@ def _kraken2_indexes() -> list:
                     continue
                 seen.add(str(d))
                 gb = round(sum(f.stat().st_size for f in d.glob("*.k2d")) / 1_073_741_824, 1)
+                # Kraken 2 loads the .k2d files whole and little else: the index's own size is the
+                # requirement, plus the per-thread buffers. The old hint added a third on top,
+                # which told a machine with 85 GB free that a 71 GB index needed 96 GB and could
+                # not be used — it can, and the index size is what the user has to compare.
                 out.append({"path": str(d), "name": d.name, "size_gb": gb,
                             "registered": bool(reg) and str(d) == str(Path(reg)),
-                            "ram_hint_gb": max(8, int(gb * 1.35 + 1))})
+                            "ram_hint_gb": max(8, int(gb * 1.12 + 2))})
             except Exception:
                 continue
     out.sort(key=lambda r: (not r["registered"], r["name"]))

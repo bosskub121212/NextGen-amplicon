@@ -406,6 +406,10 @@ def main():
     test_rename_fast.main()
     FAILS.extend(test_rename_fast.FAILS)
 
+    import test_species_memory_fast          # the species step must not take the job down with it
+    test_species_memory_fast.main()
+    FAILS.extend(test_species_memory_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)
