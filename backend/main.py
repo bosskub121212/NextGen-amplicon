@@ -388,12 +388,13 @@ class RunParams(BaseModel):
     lpcr_group_id:        float = 0.96      # vsearch identity for sequence groups
     # CRISPR/Cas editing at the cut site (v2.74) — needs the unedited (wild-type) sequence as reference
     lpcr_read_type:       str   = "auto"    # auto | ont | short (Illumina / MGI paired-end, R1 + R2 = one sample)
-    lpcr_crispr:          str   = "auto"    # auto (on when a guide is given) | on | off
+    lpcr_crispr:          str   = "auto"    # auto (on when a guide or a region is given) | on | off
     lpcr_guide:           str   = ""        # protospacer 20 nt, or 'Sample=ACGT…; Sample=ACGT…'
     lpcr_pam:             str   = "NGG"     # PAM beside the protospacer
     lpcr_pam_side:        str   = "3prime"  # 3prime = Cas9 (PAM after), 5prime = Cas12a (PAM before)
     lpcr_cut_offset:      int   = 3         # blunt cut this many bp 5' of the PAM (SpCas9)
     lpcr_window:          int   = 10        # quantification window: ± bp around the cut
+    lpcr_region:          str   = ""        # no guide: reference region '160-180' (1-based) or 'S1=160-180; …'
     lpcr_control:         str   = ""        # unedited control sample name(s); empty = found by name
     # --- Shotgun metagenome, marker "SHOTGUN" → shotgun_pipeline.py (back in v2.80.0) ---
     sg_platform:        str   = "illumina"  # illumina (paired) | ont
@@ -1810,6 +1811,13 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                                                            else params.lpcr_window))))]
         if (params.lpcr_guide or "").strip():
             cmd += ["--guide", params.lpcr_guide.strip()[:4000]]
+        # no guide used (the customer gives the expected positions instead): the window is the region
+        # keeps what a spec can hold: sample and record names (# ( ) + / | too), the separators and the
+        # dashes people type (– — − as well as -). Passed as --crispr_region=VALUE so a value that
+        # happens to start with "-" is not read as another option, which made argparse end the job.
+        _rg = re.sub(r"[^0-9A-Za-z_.=;:,#()+/|\-–—− ]", "", (params.lpcr_region or ""))[:2000].strip()
+        if _rg:
+            cmd += ["--crispr_region=" + _rg]
         if (params.lpcr_control or "").strip():
             cmd += ["--control", params.lpcr_control.strip()[:500]]
 

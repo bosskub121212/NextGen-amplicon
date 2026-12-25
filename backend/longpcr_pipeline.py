@@ -1015,22 +1015,70 @@ def crispr_reference(refs: list, pins: dict, sample: str, res: dict, guide: str 
     return refs[0] if refs else None
 
 
+def majority_record(refs: list, files, sw: Path, S: str, a, logf: Path, preset: str) -> tuple | None:
+    """The wild-type record most of the sample's reads map to. Without a guide nothing in the
+    sequence says which record a region is on, and taking the first record of a multi-amplicon FASTA
+    scored samples against the wrong amplicon — 0 reads spanning, or, between two similar alleles,
+    the differences counted as edits — with no warning."""
+    mm = tool("minimap2")
+    if not mm:
+        return None
+    fa = sw / f"{safe(S)}_allrefs.fa"
+    write_fasta(fa, refs)
+    qs = files if isinstance(files, (list, tuple)) else [files]
+    cnt = {}
+    try:
+        with open(logf, "a") as lf:
+            pr = subprocess.run([str(mm.path), "-ax", preset, "-t", str(a.threads), "--secondary=no",
+                                 str(fa)] + [str(q) for q in qs], stdout=subprocess.PIPE, stderr=lf,
+                                text=True, env=mm.env() if hasattr(mm, "env") else None)
+        for line in pr.stdout.splitlines():
+            if line.startswith("@"):
+                continue
+            f = line.split("\t", 5)
+            if len(f) > 4 and not int(f[1]) & (4 | 256 | 2048):
+                cnt[f[2]] = cnt.get(f[2], 0) + 1
+    except Exception as e:
+        warn(f"[{S}] could not tell which reference record the reads are from: {e}")
+        return None
+    if not cnt:
+        return None
+    best = max(cnt, key=cnt.get)
+    return next(((n, sq) for n, sq in refs if n == best), None)
+
+
 def crispr_sample(S: str, sm: dict, res: dict, a, refs: list, pins: dict, sw: Path, logf: Path,
-                  guide: str) -> dict:
+                  guide: str, region: tuple | None = None) -> dict:
     """% insertion / deletion / substitution at the cut site, from ALL the sample's reads against the
     wild type (not the target-size reads: a read with a large indel is not of target size)."""
-    wt = crispr_reference(refs, pins, S, res, guide, a)
+    wt = None
+    if region and not guide:
+        named = LC.region_record(getattr(a, "crispr_region", ""), S)
+        if named:
+            wt = next(((n, sq) for n, sq in refs if n == named or n.split(".")[0] == named.split(".")[0]), None)
+            if not wt:
+                return {"sample": S, "set": res["set"], "error": f"the region names the record '{named}', "
+                        f"which is not among the references ({', '.join(n for n, _q in refs[:6])})"}
+        elif len(refs) > 1 and not (pins.get(S) or pins.get(_norm(S))):
+            wt = majority_record(refs, sm["files"], sw, S, a, logf, sm.get("preset", "map-ont"))
+            if wt:
+                warn(f"[{S}] {len(refs)} reference records and a region with no record named: "
+                     f"the region is taken on {wt[0]}, the record most reads map to "
+                     f"(write {wt[0]}:{region[0] + 1}-{region[1] + 1} to say so)")
+    wt = wt or crispr_reference(refs, pins, S, res, guide, a)
     if not wt:
         return {"sample": S, "set": res["set"], "error": "no wild-type reference for this sample"}
     wname, wseq = wt
-    gi = find_cut_checked(wseq, guide, a)
+    # No guide (the customer did not use one) but a region they expect the change in: the window is
+    # the region itself and there is no cut site. Everything after this line is the same either way.
+    gi = LC.region_site(wseq, *region) if (region and not guide) else find_cut_checked(wseq, guide, a)
     if isinstance(gi, str):
         return {"sample": S, "set": res["set"], "target": wname, "error": gi}
     mm = tool("minimap2")
     rfa = sw / f"{safe(S)}_wt.fa"
     write_fasta(rfa, [(wname, wseq)])
     P = LC.profile_reads(rfa, wname, wseq, sm["files"], gi["cut"], a.crispr_window, a.threads, logf, mm,
-                         preset=sm.get("preset", "map-ont"))
+                         preset=sm.get("preset", "map-ont"), lo=gi.get("lo"), hi=gi.get("hi"))
     if P is None:
         return {"sample": S, "set": res["set"], "target": wname, "error": "minimap2 failed"}
     out = P.result(dict(gi, guide=guide))
@@ -1038,10 +1086,38 @@ def crispr_sample(S: str, sm: dict, res: dict, a, refs: list, pins: dict, sw: Pa
     if out["reads_spanning"] < 100:
         out["note"] = (f"only {out['reads_spanning']} read(s) span the window — the percentages are "
                        "indicative")
+    if gi.get("mode") == "region":
+        log(f"  [{S}] CRISPR: region {wname}:{gi['region'][0]}-{gi['region'][1]} (no guide), "
+            f"{out['reads_spanning']} reads span it — {out['pct_indel']:.2f}% indel, "
+            f"{out['pct_substitution']:.2f}% substitution")
+        return out
     log(f"  [{S}] CRISPR: cut at {wname}:{gi['cut'] + 1} ({gi['strand']} strand, PAM {gi['pam']}"
         + ("" if gi["pam_ok"] else ", no PAM next to the guide") + f"), {out['reads_spanning']} reads span "
         f"±{a.crispr_window} bp — {out['pct_indel']:.2f}% indel, {out['pct_substitution']:.2f}% substitution")
     return out
+
+
+def crispr_is_control(S: str, a) -> bool:
+    named = {c.strip().lower() for c in re.split(r"[;,\n]+", getattr(a, "control", "") or "") if c.strip()}
+    return S.lower() in named if named else LC.is_control(S)
+
+
+def common_spec(spec: str, getter) -> str:
+    """The guide every per-sample entry agrees on (or the job-wide one), '' if they differ."""
+    default, per = LC.parse_per_sample(spec)
+    if default:
+        return getter(spec, "\x00no-such-sample")
+    vals = {getter(spec, k) for k in per}
+    return vals.pop() if len(vals) == 1 else ""
+
+
+def common_region(spec: str):
+    default, per = LC.split_region_spec(spec)
+    if default:
+        return LC.parse_region(LC._strip_record(default))
+    vals = {LC.parse_region(LC._strip_record(v)) for v in per.values()}
+    vals.discard(None)
+    return vals.pop() if len(vals) == 1 else None
 
 
 def find_cut_checked(wseq: str, guide: str, a):
@@ -1296,14 +1372,23 @@ def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pin
     # CRISPR/Cas editing at the cut site, against the wild-type (unedited) reference
     if getattr(a, "crispr", "off") == "on" and refs:
         g = LC.guide_for(a.guide, S)
+        rg = None if g else LC.region_for(getattr(a, "crispr_region", ""), S)   # a guide wins if both
+        if not g and not rg and crispr_is_control(S, a):
+            # Per-sample regions ('E1=208-227; E2=208-227') leave the control without one, and then it
+            # gives no background at all. When the edited samples share one site, so does the control.
+            g = common_spec(a.guide, LC.guide_for)
+            rg = None if g else common_region(getattr(a, "crispr_region", ""))
+            if g or rg:
+                log(f"  [{S}] control: measured at the same "
+                    + (f"guide as the other samples" if g else f"region {rg[0] + 1}-{rg[1] + 1}"))
         if g and len([t for t in res["targets"] if t.get("consensus")]) > 1:
             warn(f"[{S}] {len(res['targets'])} PCR targets but one guide: the CRISPR analysis is done "
                  "once, on the wild-type record that holds the guide")
-        if not g:
-            warn(f"[{S}] CRISPR analysis: no guide for this sample")
+        if not g and not rg:
+            warn(f"[{S}] CRISPR analysis: no guide and no region for this sample")
         else:
             try:
-                res["crispr"] = crispr_sample(S, sm, res, a, refs, pins, sw, logf, g)
+                res["crispr"] = crispr_sample(S, sm, res, a, refs, pins, sw, logf, g, region=rg)
             except Exception as e:
                 warn(f"[{S}] CRISPR analysis failed: {e}")
                 res["crispr"] = {"sample": S, "set": res["set"], "error": str(e)}
@@ -1577,10 +1662,24 @@ def html_report(results: list, a, th: dict, job: str) -> str:
         sec += 1
         side = ("5\u2032 of the PAM" if a.pam_side == "3prime" else
                 "into the protospacer from the PAM end")
-        o.append(f"<p>All reads of each sample were mapped to the unedited (wild-type) sequence; the cut "
-                 f"site is {a.cut_offset} bp {side} of the guide given ({e(a.pam)}). Every read that spans "
-                 f"the quantification window (\u00b1{a.crispr_window} bp around the cut) was compared with "
-                 "the wild type and counted as an insertion, a deletion, a substitution or unmodified. In "
+        n_reg = [c for c in ok if c.get("mode") == "region"]
+        n_gd = [c for c in ok if c.get("mode") != "region"]
+        regs = sorted({f"{c['window_start']}-{c['window_end']}" for c in n_reg})
+        g_txt = (f"for the samples made with a guide, the cut site is {a.cut_offset} bp {side} of the guide "
+                 f"({e(a.pam)}) and the quantification window is \u00b1{a.crispr_window} bp around it")
+        r_txt = (f"for the samples made without a guide RNA there is no cut site, and the window is the "
+                 f"reference region given for the expected modification ({', '.join(regs)}, 1-based, both "
+                 f"ends included)")
+        if n_reg and n_gd:
+            where = g_txt + "; " + r_txt + ". "
+        elif n_reg:
+            where = r_txt.replace("for the samples made without a guide RNA there is", "no guide RNA was "
+                                  "used for these samples, so there is") + ". "
+        else:
+            where = g_txt.replace("for the samples made with a guide, the", "the") + ". "
+        where += ("Every read that spans the window was compared with the wild type and counted as an "
+                  "insertion, a deletion, a substitution or unmodified. In ")
+        o.append(f"<p>All reads of each sample were mapped to the unedited (wild-type) sequence; " + where +
                  "the table a read with more than one kind of event is counted in each, so the columns can "
                  "add up to more than 100 %; in the figures each read is drawn in one class only "
                  "(deletion before insertion before substitution), so a bar is exactly 100 %. Every "
@@ -1592,13 +1691,16 @@ def html_report(results: list, a, th: dict, job: str) -> str:
                 o.append("<p class='m'>Nanopore reads carry base-calling error, so part of the raw percentage "
                          "is not editing. The next figure subtracts the unedited control sample.</p>")
                 o.append(LC.svg_stacked(edited, corrected=True))
-            o.append("<table><tr><th>Sample</th><th>Wild type</th><th>Cut</th><th>Reads aligned</th>"
+            any_region = any(c.get("mode") == "region" for c in ok)
+            o.append("<table><tr><th>Sample</th><th>Wild type</th>"
+                     + ("<th>Cut / region</th>" if any_region else "<th>Cut</th>") + "<th>Reads aligned</th>"
                      "<th>Reads in window</th><th>% insertion</th><th>% deletion</th><th>% substitution</th>"
                      "<th>% indel</th><th>% unmodified</th><th>Control-corrected % indel</th><th>Note</th></tr>")
             dash = "\u2014"
             for c in ok:
                 o.append(f"<tr><td>{e(c['sample'])}" + (" <span class='m'>(control)</span>" if c.get("is_control") else "")
-                         + f"</td><td>{e(str(c.get('reference', '')))}</td><td>{c['cut'] + 1}</td>"
+                         + f"</td><td>{e(str(c.get('reference', '')))}</td>"
+                         + f"<td>{LC.window_label(c) if c.get('mode') == 'region' else c['cut'] + 1}</td>"
                          f"<td>{c['reads_aligned']:,}</td><td>{c['reads_spanning']:,}</td>"
                          f"<td>{c['pct_insertion']:.2f}</td>"
                          f"<td>{c['pct_deletion']:.2f}</td><td>{c['pct_substitution']:.2f}</td>"
@@ -1608,10 +1710,14 @@ def html_report(results: list, a, th: dict, job: str) -> str:
             o.append("</table>")
             for c in ok:
                 g = c.get("guide") or {}
-                o.append(f"<h3>{e(c['sample'])}</h3><p class='m'>guide {e(g.get('guide', ''))} "
-                         f"({e(g.get('strand', ''))} strand), PAM {e(g.get('pam', ''))}"
-                         + ("" if g.get("pam_ok", True) else " — no PAM next to the protospacer")
-                         + f", cut before position {c['cut'] + 1}, window {c['window_start']}-{c['window_end']}, "
+                if c.get("mode") == "region":
+                    head = (f"no guide — region {c['window_start']}-{c['window_end']} of the wild type, ")
+                else:
+                    head = (f"guide {e(g.get('guide', ''))} ({e(g.get('strand', ''))} strand), "
+                            f"PAM {e(g.get('pam', ''))}"
+                            + ("" if g.get("pam_ok", True) else " — no PAM next to the protospacer")
+                            + f", cut before position {c['cut'] + 1}, window {c['window_start']}-{c['window_end']}, ")
+                o.append(f"<h3>{e(c['sample'])}</h3><p class='m'>" + head +
                          f"wild type in the window {e(c['wt_window'])}"
                          + (f" · control {e(str(c.get('control_sample')))}" if c.get("control_sample") else "")
                          + "</p>")
@@ -1669,13 +1775,15 @@ def main(argv=None) -> int:
     ap.add_argument("--cut_offset", type=int, default=3, help="cut this many bp from the PAM end of the protospacer "
                     "(SpCas9: 3; Cas12a with --pam_side 5prime: about 18)")
     ap.add_argument("--crispr_window", type=int, default=10, help="quantification window: ± bp around the cut")
+    ap.add_argument("--crispr_region", default="", help="no guide: the reference region to quantify, "
+                    "1-based, both ends included — '160-180', or 'Sample=160-180; Sample=…'")
     ap.add_argument("--control", default="", help="unedited control sample name(s); empty = found by name "
                     "(WT, control, unedited …)")
     ap.add_argument("--ref_cache", default=str(Path.home() / ".ngamp_lpcr_refs"))
     ap.add_argument("--app_version", default="")
     a = ap.parse_args(argv)
     if a.crispr == "auto":
-        a.crispr = "on" if (a.guide or "").strip() else "off"
+        a.crispr = "on" if ((a.guide or "").strip() or (a.crispr_region or "").strip()) else "off"
     a.crispr_window = max(1, min(500, int(a.crispr_window)))
     t0 = time.time()
     inp, out = Path(a.input), Path(a.output)
@@ -1713,10 +1821,18 @@ def main(argv=None) -> int:
         warn("CRISPR analysis needs the unedited (wild-type) sequence: give an accession or a FASTA whose "
              "file name contains 'ref', 'wt' or 'wild' — the analysis is skipped")
         a.crispr = "off"
-    if a.crispr == "on":
+    if a.crispr == "on" and (a.guide or "").strip():
         gd, gp = LC.parse_per_sample(a.guide)
         log(f"  CRISPR: guide {gd or '(per sample)'}" + (f", {len(gp)} per-sample guide(s)" if gp else "")
             + f", PAM {a.pam}, cut {a.cut_offset} bp 5' of the PAM, window ±{a.crispr_window} bp")
+    if a.crispr == "on" and (a.crispr_region or "").strip():
+        rd, rp = LC.split_region_spec(a.crispr_region)
+        for b in LC.region_problems(a.crispr_region):
+            warn(f"CRISPR region {b} cannot be used — write it as 160-180; samples without a readable "
+                 "region are skipped")
+        log(f"  CRISPR: region {rd or '(per sample)'}"
+            + (f", {len(rp)} per-sample region(s)" if rp else "")
+            + " (1-based, both ends included) for samples with no guide")
     model = ""
     if a.medaka != "off":
         first = next((sm["files"] for st in sets for sm in st["samples"]), [])
@@ -1776,6 +1892,10 @@ def main(argv=None) -> int:
                      + ", ".join(sorted(ctrl)) + " — name the control in the job if that is wrong")
         else:
             log(f"  CRISPR control (unedited): {', '.join(sorted(ctrl))}")
+            have = {c["sample"] for c in crows}
+            for c in sorted(ctrl - have):
+                warn(f"CRISPR control {c} has no editing result (no guide or region for it) — "
+                     "nothing was subtracted from the other samples")
         if not ctrl:
             warn("CRISPR: no unedited control sample — the raw percentages are reported as they are; "
                  "Nanopore sequencing error is not subtracted")

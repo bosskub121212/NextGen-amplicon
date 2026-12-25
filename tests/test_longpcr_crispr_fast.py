@@ -198,6 +198,111 @@ def main():
           and all(x in fe for x in ("lpGuide", "lpPam", "lpWin", "lpCtrl", "lpSide", "lpcr_guide", "D.crispr_head"))
           and all(x in hl for x in ("import longpcr_crispr as LC", "crispr_sample(", "write_crispr_files(")))
 
+    # ── a region instead of a guide (v2.85.3) ────────────────────────────────
+    # A customer's sample made without a guide RNA, who says the change should be at positions
+    # 160-180 of the amplicon: there is no cut site, the window is the region itself.
+    check("region: '160-180' is positions 160 to 180, 1-based, both ends included",
+          LC.parse_region("160-180") == (159, 179), LC.parse_region("160-180"))
+    check("region: an en dash, '..', 'to' and a reversed pair all read the same",
+          all(LC.parse_region(x) == (159, 179) for x in ("160–180", "160..180", "160 to 180", "180-160")),
+          [LC.parse_region(x) for x in ("160–180", "160..180", "160 to 180", "180-160")])
+    check("region: something that is not a region is refused, not guessed",
+          all(LC.parse_region(x) is None for x in ("", "abc", "160", "0-20", "ACGTACGT")))
+    check("region: the forms people type — '160-180 bp', 'pos 160-180', '160:180', a minus sign",
+          all(LC.parse_region(x) == (159, 179) for x in ("160-180bp", "160-180 bp", "pos 160-180",
+                                                         "160:180", "160−180", "c.160-180")),
+          [LC.parse_region(x) for x in ("160-180bp", "160-180 bp", "pos 160-180", "160:180", "160−180")])
+    check("region: '160-180, 200-220' is NOT quietly the last of the two — it is reported",
+          LC.region_for("160-180, 200-220", "S1") is None
+          and any("one region per sample" in b for b in LC.region_problems("160-180, 200-220")),
+          (LC.region_for("160-180, 200-220", "S1"), LC.region_problems("160-180, 200-220")))
+    check("region: a region longer than 2 kb is refused (a typo on a large reference)",
+          isinstance(LC.region_site("A" * 3_000_000, 1000, 1_900_000), str)
+          and any("longer than" in b for b in LC.region_problems("1000-1900000")))
+    check("region: a record can be named in front, and '160:180' alone is still a range",
+          LC.region_for("WT_amplicon:160-180", "S1") == (159, 179)
+          and LC.region_record("WT_amplicon:160-180", "S1") == "WT_amplicon"
+          and LC.region_record("160:180", "S1") == "")
+    check("region and guide per sample: the sample name matches in any case ('s1=' means S1)",
+          LC.region_for("s1=160-180", "S1") == (159, 179)
+          and LC.guide_for("s1=AAAACCCCGGGGTTTTACGT", "S1") == "AAAACCCCGGGGTTTTACGT")
+    check("region per sample: 'S1=160-180; S2=150-170', and one for every sample",
+          LC.region_for("S1=160-180; S2=150-170", "S2") == (149, 169)
+          and LC.region_for("160-180", "anything") == (159, 179)
+          and LC.region_for("S1=160-180", "S9") is None)
+    check("a region past the end of the wild type is said, not quietly clipped",
+          isinstance(LC.region_site("A" * 170, 159, 179), str)
+          and "runs past the end" in LC.region_site("A" * 170, 159, 179))
+    site = LC.region_site(ref, 159, 179)
+    check("region site: no PAM, no strand, a centre for the figures, and the bounds",
+          site["mode"] == "region" and site["lo"] == 159 and site["hi"] == 179
+          and 159 <= site["cut"] <= 180 and site["region"] == [160, 180], site)
+
+    PR = LC.Profile(ref, site["cut"], 10, site["lo"], site["hi"])
+    PR.add(0, "600M", ref)                                              # unmodified
+    PR.add(0, "170M3D427M", ref[:170] + ref[173:])                      # 3 bp deletion inside
+    PR.add(0, "195M4D401M", ref[:195] + ref[199:])                      # deletion at 196: outside
+    PR.add(165, "200M", ref[165:365])                                   # starts inside: does not span
+    rr = PR.result(dict(site, guide=""))
+    check("region window: exactly 160-180, with the wild-type bases of that stretch",
+          rr["window_start"] == 160 and rr["window_end"] == 180 and rr["wt_window"] == ref[159:180],
+          (rr["window_start"], rr["window_end"]))
+    check("region classification: the deletion inside is counted, the one outside is not, and a read "
+          "that starts inside the region is not counted as spanning it",
+          rr["reads_spanning"] == 3 and rr["deletion"] == 1 and rr["unmodified"] == 2
+          and rr["reads_partial"] == 1, {k: rr[k] for k in ("reads_spanning", "deletion", "unmodified",
+                                                            "reads_partial")})
+    check("the result says it was a region", rr["mode"] == "region")
+    row = LC.summary_row(dict(rr, sample="S1", set="NP1", reference="amp"))
+    check("the summary row reads as a region: no guide, no PAM, no cut position, the window as 160-180",
+          row[3] == "(region, no guide)" and row[4] == "" and row[5] == "" and row[6] == "160-180", row[:7])
+    gr = LC.summary_row(dict(r, sample="S1", set="NP1", reference="amp"))
+    check("and a guide's row is unchanged: the guide, the cut and ±10 bp",
+          gr[3] == guide and gr[5] == 218 and gr[6] == "±10 bp", gr[:7])
+    sv = LC.svg_positions(rr)
+    check("the position figure marks the region and draws no cut line, since there is no cut",
+          "region 160-180" in sv and ">cut<" not in sv)
+    check("the definitions sheet explains what a region means",
+          any(d[0] == "Region (no guide)" for d in LC.defs()))
+    sn = LC.svg_nucleotides(dict(rr, ref=ref))
+    check("the nucleotide figure in region mode: no invented cut line, and the whole region drawn",
+          ">cut<" not in sn and "positions 155-185" in sn, sn[-160:])
+    wide = LC.Profile(ref, 250, 10, 49, 449)
+    wide.add(0, "600M", ref)
+    snw = LC.svg_nucleotides(dict(wide.result({"mode": "region"}), ref=ref))
+    check("a wide region (50-450) is drawn whole, not ±20 around its middle",
+          "positions 45-455" in snw, snw[-120:])
+    c_rows = [dict(rr, sample="WT", set="NP1", target="amp", window_start=60, window_end=80),
+              dict(rr, sample="E1", set="NP1", target="amp")]
+    LC.apply_control(c_rows, {"WT"})
+    check("a control measured over a different window is not subtracted, and the row says why",
+          "corrected_pct_indel" not in c_rows[1] and "not corrected" in (c_rows[1].get("note") or ""),
+          c_rows[1].get("note"))
+    s_rows = [dict(rr, sample="WT", set="NP1", target="amp"), dict(rr, sample="E1", set="NP1", target="amp")]
+    LC.apply_control(s_rows, {"WT"})
+    check("the same window: the control is subtracted as before", "corrected_pct_indel" in s_rows[1])
+
+    ap_ok = "--crispr_region" in hl and 'a.crispr = "on" if ((a.guide or "").strip() or (a.crispr_region' in hl
+    check("pipeline: --crispr_region exists, and turns the analysis on by itself like a guide does", ap_ok)
+    check("pipeline: a sample with a region and no guide is analysed, and a guide wins if both are given",
+          "rg = None if g else LC.region_for(" in hl and "crispr_sample(S, sm, res, a, refs, pins, sw, logf, g, region=rg)" in hl)
+    check("app: the job field reaches the pipeline, as --crispr_region=VALUE so a leading '-' is not an option",
+          "lpcr_region:" in mp and '"--crispr_region=" + _rg' in mp)
+    check("pipeline: a control with no region of its own is measured at the site the others share",
+          "if not g and not rg and crispr_is_control(S, a):" in hl and "def common_region(" in hl)
+    check("pipeline: a named control with no editing result is said, not silently skipped",
+          "has no editing result (no guide or region for it)" in hl)
+    check("pipeline: several reference records and no record named → the record most reads map to",
+          "def majority_record(" in hl and "the record most reads map to" in hl)
+    check("pipeline: the methods paragraph describes guide and region samples separately when mixed",
+          "for the samples made with a guide" in hl and "for the samples made without a guide RNA" in hl)
+    check("console: the New job form has the region box, and it is posted",
+          'id="lpRegion"' in fe and "lpcr_region: ((document.getElementById(\"lpRegion\")" in fe.replace("'", '"')
+          or ('id="lpRegion"' in fe and 'lpcr_region: ((document.getElementById("lpRegion")' in fe))
+    check("console: Run again can set the guide or the region on a Long-PCR job",
+          "function lpcrCrisprStep()" in fe and '["lpcr_region", "Region instead of a guide"' in fe
+          and 'sp.key === "ONT-LPCR") sp = {key: sp.key, steps: sp.steps.concat([lpcrCrisprStep()])}' in fe)
+
     if not L.tool("minimap2"):
         print("  (minimap2 not installed here — the end-to-end check is skipped)")
         return
@@ -242,6 +347,89 @@ def main():
         check("the cut site and the guide are reported with every row",
               int(e1.get("Cut_position", 0)) == cut + 1 and e1.get("Guide") == guide and e1.get("PAM") == "TGG",
               {k: e1.get(k) for k in ("Cut_position", "Guide", "PAM")})
+        # ── the same reads, no guide: a region over the edit, and a region away from it ──
+        # What a customer without a guide RNA asks for ("look at 160-180"). Over the edit the numbers
+        # must match the guide run's; away from it they must be ~0 — that is what shows the region,
+        # and nothing else, decides what is counted.
+        for reg, label in (("208-227", "over"), ("400-420", "away")):
+            out_r = tmp / f"out_region_{label}"
+            rc_r = L.main(["--input", str(up), "--output", str(out_r), "--threads", "2", "--medaka", "off",
+                           "--job_name", "CRISPR_SIM", "--variant_mode", "consensus",
+                           "--references", "WT_amplicon", "--crispr_region", reg, "--control", "WT"])
+            DR = _json.loads((out_r / "longpcr_results.json").read_text())
+            rr_ = {r[1]: dict(zip(DR["crispr_head"], r)) for r in DR["crispr"]}
+            e1r = rr_.get("E1", {})
+            check(f"region {reg} ({label}): the run finished with no guide and every sample has a row",
+                  rc_r == 0 and set(rr_) == {"WT", "E1", "E2"}, (rc_r, list(rr_)))
+            check(f"region {reg} ({label}): the row says region, no guide, window {reg}",
+                  e1r.get("Guide") == "(region, no guide)" and e1r.get("Window") == reg
+                  and e1r.get("Cut_position") in ("", None),
+                  {k: e1r.get(k) for k in ("Guide", "Window", "Cut_position")})
+            if label == "over":
+                check("region over the edit: E1 shows the same ~60 % deletion the guide run found",
+                      50 <= float(e1r.get("Percent_deletion", 0)) <= 70
+                      and abs(float(e1r.get("Percent_deletion", 0)) - float(e1.get("Percent_deletion", 0))) < 3,
+                      {"region": e1r.get("Percent_deletion"), "guide": e1.get("Percent_deletion")})
+                check("region over the edit: E2 shows the ~50 % insertion",
+                      40 <= float(rr_.get("E2", {}).get("Percent_insertion", 0)) <= 60,
+                      rr_.get("E2", {}).get("Percent_insertion"))
+                rep = next((out_r / "Final_Report_All_Sets").rglob("*.html"), None)
+                html = rep.read_text(encoding="utf-8") if rep else ""
+                check("the report says no guide RNA was used and names the region",
+                      "no guide RNA was used" in html and "208-227" in html, rep)
+            else:
+                # The simulated reads carry 0.24 % indel error per base, so any 21-bp window shows ~5 %
+                # of reads with an indel in EVERY sample, edited or not. Away from the edit E1 must look
+                # like the unedited control — the control-corrected value is what says "no editing here".
+                wtr_ = rr_.get("WT", {})
+                raw_e1, raw_wt = float(e1r.get("Percent_indel", 100)), float(wtr_.get("Percent_indel", -100))
+                corr = e1r.get("Corrected_percent_indel", "")
+                check("region away from the edit: E1 looks like the unedited control (only the reads' own "
+                      "error), so the corrected indel is about 0 — the region decides what is counted",
+                      abs(raw_e1 - raw_wt) < 3 and corr != "" and float(corr) <= 3
+                      and float(e1r.get("Percent_deletion", 100)) < 10,
+                      {"E1_raw": raw_e1, "WT_raw": raw_wt, "E1_corrected": corr,
+                       "E1_deletion": e1r.get("Percent_deletion")})
+        # ── a FASTA with a decoy record FIRST, region with no record named ──
+        decoy = "".join(rng.choice("ACGT") for _ in range(600))
+        up2 = tmp / "up_multi"
+        import shutil as _sh
+        _sh.copytree(up, up2)
+        (up2 / "wildtype_ref.fasta").write_text(f">OTHER_amp\n{decoy}\n>WT_amplicon\n{ref}\n")
+        out_m = tmp / "out_multi"
+        L.main(["--input", str(up2), "--output", str(out_m), "--threads", "2", "--medaka", "off",
+                "--job_name", "CRISPR_SIM", "--variant_mode", "consensus", "--references", "x",
+                "--crispr_region", "208-227", "--control", "WT"])
+        DM = _json.loads((out_m / "longpcr_results.json").read_text())
+        rm_ = {r[1]: dict(zip(DM["crispr_head"], r)) for r in DM["crispr"]}
+        check("several reference records, the decoy first: the region is taken on the record the reads "
+              "are from, and E1 shows its deletion",
+              rm_.get("E1", {}).get("Wild_type") == "WT_amplicon"
+              and 50 <= float(rm_.get("E1", {}).get("Percent_deletion", 0)) <= 70,
+              {k: rm_.get("E1", {}).get(k) for k in ("Wild_type", "Percent_deletion", "Reads_spanning")})
+
+        # ── per-sample regions that leave the control out ──
+        out_p = tmp / "out_persample"
+        L.main(["--input", str(up), "--output", str(out_p), "--threads", "2", "--medaka", "off",
+                "--job_name", "CRISPR_SIM", "--variant_mode", "consensus", "--references", "WT_amplicon",
+                "--crispr_region", "E1=208-227; E2=208-227", "--control", "WT"])
+        DP = _json.loads((out_p / "longpcr_results.json").read_text())
+        rp_ = {r[1]: dict(zip(DP["crispr_head"], r)) for r in DP["crispr"]}
+        check("per-sample regions without the control: the control is measured at the same region and "
+              "E1 is corrected against it",
+              "WT" in rp_ and rp_["WT"].get("Window") == "208-227" and rp_.get("E1", {}).get("Control_sample") == "WT"
+              and rp_["E1"].get("Corrected_percent_indel") not in ("", None),
+              {k: rp_.get(k, {}).get("Window") for k in ("WT", "E1")} | {"E1_ctrl": rp_.get("E1", {}).get("Control_sample")})
+
+        # ── mixed: E1 with a guide, E2 and the control with a region ──
+        out_x = tmp / "out_mixed"
+        L.main(["--input", str(up), "--output", str(out_x), "--threads", "2", "--medaka", "off",
+                "--job_name", "CRISPR_SIM", "--variant_mode", "consensus", "--references", "WT_amplicon",
+                "--guide", f"E1={guide}", "--crispr_region", "WT=208-227; E2=208-227", "--control", "WT"])
+        rep_x = next((out_x / "Final_Report_All_Sets").rglob("*.html"), None)
+        hx = rep_x.read_text(encoding="utf-8") if rep_x else ""
+        check("mixed guide and region samples: the methods describe both, not the guide for all",
+              "for the samples made with a guide" in hx and "made without a guide RNA" in hx, rep_x)
         dv = out / "Final_Report_All_Sets" / "CRISPR_SIM" / "E1"
         check("delivery: the editing workbook and the three figures are beside the sample's other files",
               (dv / "E1_CRISPR_editing.xlsx").exists() and (dv / "E1_CRISPR_positions.svg").exists()

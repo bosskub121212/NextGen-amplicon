@@ -16,7 +16,9 @@ Two readings of the same reads are reported and they answer different questions:
 
 The cut site comes from the guide (protospacer): the guide is searched in the reference on both
 strands, the PAM is checked beside it (3' for Cas9, 5' for Cas12a) and the cut is taken cut_offset bp
-from that end. A sample named as the control (unedited) gives the background that is subtracted from
+from that end. Without a guide, a REGION can be given instead (v2.85.3) — "160-180", the reference
+positions the customer expects the modification in — and the window is exactly that region; nothing
+else changes, the reads are classified the same way. A sample named as the control (unedited) gives the background that is subtracted from
 the others — with ONT reads the raw substitution rate is mostly sequencing error.
 
 Used by longpcr_pipeline.py; nothing here writes outside the paths it is given.
@@ -59,8 +61,101 @@ def parse_per_sample(spec: str) -> tuple:
 
 def guide_for(spec: str, sample: str) -> str:
     default, per = parse_per_sample(spec)
-    g = per.get(sample, default)
+    g = _per_sample_get(per, sample, default)
     return re.sub(r"[^ACGTUacgtu]", "", g or "").upper().replace("U", "T")
+
+
+# what people type for "positions 160 to 180": 160-180, 160–180, 160−180 (minus sign), 160..180,
+# 160:180, 160 to 180, with "pos" / "c." in front or "bp" behind
+_REGION_RX = re.compile(r"^\s*(?:pos(?:itions?)?\.?|c\.)?\s*(\d+)\s*(?:-|–|—|−|\.\.|:|to)\s*(\d+)\s*(?:bp|nt)?\s*$",
+                        re.I)
+MAX_REGION = 2000     # bp: the per-position arrays and the figures grow with the region
+
+
+def parse_region(text: str) -> tuple | None:
+    """'160-180' (also 160–180, 160..180, 160:180, 160 to 180, '160-180 bp', 'pos 160-180') →
+    (159, 179): 0-based, inclusive. Positions are 1-based reference positions, the way a customer reads
+    them off the amplicon. None if not a region."""
+    m = _REGION_RX.match(text or "")
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    if a < 1 or b < 1:
+        return None
+    lo, hi = min(a, b), max(a, b)
+    return lo - 1, hi - 1
+
+
+def split_region_spec(spec: str) -> tuple[str, dict]:
+    """(region for every sample, {sample: region}). Unlike guides, a spec with no '=' is ONE region
+    for the whole job and is not split on commas: "160-180, 200-220" must not quietly become the last
+    of the two — it is reported as unreadable instead (see region_problems)."""
+    spec = (spec or "").strip()
+    if "=" not in spec:
+        return spec, {}
+    default, per = parse_per_sample(spec)
+    return default, per
+
+
+def _per_sample_get(per: dict, sample: str, default: str = "") -> str:
+    """Exact name first, then the same name in any case — 's1=' meant S1."""
+    if sample in per:
+        return per[sample]
+    low = {k.lower(): v for k, v in per.items()}
+    return low.get((sample or "").lower(), default)
+
+
+def region_for(spec: str, sample: str, record: str = "") -> tuple | None:
+    """The region for this sample: one for the job ('160-180') or per sample ('S1=160-180; S2=…').
+    A region may name the wild-type record it is on: 'WT_amplicon:160-180' (see region_record)."""
+    default, per = split_region_spec(spec)
+    txt = _per_sample_get(per, sample, default)
+    return parse_region(_strip_record(txt))
+
+
+def _strip_record(txt: str) -> str:
+    """'WT_amplicon:160-180' → '160-180'. A bare '160:180' is a range, not a record."""
+    m = re.match(r"^\s*([A-Za-z_][\w.|-]*)\s*:\s*(.+)$", txt or "")
+    return m.group(2) if m and parse_region(m.group(2)) else (txt or "")
+
+
+def region_record(spec: str, sample: str) -> str:
+    """The record named in front of the region, '' if none."""
+    default, per = split_region_spec(spec)
+    txt = _per_sample_get(per, sample, default)
+    m = re.match(r"^\s*([A-Za-z_][\w.|-]*)\s*:\s*(.+)$", txt or "")
+    return m.group(1) if m and parse_region(m.group(2)) else ""
+
+
+def region_problems(spec: str) -> list[str]:
+    """What cannot be read in a region spec — said at the start of the run, not discovered as a
+    missing section at the end."""
+    default, per = split_region_spec(spec)
+    bad = []
+    if default and not parse_region(_strip_record(default)):
+        bad.append(f"'{default}'" + (" — one region per sample; for several samples write "
+                                     "S1=160-180; S2=200-220" if "," in default else ""))
+    bad += [f"{k}='{v}'" for k, v in per.items() if not parse_region(_strip_record(v))]
+    for txt in ([default] if default else []) + list(per.values()):
+        r = parse_region(_strip_record(txt))
+        if r and r[1] - r[0] + 1 > MAX_REGION:
+            bad.append(f"'{txt}' is {r[1] - r[0] + 1} bp — longer than the {MAX_REGION} bp a region "
+                       "may be (a typo on a large reference?)")
+    return bad
+
+
+def region_site(ref: str, lo: int, hi: int) -> dict | str:
+    """What find_cut() gives for a guide, for a region: the window bounds, and a centre for the figures.
+    A string when the region does not fit the wild-type sequence (said, not silently clipped)."""
+    n = len(ref or "")
+    if hi >= n:
+        return (f"the region {lo + 1}-{hi + 1} runs past the end of the wild-type sequence "
+                f"({n} bp) — check the positions against the reference")
+    if hi - lo + 1 > MAX_REGION:
+        return (f"the region {lo + 1}-{hi + 1} is {hi - lo + 1} bp, longer than the {MAX_REGION} bp a "
+                "region may be — the editing analysis looks at a site, not a whole reference")
+    return {"cut": (lo + hi + 1) // 2, "region": [lo + 1, hi + 1], "lo": lo, "hi": hi,
+            "strand": "", "pam": "", "pam_ok": True, "hits": 1, "other_cuts": [], "mode": "region"}
 
 
 def pam_matches(seq: str, pam: str) -> bool:
@@ -125,11 +220,16 @@ class Profile:
     region around the cut only (the window is always inside it), so a whole-genome reference costs
     no more than an amplicon."""
 
-    def __init__(self, ref: str, cut: int, window: int):
+    def __init__(self, ref: str, cut: int, window: int, lo: int | None = None, hi: int | None = None):
         n = len(ref)
         self.ref, self.cut, self.window = ref, cut, window
-        self.lo = max(0, cut - window)
-        self.hi = min(n - 1, cut + window - 1)     # inclusive
+        if lo is not None and hi is not None:
+            # a region given by its two ends (no guide): the window IS the region, not ±W around a cut
+            self.lo, self.hi = max(0, lo), min(n - 1, hi)
+            window = max(cut - self.lo, self.hi - cut + 1)
+        else:
+            self.lo = max(0, cut - window)
+            self.hi = min(n - 1, cut + window - 1)     # inclusive
         span = max(MAXP, window + 5)
         self.r0 = max(0, cut - span)
         self.r1 = min(n, cut + span)
@@ -272,8 +372,9 @@ class Profile:
         wt = self.ref[self.lo:self.hi + 1]
         al = [{"allele": a, "reads": n, "percent": self.pct(n), "type": self.allele_type(a, wt)}
               for a, n in self.alleles.most_common(top_alleles)]
+        mode = (guide or {}).get("mode", "guide")
         return {
-            "version": VERSION, "cut": self.cut, "window": self.window,
+            "version": VERSION, "cut": self.cut, "window": self.window, "mode": mode,
             "window_start": self.lo + 1, "window_end": self.hi + 1, "wt_window": wt,
             "pos_start": self.r0, "guide": guide or {},
             "reads_aligned": self.total, "reads_spanning": self.spanning,
@@ -295,14 +396,14 @@ class Profile:
 
 def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, window: int,
                   threads: int, logf: Path, minimap2, preset: str = "map-ont",
-                  min_mapq: int = 1) -> Profile | None:
+                  min_mapq: int = 1, lo: int | None = None, hi: int | None = None) -> Profile | None:
     """minimap2 straight into the classifier (no SAM on disk). reads: path or list of paths (read 1 and
     read 2 of paired short reads with preset 'sr': minimap2 pairs them, and a fragment whose both mates
     span the window is counted once)."""
     qs = reads if isinstance(reads, (list, tuple)) else [reads]
     cmd = [str(minimap2.path), "-ax", preset, "-t", str(threads), "--secondary=no", str(ref_fa)] + \
           [str(q) for q in qs]
-    P = Profile(ref_seq, cut, window)
+    P = Profile(ref_seq, cut, window, lo, hi)
     counted = set()
     logf.parent.mkdir(parents=True, exist_ok=True)
     with open(logf, "a") as lf:
@@ -358,6 +459,15 @@ def apply_control(rows: list, control_names: set) -> list:
         c = ctrl.get((r["set"], r["target"])) or ctrl.get((None, r["target"]))
         r["is_control"] = r["sample"] in control_names
         if not c or c is r:
+            continue
+        # A background measured over a different stretch of the wild type is not this sample's
+        # background: with per-sample regions (or guides) the control's window can differ, and
+        # subtracting it anyway gives a corrected value for a window nobody measured.
+        if (c.get("window_start"), c.get("window_end")) != (r.get("window_start"), r.get("window_end")):
+            r["note"] = "; ".join(x for x in (r.get("note"), (
+                f"not corrected: the control {c['sample']} was measured over "
+                f"{c.get('window_start')}-{c.get('window_end')}, this sample over "
+                f"{r.get('window_start')}-{r.get('window_end')}")) if x)
             continue
         r["control_sample"] = c["sample"]
         for k in PCT_KEYS:
@@ -483,9 +593,13 @@ def svg_positions(res: dict, w: int = 720, h: int = 210) -> str:
         pts = " ".join(f"{pl + i * xs:.1f},{pt + H - H * (100.0 * v / sp) / mx:.1f}"
                        for i, v in enumerate(arr))
         o.append(f'<polyline points="{pts}" fill="none" stroke="{COL[k]}" stroke-width="1.1"/>')
-    xc = pl + (cut - off) * xs
-    o.append(f'<line x1="{xc:.1f}" y1="{pt}" x2="{xc:.1f}" y2="{pt + H}" stroke="#111" stroke-dasharray="3,2"/>'
-             f'<text x="{xc:.1f}" y="{pt - 4}" text-anchor="middle" fill="{INK}" font-size="8">cut</text>')
+    if res.get("mode") != "region":                 # a region has no cut site to mark
+        xc = pl + (cut - off) * xs
+        o.append(f'<line x1="{xc:.1f}" y1="{pt}" x2="{xc:.1f}" y2="{pt + H}" stroke="#111" stroke-dasharray="3,2"/>'
+                 f'<text x="{xc:.1f}" y="{pt - 4}" text-anchor="middle" fill="{INK}" font-size="8">cut</text>')
+    else:
+        o.append(f'<text x="{(x0 + x1) / 2:.1f}" y="{pt - 4}" text-anchor="middle" fill="{INK}" '
+                 f'font-size="8">region {res["window_start"]}-{res["window_end"]}</text>')
     for g in (0, 0.5, 1.0):
         y = pt + H - H * g
         o.append(f'<line x1="{pl}" y1="{y:.1f}" x2="{pl + W}" y2="{y:.1f}" stroke="{GRID}"/>'
@@ -506,7 +620,13 @@ def svg_nucleotides(res: dict, w: int = 720, h: int = 190, span: int = 20) -> st
         return ""
     off = res.get("pos_start", 0)
     cut, n = res["cut"], len(base)
-    lo, hi = max(0, cut - span - off), min(n, cut + span - off)
+    region = res.get("mode") == "region"
+    if region:
+        # the whole region and 5 bases either side, not ±20 around its middle
+        lo = max(0, res["window_start"] - 1 - 5 - off)
+        hi = min(n, res["window_end"] + 5 - off)
+    else:
+        lo, hi = max(0, cut - span - off), min(n, cut + span - off)
     if hi <= lo:
         return ""
     pl, pr, pt, pb = 34, 10, 26, 40
@@ -517,7 +637,8 @@ def svg_nucleotides(res: dict, w: int = 720, h: int = 190, span: int = 20) -> st
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
          f'font-family="DejaVu Sans" font-size="8"><rect width="{w}" height="{h}" fill="#fff"/>',
          f'<text x="{w / 2}" y="15" text-anchor="middle" font-size="10" font-weight="bold" fill="{INK}">'
-         "Nucleotide per position around the cut site</text>"]
+         + ("Nucleotide per position in and around the region" if res.get("mode") == "region"
+            else "Nucleotide per position around the cut site") + "</text>"]
     for i in range(lo, hi):
         tot = sum(base[i]) or 1
         y = pt
@@ -531,10 +652,16 @@ def svg_nucleotides(res: dict, w: int = 720, h: int = 190, span: int = 20) -> st
         if bw >= 7:
             o.append(f'<text x="{x + bw / 2:.1f}" y="{pt + H + 9}" text-anchor="middle" fill="{INK}" '
                      f'font-size="7.5">{_esc(ref[off + i:off + i + 1])}</text>')
-    xc = pl + (cut - off - lo) * bw
-    o.append(f'<line x1="{xc:.1f}" y1="{pt - 3}" x2="{xc:.1f}" y2="{pt + H + 3}" stroke="#111" '
-             f'stroke-dasharray="3,2"/><text x="{xc:.1f}" y="{pt - 5}" text-anchor="middle" '
-             f'font-size="8" fill="{INK}">cut</text>')
+    if region:                              # shade the region; there is no cut to mark
+        xa = pl + (res["window_start"] - 1 - off - lo) * bw
+        xb = pl + (res["window_end"] - off - lo) * bw
+        o.insert(2, f'<rect x="{xa:.1f}" y="{pt - 3}" width="{max(1, xb - xa):.1f}" height="{H + 6}" '
+                    f'fill="#fef3c7"/>')
+    else:
+        xc = pl + (cut - off - lo) * bw
+        o.append(f'<line x1="{xc:.1f}" y1="{pt - 3}" x2="{xc:.1f}" y2="{pt + H + 3}" stroke="#111" '
+                 f'stroke-dasharray="3,2"/><text x="{xc:.1f}" y="{pt - 5}" text-anchor="middle" '
+                 f'font-size="8" fill="{INK}">cut</text>')
     for i, c in enumerate("ACGT-"):
         x = pl + i * 70
         o.append(f'<rect x="{x}" y="{h - 14}" width="9" height="9" fill="{cols[c]}"/>'
@@ -575,11 +702,19 @@ def note_of(r: dict) -> str:
     return "; ".join(out + ([r["note"]] if r.get("note") else []))
 
 
+def window_label(r: dict) -> str:
+    """'±10 bp' around a guide's cut; '160-180' for a region given without a guide."""
+    if r.get("mode") == "region":
+        return f"{r.get('window_start')}-{r.get('window_end')}"
+    return f"±{r.get('window', '')} bp"
+
+
 def summary_row(r: dict) -> list:
     g = r.get("guide") or {}
+    region = r.get("mode") == "region"
     return [r.get("set", ""), r.get("sample", ""), r.get("reference", r.get("target", "")),
-            g.get("guide", ""), g.get("pam", ""),
-            "" if r.get("cut") is None else r["cut"] + 1, f"±{r.get('window', '')} bp",
+            "(region, no guide)" if region else g.get("guide", ""), "" if region else g.get("pam", ""),
+            "" if (r.get("cut") is None or region) else r["cut"] + 1, window_label(r),
             r.get("reads_aligned", 0), r.get("reads_spanning", 0),
             r.get("pct_modified", 0), r.get("pct_insertion", 0), r.get("pct_deletion", 0),
             r.get("pct_substitution", 0), r.get("pct_indel", 0), r.get("pct_unmodified", 0),
@@ -620,6 +755,10 @@ def defs(cut_offset: int = 3, pam_side: str = "3prime") -> list:
     return [
         ["Term", "Meaning"],
         ["Quantification window", "±W bp around the predicted cut site; only events inside it are counted."],
+        ["Region (no guide)", "When no guide was used, the window is the reference region given (e.g. "
+         "160-180, 1-based, both ends included) and there is no cut site; everything else is the same. "
+         "An insertion right at either edge (between 159 and 160, or 180 and 181) is counted, as it "
+         "is at the edges of a guide's window."],
         ["Reads spanning", "Reads whose alignment covers the whole window — the denominator of every %."],
         ["% insertion / deletion / substitution",
          "Share of the spanning reads with at least one event of that kind inside the window. A read "

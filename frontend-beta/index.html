@@ -3324,6 +3324,9 @@ svg.pm{overflow:visible}
       row("High-confidence alleles", "depth ≥ " + (p.lpcr_min_depth || 20) + "x, ALT ≥ " + (p.lpcr_min_alt || 5) + ", ALT_AF ≥ "
                                  + (p.lpcr_min_af == null ? 10 : p.lpcr_min_af) + " % (indels ≥ " + (p.lpcr_indel_min_af == null ? 20 : p.lpcr_indel_min_af)
                                  + " %, both strands, homopolymer < " + (p.lpcr_hp_max || 5) + ")");
+      if(!p.lpcr_guide && p.lpcr_region) row("CRISPR/Cas editing", "no guide · region " + p.lpcr_region
+                                 + " of the wild type (1-based, both ends included)"
+                                 + (p.lpcr_control ? " · control " + p.lpcr_control : ""));
       if(p.lpcr_guide) row("CRISPR/Cas editing", "guide " + p.lpcr_guide + " · PAM " + (p.lpcr_pam || "NGG")
                                  + " " + (p.lpcr_pam_side === "5prime" ? "before" : "after") + " the protospacer"
                                  + " · cut " + (p.lpcr_cut_offset == null ? 3 : p.lpcr_cut_offset) + " bp from the PAM end · window \u00b1"
@@ -10575,9 +10578,32 @@ svg.pm{overflow:visible}
       });
   }
 
+  /* The Long-PCR CRISPR settings live in a panel of their own on the New job page, not in lpcrSpec(),
+     so the dialog used to have no way to change them: a job run without a guide could not be run
+     again with one — or, since v2.85.3, with a region — short of starting a new job. The same fields
+     as a step card here, with the job's keys, so seedFields / readFields handle them like any other. */
+  function lpcrCrisprStep(){
+    return {n: "C", title: "CRISPR/Cas editing",
+            why: "a guide gives the cut site; without one, a region of the wild type",
+            fields: [
+              ["lpcr_guide", "Guide (protospacer, 20 nt)", "mono", "",
+               "Empty when no guide RNA was used. A guide, if given, wins over the region."],
+              ["lpcr_region", "Region instead of a guide", "mono", "",
+               "Positions on the wild-type sequence, 1-based, both ends included: 160-180, or S1=160-180; S2=150-170. With several reference records, name it: WT_amplicon:160-180."],
+              ["lpcr_pam", "PAM (guide only)", "mono", "NGG", ""],
+              ["lpcr_pam_side", "PAM is (guide only)", "select", "3prime",
+               [["3prime", "after the protospacer (Cas9)"], ["5prime", "before the protospacer (Cas12a / Cpf1)"]]],
+              ["lpcr_cut_offset", "Cut: bp from the PAM end (guide only)", "int", "3", ""],
+              ["lpcr_window", "Window \u00b1 bp around the cut (guide only)", "int", "10", ""],
+              ["lpcr_control", "Unedited control sample", "mono", "",
+               "Its background is subtracted from the others. Empty: a sample named WT / control / unedited."]
+            ]};
+  }
+
   /* The settings dialog: the pipeline's steps, as the New job page draws them. */
   function rerunSettings(jid, params, btn){
     var sp = specForMarker(params.marker);
+    if(sp && sp.key === "ONT-LPCR") sp = {key: sp.key, steps: sp.steps.concat([lpcrCrisprStep()])};
     if(!sp){
       if(btn) btn.disabled = false;
       window.alert("The settings of a " + (params.marker || "?") + " job cannot be edited here yet "
@@ -11761,7 +11787,10 @@ svg.pm{overflow:visible}
       + '<div class="panel" style="margin-top:12px" data-wz="settings"><div class="sechdr"><h3>CRISPR/Cas editing</h3><span class="hint">% insertion / deletion / substitution at the cut site</span></div>'
         + '<div class="grid2"><div class="f wide"><label for="lpGuide">Guide (protospacer, 20 nt)</label>'
           + '<textarea id="lpGuide" rows="2" class="mono" placeholder="GACCCCAAAATTTGCAACTA   — or per sample:  S1=GACC…; S2=TTGC…"></textarea>'
-          + '<span class="note">Leave it empty for no CRISPR analysis. The protospacer without the PAM; it is searched in the unedited (wild-type) sequence on both strands and the cut site is taken 3 bp before the PAM (SpCas9). The wild type is the reference above — an accession or a FASTA whose file name contains ref / wt.</span></div>'
+          + '<span class="note">Leave it empty for no CRISPR analysis — or use the region below when no guide was used. The protospacer without the PAM; it is searched in the unedited (wild-type) sequence on both strands and the cut site is taken 3 bp before the PAM (SpCas9). The wild type is the reference above — an accession or a FASTA whose file name contains ref / wt.</span></div>'
+        + '<div class="f wide"><label for="lpRegion">Region instead of a guide</label>'
+          + '<input type="text" id="lpRegion" class="mono" placeholder="160-180   — or per sample:  S1=160-180; S2=150-170">'
+          + '<span class="note">When the sample was not made with a guide RNA but the customer knows where the change should be: the positions on the wild-type sequence, 1-based, both ends included. Only events inside the region are counted; the PAM, cut and window settings are not used. A guide, if given, wins. With several reference records, name the one the region is on: WT_amplicon:160-180. The control is measured over the same region.</span></div>'
         + '<div class="f"><label for="lpPam">PAM</label><input type="text" id="lpPam" class="mono" value="NGG" placeholder="NGG">'
           + '<span class="note">SpCas9 = NGG; SaCas9 = NNGRRT; Cas12a / Cpf1 = TTTV.</span></div>'
         + '<div class="f"><label for="lpSide">PAM is</label><select id="lpSide">'
@@ -11861,6 +11890,7 @@ svg.pm{overflow:visible}
              lpcr_references: (document.getElementById("lpRef").value || "").trim(),
              lpcr_read_type: document.getElementById("lpRt").value,
              lpcr_guide: (document.getElementById("lpGuide").value || "").trim(),
+             lpcr_region: ((document.getElementById("lpRegion") || {}).value || "").trim(),
              lpcr_pam: (document.getElementById("lpPam").value || "NGG").trim() || "NGG",
              lpcr_pam_side: document.getElementById("lpSide").value,
              lpcr_cut_offset: parseInt(document.getElementById("lpCut").value, 10),
@@ -14178,7 +14208,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.2";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.3";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
