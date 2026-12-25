@@ -2187,10 +2187,18 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                             label = "⚠️  truncLen too high — waiting for user decision"
                             note = (
                                 f"⚠️ truncLen would discard most reads: "
-                                f"F={fwd.get('current')} keeps {fwd.get('keep_pct', 0):.1f}%, "
-                                f"R={rev.get('current')} keeps {rev.get('keep_pct', 0):.1f}%. "
+                                f"F={fwd.get('current')} keeps {float(fwd.get('keep_pct') or 0):.1f}%, "
+                                f"R={rev.get('current')} keeps {float(rev.get('keep_pct') or 0):.1f}%. "
                                 f"Suggested: F={chk_data.get('suggest_F')} R={chk_data.get('suggest_R')}"
                             )
+                            if chk_data.get("samples_lost_n"):
+                                # every sample is measured since v2.85.4; name who would be lost
+                                lost = chk_data.get("samples_lost") or []
+                                names = ", ".join(str(x.get("sample")) for x in lost[:8] if isinstance(x, dict))
+                                more = ", …" if int(chk_data.get("samples_lost_n") or 0) > len(lost[:8]) else ""
+                                note += (f". {chk_data.get('samples_lost_n')} of "
+                                         f"{chk_data.get('samples_checked')} samples would lose most of "
+                                         f"their reads: {names}{more}")
                         else:
                             label = "⚠️  Low merge rate — waiting for user decision"
                             note = (

@@ -173,8 +173,11 @@ def main(argv=None) -> int:
         if any("shorter than truncLen" in v for _w, v in verdicts):
             print("\n  A trimmed length far below the amplicon's own (about 400 bp for V3-V4) means the\n"
                   "  library is mostly short fragments — primer dimers or a failed PCR — and no truncLen\n"
-                  "  brings those back. A trimmed length close to the others means the reads are fine and\n"
-                  "  a smaller truncLen for these samples, run on their own, would keep them.")
+                  "  brings those back. A trimmed length a few bases short of the others means the reads\n"
+                  "  are fine — usually phased (spacer) primers, which leave every sample its own exact\n"
+                  "  length. Run the whole job again with truncLen at or below the shortest sample's\n"
+                  "  trimmed length (and F + R - 12 still above the longest amplicon) and they are kept;\n"
+                  "  one setting for every sample keeps them comparable.")
     return 0
 
 

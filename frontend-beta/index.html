@@ -3181,15 +3181,53 @@ svg.pm{overflow:visible}
 
         if(t === "trunclen"){
           var f = d.forward || {}, r = d.reverse || {};
-          head = "truncLen would discard most of the reads";
+          /* Since v2.85.4 every sample is measured (phased primers leave each its own
+             read length) and keep_pct is the worst sample's, named; older runs measured
+             the first sample only and carry no samples_checked. */
+          var nChk = Number(d.samples_checked || 0), plateWide = nChk > 1;
+          var who = function(x){ return plateWide && x.worst_sample ? ' (worst: ' + esc(x.worst_sample) + ')' : ''; };
+          head = Number(d.samples_lost_n || 0) > 0
+            ? d.samples_lost_n + " of " + nChk + " samples would lose most of their reads at this truncLen"
+            : (plateWide ? "truncLen would discard reads from some samples" : "truncLen would discard most of the reads");
           detail = '<table><tr><td>Forward, set to ' + esc(f.current) + '</td><td>keeps '
-            + esc(Number(f.keep_pct || 0).toFixed(1)) + '%</td></tr>'
+            + esc(Number(f.keep_pct || 0).toFixed(1)) + '%' + who(f) + '</td></tr>'
             + '<tr><td>Reverse, set to ' + esc(r.current) + '</td><td>keeps '
-            + esc(Number(r.keep_pct || 0).toFixed(1)) + '%</td></tr>'
-            + '<tr><td><b>Measured from the trimmed reads</b></td><td><b>F=' + esc(d.suggest_F)
-            + '  R=' + esc(d.suggest_R) + '</b></td></tr></table>'
-            + '<p>Continuing keeps the values above. To use the suggested ones, abort and start a new '
-            + 'run with them — they are measured from these reads, not derived from the primer length.</p>';
+            + esc(Number(r.keep_pct || 0).toFixed(1)) + '%' + who(r) + '</td></tr>'
+            + '<tr><td><b>Measured from the trimmed reads' + (plateWide ? ' of all ' + nChk + ' samples' : '')
+            + '</b></td><td><b>F=' + esc(d.suggest_F) + '  R=' + esc(d.suggest_R) + '</b>'
+            + (d.ceiling_recommended ? ' (merges amplicons up to ' + esc(d.ceiling_recommended) + ' bp)' : '')
+            + '</td></tr></table>';
+          var lost = d.samples_lost || [];
+          if(lost.length){
+            var names = [];
+            for(var li = 0; li < lost.length; li++)
+              names.push(esc(lost[li].sample) + ' <span class="mono">' + esc(lost[li].F) + '/' + esc(lost[li].R) + '</span>');
+            detail += '<p><b>Samples whose reads are shorter than this truncLen</b> (the longest truncLen each one carries, F/R): '
+              + names.join(', ') + (Number(d.samples_lost_n) > lost.length ? ', …' : '')
+              + '. filterAndTrim drops a read shorter than truncLen whole, so these would keep almost nothing. '
+              + 'Read lengths that differ by a few bases between samples usually mean phased (spacer) primers.</p>';
+          }
+          var shortLibs = d.short_libraries || [];
+          if(typeof shortLibs === "string") shortLibs = [shortLibs];
+          if(shortLibs.length){
+            var sl = [];
+            for(var si = 0; si < shortLibs.length; si++) sl.push(esc(shortLibs[si]));
+            detail += '<p>Mostly short fragments — primer dimers or a failed PCR — and no truncLen keeps them, '
+              + 'so they are not part of the suggestion: ' + sl.join(', ')
+              + (Number(d.short_libraries_n) > shortLibs.length ? ', …' : '') + '.</p>';
+          }
+          var cc = Number(d.ceiling_current || 0), cr = Number(d.ceiling_recommended || 0);
+          if(cc && cr && cr < cc){
+            var setBy = [].concat(d.set_by_F || [], d.set_by_R || []), sb = [];
+            for(var bi = 0; bi < setBy.length; bi++) if(sb.indexOf(esc(setBy[bi])) < 0) sb.push(esc(setBy[bi]));
+            detail += '<p><b>Check the amplicon first.</b> The suggested values lower the longest amplicon that can '
+              + 'merge from ' + esc(cc) + ' to ' + esc(cr) + ' bp, for every sample. If the amplicon is longer than '
+              + esc(cr) + ' bp, following them loses the merge everywhere'
+              + (sb.length ? ' to rescue ' + sb.join(', ') + ' — giving up those samples instead may be the better trade' : '')
+              + '.</p>';
+          }
+          detail += '<p>Continuing keeps the values above. To use the suggested ones, abort and run again '
+            + 'with them — they are measured from these reads, not derived from the primer length.</p>';
         } else if(t === "low_merge"){
           head = "Low merge rate";
           detail = '<table><tr><td>Reads merged</td><td>'
@@ -14208,7 +14246,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.3";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.4";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

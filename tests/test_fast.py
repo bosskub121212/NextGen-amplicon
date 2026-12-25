@@ -421,6 +421,9 @@ def main():
     import test_diagnose_filter_fast         # why a sample lost its reads at filterAndTrim
     test_diagnose_filter_fast.main()
     FAILS.extend(test_diagnose_filter_fast.FAILS)
+    import test_plate_trunclen_fast          # truncLen check measures every sample, not the first
+    test_plate_trunclen_fast.main()
+    FAILS.extend(test_plate_trunclen_fast.FAILS)
 
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()

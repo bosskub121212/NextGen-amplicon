@@ -86,6 +86,56 @@ qc_recommend_trunclen <- function(h) {
 }
 
 
+# Every sample's own truncLen ceiling. A plate is not one library: phased
+# (staggered) primers put 0-7 spacer bases in front of the primer, and cutting
+# primer + spacer leaves each sample's reads at its own exact length. A truncLen
+# measured on one sample can sit above every read of another, and filterAndTrim()
+# then drops that sample whole. 16S_N_PKM: the first sample's R2 was 226 bp, 94
+# of the 176 samples were 218-225, truncLen_R was 226 — and those 94 kept nothing.
+#
+# A library that is mostly short fragments (primer dimers, a failed PCR) has its
+# own low ceiling that no truncLen rescues; it is reported, not followed, or one
+# bad well would pull the whole plate's truncLen down to its fragments.
+# A short library: its median read is under QC_LONG_FRACTION of the plate's
+# median read. Judged on the median, not on the ceiling — a clean short-amplicon
+# sample with a few stray full-length reads has a high ceiling and a normal median.
+QC_PLATE_MIN_READS <- 500L   # fewer trimmed reads than this: too few to judge
+qc_plate_trunclen <- function(fnFs, fnRs, samples, curF, curR, max_reads = 4000L) {
+  rows <- list(); skipped <- 0L
+  med_len <- function(h) h$len[which(cumsum(h$count) >= sum(h$count) / 2)[1]]
+  for (i in seq_along(fnFs)) {
+    hF <- tryCatch(qc_length_hist(fnFs[i], max_reads), error = function(e) NULL)
+    hR <- tryCatch(qc_length_hist(fnRs[i], max_reads), error = function(e) NULL)
+    if (is.null(hF) || is.null(hR) || hF$n < QC_PLATE_MIN_READS || hR$n < QC_PLATE_MIN_READS) {
+      skipped <- skipped + 1L; next }
+    rF <- qc_recommend_trunclen(hF); rR <- qc_recommend_trunclen(hR)
+    if (is.null(rF) || is.null(rR)) { skipped <- skipped + 1L; next }
+    rows[[length(rows) + 1L]] <- data.frame(
+      sample = as.character(samples[i]), recF = rF$recommended, recR = rR$recommended,
+      medF = med_len(hF), medR = med_len(hR),
+      keepF = qc_keep_at(hF, curF), keepR = qc_keep_at(hR, curR), stringsAsFactors = FALSE)
+  }
+  if (!length(rows)) return(NULL)
+  d <- do.call(rbind, rows)
+  short <- d$medF < QC_LONG_FRACTION * stats::median(d$medF) |
+           d$medR < QC_LONG_FRACTION * stats::median(d$medR)
+  ok <- d[!short, , drop = FALSE]
+  worst <- function(k) { k[is.na(k)] <- 100; k }     # truncLen 0 keeps everything
+  ok$keepF <- worst(ok$keepF); ok$keepR <- worst(ok$keepR)
+  lost <- ok[ok$keepF < 50 | ok$keepR < 50, , drop = FALSE]
+  lost <- lost[order(pmin(lost$recF - curF, lost$recR - curR)), , drop = FALSE]
+  list(
+    n_checked = nrow(d), n_skipped = skipped,
+    suggest_F = min(ok$recF), suggest_R = min(ok$recR),
+    ceil_F    = range(ok$recF), ceil_R = range(ok$recR),
+    set_by_F  = ok$sample[ok$recF == min(ok$recF)], set_by_R = ok$sample[ok$recR == min(ok$recR)],
+    worst_F   = ok[which.min(ok$keepF), ], worst_R = ok[which.min(ok$keepR), ],
+    lost      = lost,
+    short     = d[short, , drop = FALSE]
+  )
+}
+
+
 # How many reads a given truncLen would keep, as a share of the long reads.
 qc_keep_at <- function(h, L) {
   if (is.null(h) || is.na(L) || L <= 0) return(NA_real_)

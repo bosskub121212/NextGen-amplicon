@@ -589,16 +589,36 @@ if (nchar(opt$primer_f) > 0 && nchar(opt$primer_r) > 0) {
 # 1,831. Measure it here, while it is still free to fix.
 if (!is_single && has_qc_helpers && length(fnFs) > 0 && length(fnRs) > 0) {
   tryCatch({
-    hF <- qc_length_hist(fnFs[1]); hR <- qc_length_hist(fnRs[1])
-    rF <- qc_recommend_trunclen(hF); rR <- qc_recommend_trunclen(hR)
-    if (!is.null(rF) && !is.null(rR)) {
+    # The detailed profile comes from the first sample that HAS reads: an empty
+    # blank or NTC sorted first used to switch the whole check off silently.
+    first <- NA_integer_; rF <- NULL; rR <- NULL
+    for (k in head(seq_along(fnFs), 50)) {
+      hF <- qc_length_hist(fnFs[k]); hR <- qc_length_hist(fnRs[k])
+      rF <- qc_recommend_trunclen(hF); rR <- qc_recommend_trunclen(hR)
+      if (!is.null(rF) && !is.null(rR)) { first <- k; break }
+    }
+    if (is.na(first)) cat("  [skip] truncLen check: none of the first samples has reads to measure\n")
+    if (!is.na(first)) {
       # Remember what the READS support. The merge-ceiling QC at the end of the
       # run used to propose "250 - primer length" instead, which on this very
       # library was 233/229 against a measured maximum of 226/223 — following it
       # would have dropped two thirds of the reverse reads. One measurement, one
       # answer: everything downstream uses these.
-      assign("QC_MAX_TRUNC_F", rF$recommended, envir = globalenv())
-      assign("QC_MAX_TRUNC_R", rR$recommended, envir = globalenv())
+      # The first sample alone is not the plate (phased primers leave each
+      # sample its own read length): measure every sample and take the
+      # highest truncLen all the healthy ones carry.
+      plate <- if (length(fnFs) > 1 && exists("qc_plate_trunclen", mode = "function"))
+        tryCatch(qc_plate_trunclen(fnFs, fnRs, sample_names, opt$truncLen_F, opt$truncLen_R),
+                 error = function(e) { cat("  [skip] per-sample truncLen check:", e$message, "\n"); NULL })
+        else NULL
+      sugF <- if (!is.null(plate)) plate$suggest_F else rF$recommended
+      sugR <- if (!is.null(plate)) plate$suggest_R else rR$recommended
+      assign("QC_MAX_TRUNC_F", sugF, envir = globalenv())
+      assign("QC_MAX_TRUNC_R", sugR, envir = globalenv())
+      # What to suggest: never RAISE a side that was fine — a longer truncLen
+      # changes how many reads pass maxEE. 0 (no truncation) stays 0.
+      outF <- if (opt$truncLen_F > 0) min(opt$truncLen_F, sugF) else 0L
+      outR <- if (opt$truncLen_R > 0) min(opt$truncLen_R, sugR) else 0L
       keepF <- qc_keep_at(hF, opt$truncLen_F)
       keepR <- qc_keep_at(hR, opt$truncLen_R)
       # The median too: with an amplicon shorter than the reads (12S Riaz ~100 bp) the max is a
@@ -613,40 +633,90 @@ if (!is_single && has_qc_helpers && length(fnFs) > 0 && length(fnRs) > 0) {
                   opt$truncLen_R, keepR, rR$recommended,
                   qc_keep_at(hR, rR$recommended)))
 
-      too_high <- opt$truncLen_F > rF$recommended || opt$truncLen_R > rR$recommended
+      if (!is.null(plate)) {
+        cat(sprintf("  Every sample checked (%d%s): per-sample ceilings R1 %d-%d, R2 %d-%d bp -> highest truncLen all carry F=%d R=%d\n",
+                    plate$n_checked,
+                    if (plate$n_skipped > 0) sprintf("; %d skipped with under %d trimmed reads", plate$n_skipped, QC_PLATE_MIN_READS) else "",
+                    plate$ceil_F[1], plate$ceil_F[2], plate$ceil_R[1], plate$ceil_R[2],
+                    sugF, sugR))
+        if (nrow(plate$lost) > 0)
+          cat(sprintf("  ** %d sample(s) would lose most of their reads at truncLen %d/%d: %s%s\n",
+                      nrow(plate$lost), opt$truncLen_F, opt$truncLen_R,
+                      paste(sprintf("%s (%d/%d)", head(plate$lost$sample, 8), head(plate$lost$recF, 8),
+                                    head(plate$lost$recR, 8)), collapse = ", "),
+                      if (nrow(plate$lost) > 8) ", ..." else ""))
+        if (nrow(plate$short) > 0 && (opt$truncLen_F > 0 || opt$truncLen_R > 0))
+          cat(sprintf("  ** %d sample(s) have reads far shorter than the rest of the plate (primer dimers, a failed PCR, or another amplicon?) — not used for the suggestion: %s\n",
+                      nrow(plate$short), paste(head(plate$short$sample, 8), collapse = ", ")))
+      }
+      # Stop the run only for a real loss: a sample losing most of its reads, or
+      # the worst one keeping under 80 %. One ragged sample 1 bp short of the
+      # 90 % line is logged above, not worth holding the queue for two hours.
+      too_high <- if (!is.null(plate))
+        (opt$truncLen_F > sugF || opt$truncLen_R > sugR) &&
+          (nrow(plate$lost) > 0 || min(plate$worst_F$keepF, plate$worst_R$keepR) < 80)
+        else opt$truncLen_F > sugF || opt$truncLen_R > sugR
+      if (!too_high && (opt$truncLen_F > sugF || opt$truncLen_R > sugR))
+        cat(sprintf("  note: truncLen %d/%d is a little above what every sample carries (%d/%d); the worst sample still keeps %.1f%% / %.1f%%\n",
+                    opt$truncLen_F, opt$truncLen_R, sugF, sugR, plate$worst_F$keepF, plate$worst_R$keepR))
       if (too_high) {
-        side <- function(cur, rec, h) list(
-          current     = cur,
-          recommended = rec$recommended,
-          keep_pct    = qc_keep_at(h, cur),
-          keep_pct_rec= qc_keep_at(h, rec$recommended),
-          max_len     = rec$max_len,
-          n_reads     = rec$n_reads,
-          profile     = rec$profile
+        # keep_pct is the WORST healthy sample's share when every sample was
+        # measured: a plate where one sample keeps 99% and 94 keep 0% must not
+        # read as "keeps 99%".
+        side <- function(cur, rec, h, sug, w, wk) list(
+          current      = cur,
+          recommended  = sug,
+          keep_pct     = if (!is.null(w)) w[[wk]] else qc_keep_at(h, cur),
+          keep_pct_rec = qc_keep_at(h, sug),
+          worst_sample = if (!is.null(w)) w$sample else sample_names[first],
+          max_len      = rec$max_len,
+          n_reads      = rec$n_reads,
+          profile      = rec$profile
         )
         MIN_OVERLAP <- 12
         chk <- list(
           type                = "trunclen_too_high",
-          forward             = side(opt$truncLen_F, rF, hF),
-          reverse             = side(opt$truncLen_R, rR, hR),
-          suggest_F           = rF$recommended,
-          suggest_R           = rR$recommended,
-          ceiling_current     = opt$truncLen_F + opt$truncLen_R - MIN_OVERLAP,
-          ceiling_recommended = rF$recommended + rR$recommended - MIN_OVERLAP,
-          sample              = sample_names[1]
+          forward             = side(opt$truncLen_F, rF, hF, sugF, plate$worst_F, "keepF"),
+          reverse             = side(opt$truncLen_R, rR, hR, sugR, plate$worst_R, "keepR"),
+          suggest_F           = outF,
+          suggest_R           = outR,
+          ceiling_current     = if (opt$truncLen_F > 0 && opt$truncLen_R > 0) opt$truncLen_F + opt$truncLen_R - MIN_OVERLAP else NULL,
+          ceiling_recommended = if (outF > 0 && outR > 0) outF + outR - MIN_OVERLAP else NULL,
+          # the samples that set the suggestion: following it to rescue them lowers
+          # the longest amplicon that can merge for EVERY sample
+          set_by_F            = I(if (!is.null(plate) && outF < opt$truncLen_F) head(plate$set_by_F, 10) else character(0)),
+          set_by_R            = I(if (!is.null(plate) && outR < opt$truncLen_R) head(plate$set_by_R, 10) else character(0)),
+          sample              = sample_names[first],
+          samples_checked     = if (!is.null(plate)) plate$n_checked else 1L,
+          samples_lost_n      = if (!is.null(plate)) nrow(plate$lost) else 0L,
+          samples_lost        = if (!is.null(plate) && nrow(plate$lost) > 0)
+                                  lapply(seq_len(min(30L, nrow(plate$lost))), function(i)
+                                    list(sample = plate$lost$sample[i], F = plate$lost$recF[i],
+                                         R = plate$lost$recR[i])) else list(),
+          short_libraries     = I(if (!is.null(plate)) head(plate$short$sample, 30) else character(0)),
+          short_libraries_n   = if (!is.null(plate)) nrow(plate$short) else 0L
         )
         cat("\n")
         cat("  +- TRUNCLEN TOO HIGH -------------------------------------\n")
-        cat(sprintf("  | truncLen_F=%d would discard %.1f%% of forward reads\n",
-                    opt$truncLen_F, 100 - keepF))
-        cat(sprintf("  | truncLen_R=%d would discard %.1f%% of reverse reads\n",
-                    opt$truncLen_R, 100 - keepR))
-        cat(sprintf("  | Use truncLen_F=%d truncLen_R=%d instead (merge ceiling %d bp)\n",
-                    rF$recommended, rR$recommended, chk$ceiling_recommended))
+        cat(sprintf("  | truncLen_F=%d would discard %.1f%% of forward reads%s\n",
+                    opt$truncLen_F, 100 - chk$forward$keep_pct,
+                    if (!is.null(plate)) paste0(" of ", chk$forward$worst_sample) else ""))
+        cat(sprintf("  | truncLen_R=%d would discard %.1f%% of reverse reads%s\n",
+                    opt$truncLen_R, 100 - chk$reverse$keep_pct,
+                    if (!is.null(plate)) paste0(" of ", chk$reverse$worst_sample) else ""))
+        if (chk$samples_lost_n > 0)
+          cat(sprintf("  | %d of %d samples would lose most of their reads\n",
+                      chk$samples_lost_n, chk$samples_checked))
+        cat(sprintf("  | Use truncLen_F=%d truncLen_R=%d instead%s\n", outF, outR,
+                    if (!is.null(chk$ceiling_recommended)) sprintf(" (merge ceiling %d bp)", chk$ceiling_recommended) else ""))
+        if (!is.null(chk$ceiling_recommended) && !is.null(chk$ceiling_current) &&
+            chk$ceiling_recommended < chk$ceiling_current)
+          cat(sprintf("  | That lowers the longest amplicon that can merge from %d to %d bp for EVERY sample:\n  |   check it still covers the amplicon before following it.\n",
+                      chk$ceiling_current, chk$ceiling_recommended))
         cat("  +----------------------------------------------------------\n\n")
-        cat(sprintf("CHECKPOINT:trunclen|%s\n", toJSON(chk, auto_unbox=TRUE)))
+        cat(sprintf("CHECKPOINT:trunclen|%s\n", toJSON(chk, auto_unbox=TRUE, na="null", null="null")))
         flush.console()
-        write(toJSON(chk, auto_unbox=TRUE), file.path(opt$output, "checkpoint.json"))
+        write(toJSON(chk, auto_unbox=TRUE, na="null", null="null"), file.path(opt$output, "checkpoint.json"))
 
         signal_file <- file.path(opt$output, "checkpoint_signal")
         cat("  [checkpoint] Waiting for user decision on truncLen...\n"); flush.console()
@@ -2120,7 +2190,13 @@ tryCatch({
       best_ceil <- max_f + max_r - MIN_OVERLAP
       at_max    <- best_ceil <= ceil
 
-      if (at_max) {
+      if (measured && best_ceil < ceil) {
+        # truncLen was kept above what every sample carries (Continue anyway at
+        # the truncLen checkpoint): raising it is not the fix, it drops samples
+        cat(sprintf("  │ truncLen F=%d R=%d is ABOVE what every sample carries (F=%d R=%d, %s):\n",
+                    opt$truncLen_F, opt$truncLen_R, max_f, max_r, src))
+        cat("  │    the samples with shorter reads were dropped at filtering. Raising it\n  │    would drop more; the amplicon is longer than those samples' reads can span.\n")
+      } else if (at_max) {
         cat(sprintf("  │ truncLen is already at this library's maximum (%s):\n  │    F=%d R=%d -> ceiling %d bp. It CANNOT be raised.\n",
                     src, max_f, max_r, best_ceil))
         cat("  │ The amplicon is simply longer than these reads can span.\n")
