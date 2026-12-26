@@ -279,6 +279,83 @@ def _names_in(v) -> list:
             if isinstance(x, str) or (isinstance(x, dict) and x.get("sample"))]
 
 
+# ── what the samples were called when the reads were uploaded ────────────────
+HISTORY = 2      # rename_notes.json "history": rename_history.json was written by follow_history()
+
+
+def follow_history(hist: dict, pairs: list) -> dict:
+    """{name now: name at the upload} after one more rename. The pairs of a batch happen together: until
+    v2.85.5 they were followed one by one, so in a swap (A2 -> A3, A3 -> A2) or a shifted column the first
+    pair's result was taken for the second pair's source and the names ended on other samples' reads."""
+    was = {o: hist.get(o, o) for o, _ in pairs}
+    out = {k: v for k, v in hist.items() if k not in was}
+    out.update({n: was[o] for o, n in pairs if was[o] != n})
+    return out
+
+
+def _read_json(f: Path):
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _logged_batches(out: Path) -> list:
+    """Every rename that finished, from rename.log: [[(old, new)], …]."""
+    try:
+        txt = (out / "rename.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    done = []
+    for block in re.split(r"(?m)^### ", txt)[1:]:
+        i = block.find("--names {")
+        if i < 0 or "PROGRESS:100|" not in block:
+            continue
+        try:
+            d, _ = json.JSONDecoder().raw_decode(block[i + 8:])
+            done.append([(str(o), str(n)) for o, n in d.items() if n and str(n) != str(o)])
+        except (ValueError, AttributeError):
+            return []
+    return done
+
+
+def history(out: Path) -> dict:
+    """{name now: name at the upload} of a run renamed in place, {} when it was not (or when what is on
+    disk cannot be trusted: better the names of the files than a name on another sample's reads)."""
+    out = Path(out)
+    notes, hist = _read_json(out / "rename_notes.json"), _read_json(out / "rename_history.json")
+    notes = notes if isinstance(notes, dict) else {}
+    hist = {str(k): str(v) for k, v in hist.items()} if isinstance(hist, dict) else None
+    if hist is not None and notes.get("history") == HISTORY:
+        return hist
+    try:
+        last = [(str(r["from"]), str(r["to"])) for r in notes.get("renamed") or []]
+    except (KeyError, TypeError):
+        last = []
+    log = _logged_batches(out)
+    if log and (not last or dict(log[-1]) == dict(last)):
+        h: dict = {}
+        for b in log:
+            h = follow_history(h, b)
+        return h
+    if {o for o, _ in last} & {n for _, n in last} and hist is not None:
+        return {}
+    return hist if hist is not None else follow_history({}, last)
+
+
+def history_settled(out: Path) -> None:
+    """The reads are now filed under the names the results use (a run carried on and wrote its sample
+    table again): there is no older name to look for."""
+    out = Path(out)
+    if not (out / "rename_history.json").exists() and not (out / "rename_notes.json").exists():
+        return
+    notes = _read_json(out / "rename_notes.json")
+    notes = notes if isinstance(notes, dict) else {}
+    notes["history"] = HISTORY
+    (out / "rename_history.json").write_text("{}", encoding="utf-8")
+    (out / "rename_notes.json").write_text(json.dumps(notes, indent=1), encoding="utf-8")
+
+
 # ── drawing again what can be drawn from the tables ──────────────────────────
 def _rscript() -> str:
     return shutil.which("Rscript") or ""
@@ -411,23 +488,14 @@ def main(argv=None) -> int:
     # manifest, look the sample up by name and find nothing. This is that map, kept through a
     # second and third rename.
     hist_f = out / "rename_history.json"
-    try:
-        hist = json.loads(hist_f.read_text(encoding="utf-8"))
-        if not isinstance(hist, dict):
-            hist = {}
-    except (OSError, ValueError):
-        hist = {}
-    for o, n in pairs:
-        was = hist.pop(o, o)
-        if was != n:
-            hist[n] = was
+    hist = follow_history(history(out), pairs)
     try:
         hist_f.write_text(json.dumps(hist, indent=1, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
         print(f"  [WARN] rename_history.json not written: {e}")
 
     (out / "rename_notes.json").write_text(json.dumps(
-        {"renamed": [{"from": o, "to": n} for o, n in pairs], "drawn_again": drawn,
+        {"renamed": [{"from": o, "to": n} for o, n in pairs], "history": HISTORY, "drawn_again": drawn,
          "pictures_fixed": fixed, "not_redrawn": stale,
          "when": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1))
     _progress(100, "Complete")

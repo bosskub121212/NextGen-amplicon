@@ -226,6 +226,7 @@ def render():
         return
     import http.server, json, socketserver, threading, time
     now = int(time.time())
+    refuse = []                                   # non-empty: the server would refuse the run
     posted = []                                   # every POST the console makes, in order
     jobs = [{"job_id": j, "job_name": n, "status": st, "marker": mk, "progress": 100,
              "created_at": now - 3600, "started_at": now - 3600, "finished_at": now - 3000}
@@ -242,11 +243,15 @@ def render():
         "/system-stats": {"cpu": 10, "ram": 64},
         "/config": {"threads": 8},
         "/databases": {"databases": {}, "available": [], "kraken2_indexes": []},
-        "/databases/browse": {"files": []},
+        "/databases/browse": {"files": [{"path": "/db/silva.fasta", "name": "silva.fasta", "size_mb": 130}]},
     }
     root = str(IDX.parent)
 
     def answer(path):
+        if path == "/jobs/J16/run-names":            # renamed in place before the settings followed
+            return {"family": "manifest", "carried": True, "samples": [
+                {"name": "yee-2_S178", "now": "A2", "files": ["yee-2_S178_R1.fastq.gz", "yee-2_S178_R2.fastq.gz"]},
+                {"name": "yee-3_S179", "now": "yee-3_S179", "files": ["yee-3_S179_R1.fastq.gz"]}]}
         for jid, name, st, mk in JOBS:
             if path == "/detail/" + jid:
                 return {"job_id": jid, "job_name": name, "status": st, "marker": mk,
@@ -287,7 +292,31 @@ def render():
                 body = json.loads(raw) if raw else {}
             except Exception:
                 body = {"__raw": raw}
+            if "check=true" in self.path:             # asked before the reset: nothing is started
+                posted.append(("/check" + path, body))
+                if refuse:
+                    out = json.dumps({"error": "no licence"}).encode()
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
+                self._send({"ok": True})
+                return
             posted.append((path, body))
+            if path.endswith("/run-names"):
+                nm = body.get("names") or {}
+                if "bad name" in nm.values():
+                    out = json.dumps({"error": "'bad name': use letters"}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
+                self._send({"params": dict(PARAMS["J16"], renamed=nm)})
+                return
             self._send({"ok": True, "job_id": path.rstrip("/").split("/")[-1]})
 
     srv = socketserver.TCPServer(("127.0.0.1", 0), H)
@@ -341,7 +370,7 @@ def render():
             items = pg.evaluate("() => Array.from(document.querySelectorAll('#ragMenu [data-rag]'))"
                                 ".map(x => x.dataset.rag)")
             check("a finished job offers the same settings and changing them, and no resume",
-                  items == ["same", "change"], items)
+                  items == ["same", "change", "names"], items)
             check("the popup is over the button when there is room, and under it when there is not",
                   pg.evaluate("""() => {
                       var m = document.getElementById('ragMenu').getBoundingClientRect();
@@ -405,6 +434,65 @@ def render():
                       < [p[0] for p in posted].index("/run/J16"))
             check("nothing was thrown on the way", not errs, errs[:2])
 
+            check("a run renamed earlier is analysed again under the names it shows, not the files'",
+                  bool(runs) and runs[0][1].get("renamed") == {"yee-2_S178": "A2"}, runs and runs[0][1])
+
+            # ── the sample names first ─────────────────────────────────────────
+            posted.clear()
+            pg.goto(url, wait_until="networkidle")
+            pg.wait_for_timeout(700)
+            open_job("J16")
+            open_menu()
+            choose("names")
+            pg.wait_for_selector("#rnrGo")
+            boxes = pg.evaluate("() => Array.from(document.querySelectorAll('[data-rnr]')).map(x => x.value)")
+            check("the names dialog starts at the names the results show now", boxes == ["A2", "yee-3_S179"], boxes)
+            pg.fill('[data-rnr="1"]', "bad name")
+            pg.click("#rnrGo")
+            pg.wait_for_timeout(400)
+            check("a name that cannot be used is said in the dialog, and nothing is cleared or started",
+                  "bad name" in pg.inner_text("#rnrErr")
+                  and [p[0] for p in posted] == ["/jobs/J16/run-names"], [p[0] for p in posted])
+            pg.evaluate("""() => { var d = new DataTransfer(); d.setData('text', 'B2\\nB3\\n');
+                document.querySelector('[data-rnr="0"]').dispatchEvent(
+                    new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); }""")
+            boxes = pg.evaluate("() => Array.from(document.querySelectorAll('[data-rnr]')).map(x => x.value)")
+            check("a column copied from Excel fills the boxes below", boxes == ["B2", "B3"], boxes)
+            pg.click("#rnrGo")
+            pg.wait_for_timeout(900)
+            order = [p[0] for p in posted]
+            check("Run with these names: the names are checked, then the job is reset, then it runs with them",
+                  order[-4:] == ["/jobs/J16/run-names", "/check/run/J16", "/jobs/J16/reset", "/run/J16"]
+                  and posted[-1][1].get("renamed") == {"yee-2_S178": "B2", "yee-3_S179": "B3"}, posted[-4:])
+            posted.clear()
+            pg.goto(url, wait_until="networkidle")
+            pg.wait_for_timeout(700)
+            open_job("J16")
+            open_menu()
+            choose("names")
+            pg.wait_for_selector("#rnrGo")
+            pg.fill('[data-rnr="1"]', "A3")
+            pg.click("#rnrSet")
+            pg.wait_for_selector("#ragGo", state="attached")
+            pg.evaluate("() => document.getElementById('ragGo').click()")
+            pg.wait_for_timeout(900)
+            check("Change the settings too: the settings dialog follows and posts the new names",
+                  posted and posted[-1][0] == "/run/J16"
+                  and posted[-1][1].get("renamed") == {"yee-2_S178": "A2", "yee-3_S179": "A3"}, posted[-1:])
+            check("nothing was thrown in the names dialog", not errs, errs[:2])
+            posted.clear()
+            refuse.append(1)
+            pg.goto(url, wait_until="networkidle")
+            pg.wait_for_timeout(700)
+            open_job("J16")
+            open_menu()
+            choose("same")
+            pg.wait_for_timeout(900)
+            check("a run the server would refuse clears nothing",
+                  "/check/run/J16" in [p[0] for p in posted]
+                  and not [p for p in posted if p[0] in ("/jobs/J16/reset", "/run/J16")], [p[0] for p in posted])
+            refuse.clear()
+
             # ── a job that stopped: the third choice ───────────────────────────
             posted.clear()
             pg.goto(url, wait_until="networkidle")
@@ -414,7 +502,7 @@ def render():
             items = pg.evaluate("() => Array.from(document.querySelectorAll('#ragMenu [data-rag]'))"
                                 ".map(x => x.dataset.rag)")
             check("a run that stopped is offered the carry-on choice first",
-                  items == ["resume", "same", "change"], items)
+                  items == ["resume", "same", "change", "names"], items)
             pg.on("dialog", lambda d: d.accept())
             choose("resume")
             pg.wait_for_timeout(700)

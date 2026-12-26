@@ -177,6 +177,18 @@ if (length(fnFs) != length(fnRs)) stop("Mismatched R1/R2 counts")
 
 sample_names <- sub("_R1.*", "", basename(fnFs))
 sample_names <- sub("_1\\.f.*",  "", sample_names)
+.sn_path <- local({
+  fa <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+  file.path(if (length(fa) > 0) dirname(normalizePath(sub("^--file=", "", fa[1]), mustWork = FALSE)) else getwd(),
+            "sample_names.R")
+})
+if (file.exists(.sn_path)) {
+  source(.sn_path)
+  .sn <- manifest_samples(opt$input_dir, fnFs, sample_names)
+  fnFs <- fnFs[.sn$keep]
+  fnRs <- fnRs[.sn$keep]
+  sample_names <- .sn$names
+}
 cat("Samples detected:", length(sample_names), "\n")
 cat(paste(" ", sample_names, collapse="\n"), "\n\n")
 

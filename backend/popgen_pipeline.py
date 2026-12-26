@@ -94,6 +94,27 @@ def pair_reads(names: list) -> dict:
     return {"pairs": pairs, "unpaired": sorted(unpaired)}
 
 
+def rename_pairs(pairs: dict, names: dict) -> dict | None:
+    """The pairs under the names given in the app; None when two samples would get one name."""
+    out = {str(names.get(s) or s): v for s, v in pairs.items()}
+    return out if len(out) == len(pairs) else None
+
+
+def stale_state(state: dict, samples: dict, out: Path, renamed: bool) -> bool:
+    """True when the finished steps must not be reused: they were made for other samples / names, or the
+    results they wrote were deleted (Run again clears the results folder, not the work folder)."""
+    if not any(k != "_run" for k in state) and not state.get("_run"):
+        return False
+    was = (state.get("_run") or {}).get("samples")
+    if was is not None:
+        if was != samples:
+            return True
+    elif renamed:                                # a state older than this record: names unknown
+        return True
+    per_sample_done = any(k != "_run" and "fastp" in (v or {}) for k, v in state.items())
+    return per_sample_done and not (Path(out) / "1.QC").is_dir()
+
+
 # ── state (resume) ───────────────────────────────────────────────────────────
 class State:
     def __init__(self, path: Path):
@@ -501,6 +522,7 @@ def main(argv=None):
     a("--structure_reps", type=int, default=3); a("--structure_burnin", type=int, default=10000)
     a("--structure_mcmc", type=int, default=20000); a("--seed", type=int, default=1)
     a("--app_version", default="")
+    a("--sample_names", default="", help='JSON {"name from the files": "name to use"}')
     A = ap.parse_args(argv)
     if A.prepare_only:
         if not A.refs_dir:
@@ -530,11 +552,28 @@ def main(argv=None):
     files = [str(p) for p in inp.rglob("*") if re.search(r"\.(fastq|fq)(\.gz)?$", p.name)
              and wr not in p.resolve().parents and p.resolve() != wr and not p.name.startswith("._")]
     pr = pair_reads(files)
+    if A.sample_names:
+        try:
+            named = rename_pairs(pr["pairs"], json.loads(A.sample_names))
+        except (ValueError, AttributeError):
+            named = None
+        if named is None:
+            log("[popgen] WARNING: --sample_names cannot be used — the names of the files are used")
+        else:
+            pr["pairs"] = named
     samples = sorted(pr["pairs"])
     if not samples:
         raise SystemExit("No read pairs found (expected <sample>_R1/_R2 or _1/_2 .fastq.gz)")
     if pr["unpaired"]:
         summary["notes"].append(f"files without a mate, not used: {', '.join(Path(x).name for x in pr['unpaired'])}")
+    # What is kept in the work folder is filed under the sample's name, and the BAMs / VCF carry it inside
+    here = {s: [Path(x).name for x in v] for s, v in sorted(pr["pairs"].items())}
+    if stale_state(st.d, here, out, bool(A.sample_names)):
+        log("[popgen] the kept steps are of other sample names or of results that are gone — starting from the reads")
+        st.d = {}
+        shutil.rmtree(work / "samples", ignore_errors=True)
+        shutil.rmtree(out / "6.Structure", ignore_errors=True)      # its finished runs are reused by file name
+    st.done("_run", "samples", here)
     log(f"[popgen] {len(samples)} samples · caller {A.caller} · reference {A.reference}")
 
     progress(2, "Reference: download / index")

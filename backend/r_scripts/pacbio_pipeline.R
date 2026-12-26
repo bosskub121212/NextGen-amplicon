@@ -113,6 +113,17 @@ if (length(fq_all) == 0) stop("No CCS FASTQ files found in: ", opt$input_dir)
 sample_names <- sub("_R1.*|_1\\.f(q|astq).*|\\.f(q|astq)(\\.gz)?$", "", basename(fq_all))
 sample_names <- make.unique(sample_names, sep="_")
 
+.sn_path <- local({
+  fa <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+  file.path(if (length(fa) > 0) dirname(normalizePath(sub("^--file=", "", fa[1]), mustWork = FALSE)) else getwd(),
+            "sample_names.R")
+})
+if (file.exists(.sn_path)) {
+  source(.sn_path)
+  .sn <- manifest_samples(opt$input_dir, fq_all, sample_names)
+  fq_all <- fq_all[.sn$keep]
+  sample_names <- .sn$names
+}
 cat("Samples detected:", length(sample_names), "\n")
 cat(paste(" ", sample_names, collapse="\n"), "\n\n")
 

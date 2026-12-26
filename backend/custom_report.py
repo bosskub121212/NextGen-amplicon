@@ -160,20 +160,25 @@ def was_called(run_dir, sample: str) -> str:
     (sample_rename.py writes rename_history.json). The upload's own file names never change, so
     this is the only way back to the raw reads of a renamed sample."""
     try:
-        d = json.loads((Path(run_dir) / "rename_history.json").read_text(encoding="utf-8"))
-        v = d.get(sample)
-        if isinstance(v, str) and v and v != sample:
-            return v
+        import sample_rename
+        v = sample_rename.history(Path(run_dir)).get(sample)
+        return v if isinstance(v, str) and v != sample else ""
     except Exception:
-        pass
-    try:                 # a run renamed before this file existed: the last rename's own note
-        notes = json.loads((Path(run_dir) / "rename_notes.json").read_text(encoding="utf-8"))
-        for r in notes.get("renamed") or []:
-            if r.get("to") == sample and r.get("from") and r["from"] != sample:
-                return r["from"]
+        return ""
+
+
+def _upload_names(run_dir, sample: str) -> list:
+    """The names to look for among the upload's own. A renamed sample is there under its old name only: its
+    new one may be another sample's old one (two names swapped), whose reads would be taken for it."""
+    was = was_called(run_dir, sample) if run_dir else ""
+    if not was:
+        return [sample]
+    try:
+        import sample_rename
+        taken = set(sample_rename.history(Path(run_dir)).values())
     except Exception:
-        pass
-    return ""
+        taken = set()
+    return [was] + ([sample] if sample not in taken else [])
 
 
 def _find_reads(upload_dir: Path, sample: str, peers=None, run_dir=None) -> tuple[Path | None, Path | None]:
@@ -184,10 +189,10 @@ def _find_reads(upload_dir: Path, sample: str, peers=None, run_dir=None) -> tupl
         found = read_qc.find_samples(Path(upload_dir))
     except Exception:
         found = {}
-    names = [sample] + ([was_called(run_dir, sample)] if run_dir else [])
-    hits = [n for n in found if n in [x for x in names if x]]
+    names = _upload_names(run_dir, sample)
+    hits = [n for n in names if n in found]
     if not hits and _alias_ok(sample, peers):
-        hits = [n for n in found if safe(n) in {safe(x) for x in names if x}]
+        hits = [n for n in found if safe(n) == safe(names[0])]
         hits = hits if len(hits) == 1 else []
     for name in hits:
         fs = sorted(found[name])
@@ -915,9 +920,7 @@ def _ont_raw(run: AD.RunData, upload_dir: Path | None, s: str) -> list[Path]:
     """Raw reads of an ONT sample: the pipeline's merged file (all chunk files of the barcode),
     else every upload file the manifest maps to the sample, else a file named after it."""
     m = run.dir / "merged_reads"
-    was = was_called(run.dir, s)
-    names = [s] + ([safe(s)] if _alias_ok(s, run.peer_names) and safe(s) != s else []) \
-        + ([was] if was else [])
+    names = [s] + ([safe(s)] if _alias_ok(s, run.peer_names) and safe(s) != s else [])
     for n in names:
         for ext in (".fastq.gz", ".fq.gz", ".fastq"):
             if (m / f"{n}{ext}").exists():
@@ -927,10 +930,11 @@ def _ont_raw(run: AD.RunData, upload_dir: Path | None, s: str) -> list[Path]:
         if man.exists():
             try:
                 rows = json.loads(man.read_text())
-                fs = [Path(upload_dir) / r[k] for r in rows if r.get("sample") in names
-                      for k in ("file1", "file2") if r.get(k) and (Path(upload_dir) / r[k]).exists()]
-                if fs:
-                    return fs
+                for n in _upload_names(run.dir, s) + names[1:]:
+                    fs = [Path(upload_dir) / r[k] for r in rows if r.get("sample") == n
+                          for k in ("file1", "file2") if r.get(k) and (Path(upload_dir) / r[k]).exists()]
+                    if fs:
+                        return fs
             except Exception:
                 pass
         r1, _ = _find_reads(upload_dir, s, run.peer_names, run.dir)

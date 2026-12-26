@@ -833,8 +833,13 @@ def _form_order(groups: list[dict], rows: list[dict]) -> list[dict]:
         order.setdefault((fr["sample"], fr["locus"] or ""), i)
         order.setdefault((fr["sample"], ""), i)
     big = len(rows) + 1
-    return sorted(groups, key=lambda g: order.get((g["sample"], g.get("locus") or ""),
-                                                  order.get((g["sample"], ""), big)))
+
+    def at(g):
+        # a sample renamed in the app is still the form's row: its key keeps the form's name
+        k = str(g.get("key") or "").split("|")
+        s = k[1] if len(k) == 3 and k[0] == "form" else g["sample"]
+        return order.get((s, g.get("locus") or ""), order.get((s, ""), big))
+    return sorted(groups, key=at)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

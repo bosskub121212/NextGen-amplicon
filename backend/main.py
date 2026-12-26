@@ -321,6 +321,8 @@ class RunParams(BaseModel):
     # file2 blank/omitted → that sample is treated as single-end/long-read.
     # If any entry has a non-empty file2, ALL entries must (fully paired job).
     sampleFileMap: list[dict] = []
+    # Long-PCR / PopGen name their samples from the files: {that name: the name to use} (run_names.py)
+    sampleRenames: dict = {}
     # --- Custom classifier (QIIME2) ---
     customClassifierMode: str   = "default"  # default | train | upload
     customClassifierPath: str   = ""          # path to .qza (upload mode)
@@ -1135,9 +1137,13 @@ def resolve_taxonomy_db(marker: str, db_path: str, db_paths_json: str = ""):
 
 
 @app.post("/run/{job_id}")
-async def run_analysis(job_id: str, params: RunParams):
+async def run_analysis(job_id: str, params: RunParams, check: bool = False):
+    """check=true: every test a run has to pass, and nothing else — Run again asks before it clears the
+    results, so a run that is refused (licence, database, settings) leaves the job as it was."""
     if job_id not in jobs:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
+    if check and _addon_busy(job_id):
+        return JSONResponse(status_code=409, content={"error": _addon_busy(job_id)})
     blocked = _archive_blocks_run(job_id)
     if blocked:
         return blocked
@@ -1226,6 +1232,8 @@ async def run_analysis(job_id: str, params: RunParams):
             "error": "database_not_usable",
             "message": f"Taxonomy database cannot be used — {_db_err}",
         })
+    if check:
+        return {"ok": True, "job_id": job_id}
     params.dbPath = _db_resolved
     if _db_auto:
         print(f"[db] No database chosen — auto-resolved to {Path(_db_resolved).name}")
@@ -1268,6 +1276,10 @@ async def run_analysis(job_id: str, params: RunParams):
         jobs[job_id]["database"]   = params.taxDatabase
         jobs[job_id]["job_name"]   = params.job_name
         jobs[job_id]["params"]     = params_snapshot
+        # These settings ARE the names now (run_names.py) — unless this run carries on in a results folder
+        # that was renamed: its history would then be read as not followed yet.
+        if not (RESULTS_DIR / job_id / "rename_history.json").exists():
+            jobs[job_id].pop("names_synced", None)
         jobs[job_id]["run_at"]     = time.time()
         jobs[job_id]["queue_seq"]  = seq = time.time()
         save_jobs()
@@ -1426,6 +1438,8 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
         try:
             manifest_path = Path(input_dir) / "sample_manifest.json"
             manifest_path.write_text(json.dumps(params.sampleFileMap, ensure_ascii=False, indent=2))
+            import sample_rename as _SR
+            _SR.history_settled(Path(output_dir))      # a resumed run: the reads are filed under these names now
             print(f"[manifest] Wrote sample_manifest.json ({len(params.sampleFileMap)} samples) for job {job_id}")
         except Exception as _me:
             print(f"[manifest] WARNING: failed to write sample_manifest.json: {_me}")
@@ -1782,6 +1796,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             sys.executable, str(R_SCRIPTS_DIR.parent / "longpcr_pipeline.py"),
             "--input", input_dir, "--output", output_dir,
             "--work_dir", str(Path(input_dir) / "_lpcr_work"),
+            *(["--sample_names", json.dumps(params.sampleRenames, ensure_ascii=False)] if params.sampleRenames else []),
             "--threads", str(params.nThreads), "--app_version", _appv,
             "--job_name", params.job_name or job_id,
             "--variant_mode", _lm if _lm in ("consensus", "reference", "both") else "consensus",
@@ -1878,6 +1893,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             sys.executable, str(R_SCRIPTS_DIR.parent / "popgen_pipeline.py"),
             "--input", input_dir, "--output", output_dir,
             "--work_dir", str(Path(input_dir) / "_popgen_work"),
+            *(["--sample_names", json.dumps(params.sampleRenames, ensure_ascii=False)] if params.sampleRenames else []),
             "--reference", _popgen_ref(params.pg_reference),
             "--refs_dir", str(BASE_DIR / "databases" / "popgen_refs"),
             "--job_name", params.job_name or job_id, "--threads", str(params.nThreads),
@@ -2815,6 +2831,7 @@ def resume_job(job_id: str):
     if j.get("status") not in ("error", "cancelled"):
         return JSONResponse(status_code=400, content={
             "error": f"Only a run that stopped can be resumed (this one is '{j.get('status')}')"})
+    _names_carry(job_id)
     params_d = dict(j.get("params") or {})
     if (params_d.get("marker") or j.get("marker") or "").upper() not in RESUMABLE_MARKERS:
         return JSONResponse(status_code=400, content={"error": "Resume is available for ONT 16S runs"})
@@ -2835,6 +2852,14 @@ def resume_job(job_id: str):
         save_jobs()
     executor.submit(run_r_pipeline, job_id, params, seq)
     return {"job_id": job_id, "status": "queued", "finished_samples": n_done}
+
+
+def _addon_busy(job_id: str) -> str:
+    """Why this job's results must not be cleared now: an add-on or a rename is working in them."""
+    t = next((t for t in list(TASKS.values()) if t.get("job_id") == job_id
+              and t.get("status") in ("queued", "running")), None)
+    return f"{t.get('job_name') or 'an add-on'} is still queued or running on this job — run it again when that is done" \
+        if t else ""
 
 
 # ── 6c. Reset job to "uploaded" so it can be re-run with new params -----------
@@ -2863,6 +2888,10 @@ def reset_job(job_id: str):
     blocked = _archive_blocks_run(job_id)
     if blocked:
         return blocked
+
+    if _addon_busy(job_id):
+        return JSONResponse(status_code=409, content={"error": _addon_busy(job_id)})
+    _names_carry(job_id)            # the results about to go are what remembers an earlier rename
 
     # Write abort signal if pipeline is still waiting at checkpoint
     output_dir = j.get("output_dir", "")
@@ -3491,6 +3520,7 @@ async def popgen_rerun(job_id: str):
         return JSONResponse(status_code=404, content={"error": "Job not found"})
     if jobs[job_id].get("status") in ("running", "queued"):
         return JSONResponse(status_code=409, content={"error": "the job is still running"})
+    _names_carry(job_id)
     try:
         params = RunParams(**(jobs[job_id].get("params") or {}))
     except Exception as e:
@@ -3931,6 +3961,18 @@ async def jobs_rename(job_id: str, req: RenameRequest):
         names_json = json.dumps(dict(pairs), ensure_ascii=False)
         inp = job_in(job_id)
 
+        # A later Run again takes its names from the settings, so they follow. Worked out first: a name the
+        # next run could not use (another sample of the upload has it) is refused before anything changes.
+        import run_names as RN
+        follow, why = {}, ""
+        if inp.is_dir() and params:
+            try:
+                follow, why = RN.follow(_run_params(job_id), inp, out, dict(pairs), bool(job.get("names_synced")))
+            except Exception as e:
+                print(f"[rename] {job_id}: the settings cannot follow — {type(e).__name__}: {e}")
+        if why:
+            return JSONResponse(status_code=400, content={"error": why})
+
         work = {"longpcr": "_lpcr_work", "popgen": "_popgen_work", "wgs": "_wgs_work"}.get(family, "")
         work_dir = inp / work if work and (inp / work).is_dir() else None
 
@@ -3948,16 +3990,91 @@ async def jobs_rename(job_id: str, req: RenameRequest):
             with _ZIP_LOCKS.setdefault(job_id, threading.Lock()), \
                     _ZIP_LOCKS.setdefault(job_id + "~lpcr", threading.Lock()):
                 rc = _run_streaming(t, cmd, out / "rename.log")
-            if rc != 0 and t["status"] == "running":
-                t.update(status="error", step_label="Failed",
-                         error="the rename did not finish — see rename.log in the results")
+            if rc != 0:
+                if t["status"] == "running":
+                    t.update(status="error", step_label="Failed",
+                             error="the rename did not finish — see rename.log in the results")
+                return
+            if follow:
+                with jobs_lock:
+                    if job_id in jobs:
+                        jobs[job_id]["params"], jobs[job_id]["names_synced"] = follow, True
+                        save_jobs()
 
         t = _submit_task(job_id, "rename", "rename samples", _work, request={"names": dict(pairs)}, light=True)
         if isinstance(t, JSONResponse):
             return t
-        return {"ok": True, "task": _task_view(t), "renamed": [{"from": o, "to": n} for o, n in pairs]}
+        return {"ok": True, "task": _task_view(t), "renamed": [{"from": o, "to": n} for o, n in pairs],
+                "run_again_keeps": bool(follow)}
     finally:
         _RENAMING.discard(job_id)
+
+
+def _run_params(job_id: str) -> dict:
+    """The settings the job's next run starts from (a very old job may hold its marker beside them)."""
+    j = jobs.get(job_id) or {}
+    p = dict(j.get("params") or {})
+    if not p.get("marker") and str(j.get("marker") or "—") != "—":
+        p["marker"] = j["marker"]
+    return p
+
+
+def _names_carry(job_id: str):
+    """A run renamed in place before its settings followed a rename: put those names in the settings now.
+    Called before anything that runs on them again or clears the results that remember them."""
+    import run_names as RN
+    j = jobs.get(job_id) or {}
+    try:
+        p, inp, out = _run_params(job_id), job_in(job_id), job_out(job_id)
+        if j.get("names_synced") or not p.get("marker") or RN.family(p) == "wgs" or not inp.is_dir() \
+                or not (out / "rename_notes.json").exists():
+            return
+        want = RN.carried(p, inp, out)
+        new, err = RN.apply(p, inp, want) if want else ({}, "")
+        if err:
+            print(f"[rename] {job_id}: the settings keep the old names — {err}")
+        if new:
+            with jobs_lock:
+                j["params"], j["names_synced"] = new, True
+                save_jobs()
+    except Exception as e:
+        print(f"[rename] {job_id}: the settings keep the old names — {type(e).__name__}: {e}")
+
+
+@app.get("/jobs/{job_id}/run-names")
+def run_names_get(job_id: str):
+    """What the next run would call each sample, and what the results call it now ("now" differs from
+    "name" when the run was renamed in place before the settings followed a rename)."""
+    if job_id not in jobs:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    import run_names as RN
+    j = jobs[job_id]
+    p, inp = _run_params(job_id), job_in(job_id)
+    if RN.family(p) == "wgs":
+        return {"samples": [], "family": "wgs", "carried": False}
+    try:
+        cur = RN.current(p, inp) if inp.is_dir() else []
+        was = {} if j.get("names_synced") or not cur else RN.carried(p, inp, job_out(job_id))
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"the samples of this job could not be read: {e}"})
+    return {"samples": [{"name": c["name"], "now": was.get(c["name"], c["name"]), "files": c["files"]} for c in cur],
+            "family": RN.family(p), "carried": bool(was)}
+
+
+@app.post("/jobs/{job_id}/run-names")
+def run_names_post(job_id: str, req: RenameRequest):
+    """The job's settings with its samples under other names. Nothing is saved or started: Run again posts
+    what comes back, so a name that cannot be used is refused before the old results are cleared."""
+    if job_id not in jobs:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    import run_names as RN
+    try:
+        p, err = RN.apply(_run_params(job_id), job_in(job_id), req.names)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"the samples of this job could not be read: {e}"})
+    if err:
+        return JSONResponse(status_code=400, content={"error": err})
+    return {"params": p}
 
 
 @app.get("/wgs/{job_id}/rename")

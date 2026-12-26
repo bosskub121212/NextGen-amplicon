@@ -425,6 +425,10 @@ def main():
     test_plate_trunclen_fast.main()
     FAILS.extend(test_plate_trunclen_fast.FAILS)
 
+    import test_run_names_fast               # Run again keeps the sample names a run was given
+    test_run_names_fast.main()
+    FAILS.extend(test_run_names_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

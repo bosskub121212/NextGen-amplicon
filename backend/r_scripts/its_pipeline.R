@@ -117,6 +117,18 @@ if (length(fnFs_raw) != length(fnRs_raw)) stop("Unequal number of R1 and R2 file
 # "X_R1_001.fastq.gz" / "X_R1.fastq.gz" / "X_1.fastq.gz" -> "X" (the _1 / _2 naming kept the whole file
 # name, extension included, as the sample: "KoBaiDang_SR58S_1.fastq.gz" in every table)
 sample_names <- sub("_1\\.(fastq|fq)(\\.gz)?$", "", sub("_R1([_.].*)?$", "", basename(fnFs_raw)))
+.sn_path <- local({
+  fa <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+  file.path(if (length(fa) > 0) dirname(normalizePath(sub("^--file=", "", fa[1]), mustWork = FALSE)) else getwd(),
+            "sample_names.R")
+})
+if (file.exists(.sn_path)) {
+  source(.sn_path)
+  .sn <- manifest_samples(input_dir, fnFs_raw, sample_names)
+  fnFs_raw <- fnFs_raw[.sn$keep]
+  fnRs_raw <- fnRs_raw[.sn$keep]
+  sample_names <- .sn$names
+}
 cat("Samples found:", length(sample_names), "\n")
 cat(paste(sample_names, collapse=", "), "\n\n")
 

@@ -332,6 +332,20 @@ def discover(input_dir: Path, default_set: str) -> list:
     return out
 
 
+def rename_samples(sets: list, names: dict) -> None:
+    """The names given in the app, {name from the files: name to use}. Done after the request form was
+    matched, which is by the name the files carry."""
+    for st in sets:
+        new = [str(names.get(sm["name"]) or sm["name"]) for sm in st["samples"]]
+        if len(set(new)) != len(new):
+            warn(f"[{st['name']}] two samples would get one name — the names of the files are kept")
+            continue
+        for sm, n in zip(st["samples"], new):
+            if n != sm["name"]:
+                log(f"  [{st['name']}] {sm['name']} is called {n} in this run")
+                sm["name"] = n
+
+
 _MATE = re.compile(r"^(.+?)[._-](?:R)?([12])(?:[._-]0*1)?$", re.I)
 
 
@@ -1740,6 +1754,7 @@ def html_report(results: list, a, th: dict, job: str) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="ONT Long-PCR target sequencing")
     ap.add_argument("--input", required=True)
+    ap.add_argument("--sample_names", default="", help='JSON {"name from the files": "name to use"}')
     ap.add_argument("--output", required=True)
     ap.add_argument("--work_dir", default="")
     ap.add_argument("--job_name", default="LongPCR")
@@ -1804,6 +1819,11 @@ def main(argv=None) -> int:
     if not tool("vsearch"):
         warn("vsearch not found — sequence groups are not resolved")
     sets = discover(inp, a.job_name)
+    if a.sample_names:
+        try:
+            rename_samples(sets, json.loads(a.sample_names))
+        except (ValueError, AttributeError) as ex:
+            warn(f"--sample_names unreadable ({ex}) — the names of the files are used")
     if not sets:
         log("ERROR: no FASTQ files in the upload")
         return 2

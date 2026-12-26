@@ -10605,9 +10605,13 @@ svg.pm{overflow:visible}
     return p;
   }
 
+  /* Asked before the reset: the results (and the names they carry) go only when the run can start. */
+  function rerunCheck(jid, params){ return post("/run/" + encodeURIComponent(jid) + "?check=true", params); }
+
   function rerunPost(jid, params, btn, label){
     if(btn){ btn.disabled = true; btn.textContent = "Starting\u2026"; }
-    return post("/jobs/" + encodeURIComponent(jid) + "/reset")   /* keeps the server's wording */
+    return rerunCheck(jid, params)
+      .then(function(){ return post("/jobs/" + encodeURIComponent(jid) + "/reset"); })   /* keeps the server's wording */
       .then(function(){ return post("/run/" + encodeURIComponent(jid), params); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
@@ -10638,8 +10642,103 @@ svg.pm{overflow:visible}
             ]};
   }
 
+  /* Run again under other sample names (v2.85.5). "Rename samples" changes results already made; the
+     next run took its names from the job's settings, so they came back as the files' own. Here the
+     settings are what changes: the server hands them back with the new names (metadata, blanks and
+     guides follow), and only then is anything cleared or started. */
+  function runNames(jid){ return api("/jobs/" + encodeURIComponent(jid) + "/run-names"); }
+  function runNamesSet(jid, names){
+    return post("/jobs/" + encodeURIComponent(jid) + "/run-names", {names: names})
+      .then(function(d){ return d.params; });
+  }
+  /* The settings for "the same" and "change the settings": the job's own, except that a run whose
+     results were renamed before the settings followed a rename keeps the names it shows now. */
+  function runParams(jid, params){
+    if(String(params.marker).toUpperCase() === "ONT-WGS") return Promise.resolve(params);
+    return runNames(jid).catch(function(e){
+      if(window.confirm("The sample names of this job could not be read \u2014 " + (e.message || e)
+          + "\n\nRun with the names in the job's settings? They may be the names of the uploaded files.")) return {};
+      throw {cancel:true};
+    }).then(function(N){
+      if(!N.carried) return params;
+      var nm = {};
+      (N.samples || []).forEach(function(s){ if(s.now !== s.name) nm[s.name] = s.now; });
+      return runNamesSet(jid, nm);
+    });
+  }
+
+  function rerunNames(jid, params, btn){
+    return runNames(jid).then(function(N){
+      var S = N.samples || [];
+      if(!S.length) throw new Error("the samples of this job could not be read from its files");
+      var ov = srvModal('<h3>Run again \u2014 sample names</h3>'
+        + '<p>The run uses the names on the right, in every table, figure, file and report. The metadata and '
+        + 'the control samples in the job\u2019s settings follow. The results of this job are replaced when it starts. '
+        + 'To change only the results already made, close this and use <b>Rename samples</b> (a minute or two).</p>'
+        + '<div style="max-height:52vh;overflow:auto"><table class="dtab"><thead><tr><th style="width:50%">Sample \u00b7 file</th>'
+        + '<th>New name</th></tr></thead><tbody>'
+        + S.map(function(s, i){
+            var f = s.files || [];
+            return '<tr><td class="mono">' + esc(s.now) + '<div style="opacity:.6;font-size:11px;word-break:break-all">'
+              + esc(f[0] || "") + (f.length > 1 ? " +" + (f.length - 1) : "") + '</div></td>'
+              + '<td><input data-rnr="' + i + '" value="' + esc(s.now) + '" spellcheck="false" aria-label="New name of '
+              + esc(s.now) + '"></td></tr>'; }).join("")
+        + '</tbody></table></div>'
+        + '<p style="margin:10px 0 0">Letters, digits, <span class="mono">. _ -</span> only. A column copied from Excel can be '
+        + 'pasted into the first box: it fills the boxes below it.</p>'
+        + '<div class="srv-err" id="rnrErr"></div>'
+        + '<div class="row"><button class="btn" type="button" id="rnrX">Cancel</button>'
+        + '<button class="btn" type="button" id="rnrSet">Change the settings too\u2026</button>'
+        + '<button class="btn pri" type="button" id="rnrGo">Run with these names</button></div>', true);
+      if(btn) btn.disabled = false;
+      var box = Array.prototype.slice.call(ov.querySelectorAll("[data-rnr]"));
+      var er = ov.querySelector("#rnrErr"), acts = [ov.querySelector("#rnrGo"), ov.querySelector("#rnrSet")];
+      box.forEach(function(el, i){
+        el.addEventListener("paste", function(ev){
+          var t = ev.clipboardData ? ev.clipboardData.getData("text") : "";
+          var rows = String(t || "").replace(/\r/g, "").replace(/\n+$/, "").split("\n");
+          if(rows.length < 2) return;                          /* one name: an ordinary paste */
+          ev.preventDefault();
+          var left = box.length - i;
+          rows.slice(0, left).forEach(function(v, k){
+            v = v.split("\t").pop().trim();
+            if(v) box[i + k].value = v;
+          });
+          er.textContent = rows.length > left
+            ? rows.length + " names were pasted for " + left + " samples \u2014 the last " + (rows.length - left) + " were left out" : "";
+        });
+      });
+      function names(){
+        var nm = {}, n = 0;
+        box.forEach(function(el, i){
+          var v = el.value.trim();
+          if(v && v !== S[i].name){ nm[S[i].name] = v; n++; }
+        });
+        return n ? nm : null;
+      }
+      function start(next, need){
+        var empty = box.filter(function(el){ return !el.value.trim(); }).length;
+        if(empty){ er.textContent = empty + " sample" + (empty === 1 ? " has" : "s have") + " no name"; return; }
+        var nm = names();
+        if(!nm && need && !N.carried){ er.textContent = "No name was changed."; return; }
+        er.textContent = "";
+        acts.forEach(function(b){ b.disabled = true; });
+        (nm ? runNamesSet(jid, nm) : Promise.resolve(params)).then(function(p){
+          ov.remove();
+          next(p);
+        }).catch(function(e){
+          acts.forEach(function(b){ b.disabled = false; });
+          er.textContent = e.message || String(e);
+        });
+      }
+      ov.querySelector("#rnrX").addEventListener("click", function(){ ov.remove(); });
+      acts[0].addEventListener("click", function(){ start(function(p){ ampRerun(jid, btn, p); }, true); });
+      acts[1].addEventListener("click", function(){ start(function(p){ rerunSettings(jid, p, btn, true); }, false); });
+    });
+  }
+
   /* The settings dialog: the pipeline's steps, as the New job page draws them. */
-  function rerunSettings(jid, params, btn){
+  function rerunSettings(jid, params, btn, named){
     var sp = specForMarker(params.marker);
     if(sp && sp.key === "ONT-LPCR") sp = {key: sp.key, steps: sp.steps.concat([lpcrCrisprStep()])};
     if(!sp){
@@ -10651,6 +10750,7 @@ svg.pm{overflow:visible}
     var isWgs = String(params.marker).toUpperCase() === "ONT-WGS";
     var dbOpts = databaseOptions(sp.key);
     var ov = srvModal('<h3>Run again \u2014 settings</h3>'
+      + (named ? '<p><b>The samples run under the names you just gave.</b></p>' : '')
       + '<p>Every field starts at what this job ran with. The reads, the sample names and the '
       + 'metadata stay as they are \u2014 only the settings change. The results of this job are '
       + 'replaced when it starts.</p>'
@@ -10781,6 +10881,10 @@ svg.pm{overflow:visible}
             : "The same files, the same settings. The results of this job are replaced."]);
     items.push(["change", "Change the settings first\u2026",
       "The pipeline's own settings, filled in with what this job ran with."]);
+    if(!isWgs || done) items.push(["names", isWgs ? "Rename the samples, then run on the existing assemblies\u2026"
+                                                  : "Rename the samples first\u2026",
+      isWgs ? "New names, assemblies kept."
+            : "Give the samples new names, then run with them \u2014 with the same settings or changed ones."]);
     var box = document.createElement("div");
     box.className = "ragmenu";
     box.id = "ragMenu";
@@ -10824,6 +10928,11 @@ svg.pm{overflow:visible}
         close();
         if(btn.disabled) return;                     /* a second choice while one is starting */
         if(what === "resume") return rerunResume(jid, btn, resume);
+        if(what === "names" && isWgs){               /* the assemblies' folders have to follow: its own box */
+          var rnx = document.getElementById("rnBox");
+          if(rnx){ rnx.innerHTML = ""; wgsRenameBox(jid, rnx); rnx.scrollIntoView({block:"center"}); }
+          return;
+        }
         /* Disabled while the settings are read: two quick presses used to start two runs, and the
            second reset landed after the first run was already queued. */
         btn.disabled = true;
@@ -10831,10 +10940,14 @@ svg.pm{overflow:visible}
           var p = D.params || {};
           if(!p.marker && M && M.marker) p.marker = M.marker;
           if(!p.marker) throw new Error("this job has no recorded settings to re-run with");
-          if(what === "change") return rerunSettings(jid, p, btn);
-          return ampRerun(jid, btn, p);
+          if(what === "names") return rerunNames(jid, p, btn);
+          return runParams(jid, p).then(function(p){
+            if(what === "change") return rerunSettings(jid, p, btn);
+            return ampRerun(jid, btn, p);
+          });
         }).catch(function(e){
           btn.disabled = false;
+          if(e && e.cancel) return;
           window.alert("Could not read this job's settings \u2014 " + (e.message || e));
         });
       });
@@ -10909,8 +11022,9 @@ svg.pm{overflow:visible}
         }
         delete params.ont_align_speed;      /* the fast Emu alignment (v2.38.0-2) is gone: a re-run is exact */
         if(btn){ btn.disabled = true; btn.textContent = "Starting…"; }
-        return post("/jobs/" + encodeURIComponent(jid) + "/reset");
+        return rerunCheck(jid, params);
       })
+      .then(function(){ return post("/jobs/" + encodeURIComponent(jid) + "/reset"); })
       .then(function(){ return post("/run/" + encodeURIComponent(jid), params); })
       .then(function(){ return refreshJobs().then(function(){ go({name:"job", id:jid}); }); })
       .catch(function(e){
@@ -12401,7 +12515,7 @@ svg.pm{overflow:visible}
         + 'Letters, digits, <span class="mono">. _ -</span> only. Then build <b>Download results</b> again. '
         + 'The names <i>inside the picture</i> are changed too: a PDF figure is rewritten in place, and a PNG '
         + 'drawn from an SVG is drawn again. A picture that cannot be fixed is listed by name — '
-        + '<b>Run again</b> rebuilds those.</div>'
+        + '<b>Run again</b> rebuilds those, and keeps the names you give here.</div>'
         + '<div class="what" id="rnSt" hidden></div>'
         + '<button class="btn pri" id="rnGo">Rename only</button> '
         + '<button class="btn" id="rnX">Cancel</button><div class="err" id="rnErr" hidden></div></div></div>';
@@ -12422,7 +12536,8 @@ svg.pm{overflow:visible}
         fetch("/jobs/" + enc + "/rename", {method:"POST", headers:{"Content-Type":"application/json"},
               body: JSON.stringify({names: nm})})
           .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || d.message || ("HTTP " + r.status)); return d; }); })
-          .then(function(){
+          .then(function(d){
+            var keeps = d.run_again_keeps !== false;
             st.hidden = false; st.textContent = "Queued…";
             box._rnPoll = setInterval(function(){
               if(!box.isConnected || !box.innerHTML){ clearInterval(box._rnPoll); box._rnPoll = null; return; }
@@ -12430,7 +12545,9 @@ svg.pm{overflow:visible}
                 var t = R.task || {};
                 st.textContent = (t.status === "error" ? (t.error || "failed") : (t.step_label || t.status || ""))
                   + (t.progress ? " · " + t.progress + " %" : "");
-                if(t.status === "done" || t.status === "completed"){ clearInterval(box._rnPoll); box._rnPoll = null; go({name:"job", id:id}); }
+                if(t.status === "done" || t.status === "completed"){ clearInterval(box._rnPoll); box._rnPoll = null;
+                  if(keeps) go({name:"job", id:id});
+                  else st.textContent = "Done \u2014 but the job's settings could not take these names: before a Run again, choose Rename the samples first there."; }
                 else if(t.status === "error" || t.status === "cancelled"){ clearInterval(box._rnPoll); box._rnPoll = null; fail(new Error(t.error || t.status)); }
               }).catch(function(){});
             }, 2000);
@@ -14246,7 +14363,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.4";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.5";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
