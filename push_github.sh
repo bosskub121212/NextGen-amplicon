@@ -121,7 +121,9 @@ if [[ "$RUN_TESTS" -eq 1 && -f tests/test_fast.py ]]; then
   if "$PYT" tests/test_fast.py > /tmp/ngamp_test_fast.log 2>&1; then
     ok "$(tail -1 /tmp/ngamp_test_fast.log)"
   else
-    grep -E "FAIL|failed" /tmp/ngamp_test_fast.log | head -20
+    # the checks that failed first: a plain "failed" also matches passing checks about failures, and the first
+    # 20 of those used to hide the one that mattered
+    grep -aE "^ *FAIL|crashed|check\(s\) failed|^[A-Za-z]*(Error|Exception)" /tmp/ngamp_test_fast.log | cut -c1-300 | tail -20
     die "Fast checks failed — nothing was pushed (full log: /tmp/ngamp_test_fast.log; --no-test to skip)"
   fi
 fi

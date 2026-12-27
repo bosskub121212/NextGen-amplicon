@@ -226,6 +226,8 @@ class RunParams(BaseModel):
     cutadaptOverlap:    int   = 3    # -O  minimum overlap bases
     # --- COX1 params ---
     truncLen_cox1_f: int   = 230
+    # "F/R/primer_f/primer_r" the form judged on every sample before Start and the user went ahead with
+    truncLenChecked: str   = ""
     truncLen_cox1_r: int   = 200
     codon_table:     int   = 5      # 5=invertebrate mt, 2=vertebrate mt
     cox1_min_len:    int   = 300
@@ -1296,6 +1298,13 @@ async def run_analysis(job_id: str, params: RunParams, check: bool = False):
     executor.submit(run_r_pipeline, job_id, params, seq)
     return {"job_id": job_id, "status": jobs[job_id]["status"]}
 
+def params_snapshot_of(params) -> dict:
+    try:
+        return params.model_dump()
+    except AttributeError:
+        return params.dict()
+
+
 def _is_exclusive(params) -> bool:
     """Jobs that must run alone. HUMAnN holds ~25 GB for the whole function step, so a shotgun run
     with the function profile on gets the machine to itself and everything else waits (job_gate.py)."""
@@ -2127,6 +2136,9 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
             cmd += ["--tax4fun", "TRUE"]
             if db_paths_json:
                 cmd += ["--tax4fun_ref", ""]  # will be auto-detected from db_paths.json
+        if (params.truncLenChecked or "") == "/".join(
+                [str(params.truncLen_F), str(params.truncLen_R), params.primer_f or "", params.primer_r or ""]):
+            cmd += ["--trunclen_checked", "TRUE"]        # still what was judged: not asked a second time in mid-run
         if params.sequencerType == "ont":
             cmd += ["--single_end", "TRUE"]
             cmd += ["--ont_minLen", str(params.ontMinLen),
@@ -2156,6 +2168,19 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                               threads=max(1, int(params.nThreads or 1)),
                               single=(params.sequencerType or "illumina") != "illumina"
                               or marker in ("ONT-16S", "ONT16S", "ONT"))
+            if _qc.get("suggestion") and _qc.get("platform") == "paired" and marker not in ("ITS", "ITS1", "ITS2"):
+                # the report says what the data suggest: from the trimmed reads of every sample, not from the
+                # raw length minus the primer (which knows nothing of spacers)
+                try:
+                    import trunc_advice
+                    _ta = trunc_advice.advise(Path(input_dir), params_snapshot_of(params), params.sampleFileMap or None,
+                                              threads=max(1, int(params.nThreads or 1)))
+                    if _ta.get("truncLen_F") is not None:
+                        _qc["suggestion"] = {"truncLen_F": _ta["truncLen_F"], "truncLen_R": _ta["truncLen_R"],
+                                             "reason": _ta.get("reason", ""), "ok": _ta.get("ok"),
+                                             "insert_len": (_ta.get("amplicon") or {}).get("longest"), "from": "trunc_advice"}
+                except Exception as _te:
+                    print(f"[trunc_advice] WARNING: {_te}")
             (Path(output_dir) / "qc").mkdir(exist_ok=True)
             (Path(output_dir) / "qc" / "read_qc.json").write_text(json.dumps(_qc))
         except Exception as _qe:
@@ -5501,6 +5526,36 @@ def read_quality(job_id: str, primer_f: str = "", primer_r: str = "", expected_l
         return res
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"read QC failed: {e}"})
+
+
+class TruncAdviceRequest(BaseModel):
+    settings: dict = {}                  # the form's primers, cutadapt, maxEE, trimLeft and orientation settings
+    rows: Optional[List[dict]] = None    # the form's sample table [{sample, file1, file2}]
+    truncLen_F: Optional[int] = None     # the values in the form, judged beside the advice
+    truncLen_R: Optional[int] = None
+
+
+_ADVICE_LOCKS: dict = {}
+
+
+@app.post("/trunc_advice/{job_id}")
+def trunc_advice_for(job_id: str, req: TruncAdviceRequest):
+    """truncLen for the uploaded samples, before any run: a subsample of every sample goes through the run's own
+    primer removal and filter (trunc_advice.py). Says what to set and how many reads each sample keeps, at the
+    advice and at the values in the form. Nothing in the upload is changed."""
+    if not _JOB_ID_RE.fullmatch(job_id) or job_id not in jobs:
+        return JSONResponse(status_code=404, content={"error": "upload not found"})
+    d = job_in(job_id)
+    if not d.is_dir():
+        return JSONResponse(status_code=404, content={"error": "upload not found"})
+    import trunc_advice
+    with _ADVICE_LOCKS.setdefault(job_id, threading.Lock()):       # one reading of the files at a time
+        try:
+            return trunc_advice.advise(d, req.settings, req.rows, req.truncLen_F, req.truncLen_R)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"error": f"the reads could not be checked: {e}"})
 
 
 @app.get("/databases")

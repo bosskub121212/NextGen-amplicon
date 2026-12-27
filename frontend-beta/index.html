@@ -583,6 +583,15 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .kpi b{display:block;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;
   letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kpi span{font-size:11px;color:var(--fg-3)}
+.f.rec input{border-color:var(--ok);box-shadow:0 0 0 3px var(--ok-soft, rgba(40,160,90,.16));font-weight:600}
+.f.recoff input{border-color:var(--warn)}
+.recnote{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px;line-height:1.45;color:var(--fg-2)}
+.recnote b{color:var(--ok)}
+.recoff .recnote b{color:var(--warn)}
+.recnote .btn{padding:2px 9px;font-size:11.5px}
+.advbig{display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;padding:12px 14px 4px}
+.advbig .v{font-size:24px;font-weight:650;letter-spacing:-.01em}
+.advwarn{margin:0;padding:4px 14px 10px 32px;font-size:12.5px;color:var(--fg-2);line-height:1.5}
 .errbox{padding:13px 14px;background:var(--err-soft);color:var(--err);border-radius:0 0 var(--r) var(--r);
   font-size:12.5px;border-top:1px solid var(--line);white-space:pre-wrap;word-break:break-word}
 .warnbox{padding:11px 14px;background:var(--warn-soft);color:var(--warn);font-size:12.5px;
@@ -7825,7 +7834,7 @@ svg.pm{overflow:visible}
       ]});
 
     if(dada2) steps.push({n:2, title:"Filtering and trimming",
-      why:"truncLen is measured from the trimmed reads at run time; these are the starting values.",
+      why:"truncLen is filled in from your samples once the reads are uploaded (★), and is yours to change.",
       fields:[
         ["truncLen_F", "truncLen, forward", "int", "240", "0 = no truncation"],
         ["truncLen_R", "truncLen, reverse", "int", "200", "0 = no truncation"],
@@ -8169,7 +8178,7 @@ svg.pm{overflow:visible}
             return '<option value="' + i + '">' + esc(p.label) + '</option>'; }).join("")
         + '<option value="custom">Custom — type the primers below</option></select>';
       hint = ps.length
-        ? "Sets both primers and the starting truncLen. The pipeline still measures the real truncLen from the trimmed reads."
+        ? "Sets both primers. truncLen is then worked out from the uploaded reads of every sample."
         : "No preset for this marker — enter the primers below.";
     } else if(kind === "select"){
       /* Options are [value, label] pairs so the label can explain the choice —
@@ -8639,6 +8648,7 @@ svg.pm{overflow:visible}
           var names = [];
           g.els.forEach(function(el){
             Array.prototype.forEach.call(el.querySelectorAll("tbody tr"), function(tr){
+              if(tr.closest("#advBox,#qcBox")) return;     /* the same samples again, checked and drawn */
               var c = tr.querySelector("input[type=text]") || tr.querySelector("td");
               var t = ((c && (c.value !== undefined ? c.value : c.textContent)) || "").trim();
               if(t) names.push(t);
@@ -8820,6 +8830,7 @@ svg.pm{overflow:visible}
         + '<div class="pre" id="pre"></div>'
       + '</div>'
 
+      + '<div id="advBox" data-wz="samples"></div>'
       + '<div id="sampleBox" data-wz="samples"></div>'
       + '<div id="qcBox" data-wz="samples"></div>'
 
@@ -8830,6 +8841,7 @@ svg.pm{overflow:visible}
           + 'Pipeline settings'
           + '<span class="hint">every value here is sent with the run and recorded with it</span>'
         + '</button>'
+        + '<div id="advNote"></div>'
         + '<div class="advbody" id="advBody">'
           + spec.map(function(st){ return stepCard(st, dbOpts, it.key); }).join("")
         + '</div>'
@@ -8844,6 +8856,7 @@ svg.pm{overflow:visible}
       + '</div>';
 
     wireForm(dbOpts, dbCount);
+    wireAdvice();
     preflight(dbOpts, dbCount);
     mountStepper("advBody");
     mountWizard();
@@ -9411,6 +9424,9 @@ svg.pm{overflow:visible}
           + esc(FORM.metaErr) + '</div>' : "")
       + '</div>';
     wireManual(box, D, metaCell);
+    /* a row taken out, added or renamed: the check is of the samples that will run */
+    if(!FORM.jobId){ if(FORM.adv || advPending()){ advDrop(); paintAdvice(); } }
+    else if(FORM.advKey && advRowKey() !== FORM.advKey) advLater(400);
   }
 
   /* FASTQ files that no row of the sample table uses. */
@@ -9518,7 +9534,211 @@ svg.pm{overflow:visible}
      Per-position quality and read lengths from a subsample of every file,
      and — for paired amplicons — a truncLen that keeps the pairs overlapping.
      It is a suggestion: Apply copies it into step 2, nothing changes on its own. */
+  /* ══ truncLen for these samples (v2.85.7) ═════════════════════════════════════════════════════
+     As soon as the reads are here, a subsample of every sample goes through the run's own primer
+     removal and filter (POST /trunc_advice). What comes back is put into the truncLen fields, marked
+     as the program's advice, and stays the user's to change; the table says what each sample keeps at
+     the values in the form. The old hint (raw read length minus the primer, all samples pooled) told
+     a run made with phased primers 236 / 232 when 223 / 218 was the most its samples could give. */
+  var ADV_IN = ["primer_f", "primer_r", "cutadaptErrorRate", "cutadaptOverlap", "discardUntrimmed", "maxEE_F",
+                "maxEE_R", "trimLeft_F", "trimLeft_R", "reorient", "reorientAmbiguous", "reorientMinPct"];
+  function advIds(){
+    return FORM.marker === "COX1" ? ["f_truncLen_cox1_f", "f_truncLen_cox1_r"] : ["f_truncLen_F", "f_truncLen_R"];
+  }
+  /* The form's own boxes, kept when it is drawn: the Run again dialog uses the same ids, and an answer that
+     comes after the user has gone there must not be written into it. */
+  function advEl(k){ return FORM && FORM.advE ? FORM.advE[k] || null : null; }
+  function advVal(i){ var e = advEl(i); return e ? String(e.value).trim() : ""; }
+  function advSet(i, v){ var e = advEl(i); if(e) e.value = String(v); }
+  function advRows(){
+    var D = FORM && FORM.detect;
+    return D && !D.merged ? D.map.filter(function(m){ return m.file1 && m.file2; }) : [];
+  }
+  function advApplies(){
+    var e = advEl(0), sq = advEl("seq");
+    return !!e && document.body.contains(e) && (!sq || (sq.value || "illumina") === "illumina")
+      && !!FORM.jobId && advRows().length > 0;
+  }
+  function advPending(){ return !!(FORM.advBusy || FORM.advT); }
+  /* what is shown was worked out for the values now in the form */
+  function advFresh(){
+    var A = FORM.adv;
+    return !!A && !advPending() && !!A.now && advHas() && advVal(0) === String(A.now[0]) && advVal(1) === String(A.now[1]);
+  }
+  function advHas(){ var A = FORM && FORM.adv; return !!A && A.truncLen_F !== undefined && A.truncLen_F !== null; }
+  function advIsRec(){ return advHas() && advVal(0) === String(FORM.adv.truncLen_F) && advVal(1) === String(FORM.adv.truncLen_R); }
+  function advDrop(){                                 /* forget the answer, and any on its way */
+    if(!FORM) return;
+    if(FORM.advT) clearTimeout(FORM.advT);
+    if(FORM.advW) clearTimeout(FORM.advW);
+    FORM.advT = FORM.advW = null;
+    FORM.advNo = (FORM.advNo || 0) + 1;
+    FORM.adv = null; FORM.advBusy = false; FORM.advErr = ""; FORM.advKey = "";
+  }
+  function advLater(ms){
+    if(!advApplies()){ if(FORM.adv || advPending()){ advDrop(); paintAdvice(); } return; }
+    if(FORM.advT) clearTimeout(FORM.advT);
+    var form = FORM;
+    form.advT = setTimeout(function(){ form.advT = null; if(FORM === form) runAdvice(); }, ms);
+    paintAdvice();
+  }
+  function runAdvice(){
+    var had = FORM.advJob;
+    if(!advApplies()){ advDrop(); paintAdvice(); return; }
+    if(had && had !== FORM.jobId) FORM.advTouched = false;     /* other files: an edit made for the last ones is over */
+    if(had !== FORM.jobId) FORM.adv = null;
+    if(FORM.advT) clearTimeout(FORM.advT);
+    if(FORM.advW) clearTimeout(FORM.advW);
+    FORM.advT = null;
+    FORM.advJob = FORM.jobId;
+    var form = FORM, set = {marker: FORM.marker}, no = (form.advNo = (form.advNo || 0) + 1);
+    ADV_IN.forEach(function(k){ var e = advEl(k); if(e) set[k] = e.value; });
+    var rows = advRows().map(function(m){ return {sample: m.sample, file1: m.file1, file2: m.file2}; });
+    var f = parseInt(advVal(0), 10), r = parseInt(advVal(1), 10), mine = !!form.advTouched;
+    form.advKey = advRowKey();
+    if(mine && !(isFinite(f) && isFinite(r))){                 /* a box is empty: nothing to judge (Start refuses it) */
+      form.advBusy = false; paintAdvice(); return; }
+    form.advBusy = true; form.advErr = "";
+    paintAdvice();
+    /* a check that hangs must not keep Start closed */
+    form.advW = setTimeout(function(){
+      if(FORM !== form || form.advNo !== no) return;
+      advDrop(); form.advKey = advRowKey();
+      form.advErr = "it took too long";
+      paintAdvice();
+    }, ADV_WAIT);
+    /* the user's own values are judged as they are; otherwise the advice is, because it goes into the form */
+    post("/trunc_advice/" + encodeURIComponent(form.jobId),
+         {settings: set, rows: rows, truncLen_F: mine ? f : null, truncLen_R: mine ? r : null})
+      .then(function(j){
+        if(FORM !== form || form.advNo !== no) return;         /* another form, or asked again since */
+        clearTimeout(form.advW); form.advW = null;
+        form.advBusy = false;
+        if(!advApplies()) return;                              /* the form is not on the page any more */
+        form.adv = j;
+        if(!form.advTouched && advHas()){ advSet(0, j.truncLen_F); advSet(1, j.truncLen_R); }
+        paintAdvice();
+        if(form.qc) paintQC();
+      })
+      .catch(function(e){
+        if(FORM !== form || form.advNo !== no) return;
+        clearTimeout(form.advW); form.advW = null;
+        form.advBusy = false; form.adv = null; form.advErr = e.message || String(e);
+        paintAdvice();
+      });
+  }
+  var ADV_WAIT = 120000;
+  function advRowKey(){ return advRows().map(function(m){ return m.sample + "|" + m.file1 + "|" + m.file2; }).join("\n"); }
+  /* samples that lose their reads at the values in the form; blanks and failed libraries are not news */
+  function advLost(){
+    if(!advFresh()) return [];
+    var A = FORM.adv, no = (A.few || []).concat(A.short || []);
+    return (A.lost_now || []).filter(function(s){ return no.indexOf(s) === -1; });
+  }
+  function advAvoidable(){                            /* …that the recommended values would keep */
+    return advLost().filter(function(s){ return (FORM.adv.lost_rec || []).indexOf(s) === -1; });
+  }
+  function useAdvice(){
+    if(!advHas()) return;
+    FORM.advTouched = false;
+    advSet(0, FORM.adv.truncLen_F); advSet(1, FORM.adv.truncLen_R);
+    runAdvice();
+  }
+  function wireAdvice(){
+    var ids = advIds(), E = FORM.advE = {seq: document.getElementById("seq")};
+    if(!document.getElementById(ids[0])){ FORM.advE = null; return; }
+    ids.forEach(function(id, i){
+      var e = E[i] = document.getElementById(id), w = e.closest(".f");
+      var n = document.createElement("span");
+      n.className = "recnote"; n.id = id + "_rec"; n.hidden = true;
+      e.parentNode.insertBefore(n, e.nextSibling);
+      E["n" + i] = n;
+      e.addEventListener("input", function(){ FORM.advTouched = true; advLater(500); });
+      if(w) w.addEventListener("click", function(ev){
+        if(ev.target && ev.target.getAttribute && ev.target.getAttribute("data-userec")) useAdvice(); });
+    });
+    ADV_IN.forEach(function(k){
+      var e = E[k] = document.getElementById("f_" + k);
+      if(!e) return;
+      e.addEventListener("input", function(){ advLater(900); });
+      e.addEventListener("change", function(){ advLater(300); });
+    });
+    var rg = document.getElementById("f_region");
+    /* another region brings its own starting truncLen: an earlier edit was for the other amplicon */
+    if(rg) rg.addEventListener("change", function(){ if(rg.value !== "custom") FORM.advTouched = false; advLater(200); });
+    if(E.seq) E.seq.addEventListener("change", function(){ advLater(100); });
+  }
+  function paintAdvice(){
+    var A = FORM.adv, on = advApplies(), busy = on && advPending(), has = on && advHas(), fresh = on && advFresh();
+    [0, 1].forEach(function(i){
+      var e = advEl(i), n = advEl("n" + i), w = e && e.closest(".f");
+      if(!e || !n || !w) return;
+      var rec = has ? String(i ? A.truncLen_R : A.truncLen_F) : "", same = has && advVal(i) === rec;
+      var wait = busy && !FORM.advTouched;            /* the recommendation itself is being worked out again */
+      w.classList.toggle("rec", !!(same && !wait));
+      w.classList.toggle("recoff", !!(has && !same && !wait));
+      n.hidden = !on || (!has && !busy);
+      n.innerHTML = wait ? "Checking the reads…"
+        : has ? (same ? '<b>★ Recommended for these samples</b> <span>you can change it</span>'
+          : '<b>Recommended: ' + esc(rec) + '</b> <span>your value is used</span> <button type="button" class="btn" data-userec="1">Use the recommended values</button>')
+        : busy ? "Checking the reads…" : "";
+    });
+    var note = document.getElementById("advNote"), box = document.getElementById("advBox");
+    var lost = on ? advLost() : [], total = A ? A.n_samples : 0;
+    var cur = [advVal(0), advVal(1)], isRec = on && advIsRec();
+    if(note) note.innerHTML = !on ? "" : busy ? '<div class="note" style="margin:10px 14px">Checking the reads to set truncLen…</div>'
+      : !has ? "" : '<div class="' + (lost.length || !A.ok ? "warnbox" : "note") + '" style="margin:10px 14px"><b>truncLen '
+        + (isRec ? 'is set to ' + A.truncLen_F + ' / ' + A.truncLen_R + ' for these samples</b> (step 2, marked ★). You can change it.'
+                   + (A.ok ? '' : ' ' + esc(A.reason))
+                 : esc(cur[0]) + ' / ' + esc(cur[1]) + '</b> is your value; ' + A.truncLen_F + ' / ' + A.truncLen_R + ' is recommended.')
+        + (lost.length ? ' ' + lost.length + ' of ' + total + ' samples lose most of their reads.' : '') + '</div>';
+    if(FORM.pf) FORM.pf();
+    if(!box) return;
+    if(!on){ box.innerHTML = ""; return; }
+    var head = '<div class="panel" style="margin-top:12px"><div class="sechdr"><h3>truncLen for these samples</h3><span class="hint">'
+      + (busy ? "taking the primers off a subsample of every sample…"
+              : has ? "a subsample of each sample, put through the run's own primer removal and filter · nothing in the files is changed" : "") + '</span></div>';
+    if(!A){
+      box.innerHTML = head + (FORM.advErr ? '<div class="warnbox">The reads could not be checked: ' + esc(FORM.advErr)
+        + ' — truncLen stays as it is in step 2; look at it before starting. <button type="button" class="btn" id="advAgain">Check again</button></div>' : "") + '</div>';
+      var ag = document.getElementById("advAgain");
+      if(ag) ag.addEventListener("click", runAdvice);
+      return;
+    }
+    var T = (A.table || []).slice(), at = (A.now || [0, 0]).join(" / "), avoid = advAvoidable();
+    var bad = function(x){ return x.now < 30 ? 2 : x.now < 60 ? 1 : 0; };
+    T.sort(function(a, b){ return bad(b) - bad(a); });              /* the samples in trouble first */
+    var pct = function(v){ return v === null || v === undefined ? "—" : Number(v).toFixed(0) + "%"; };
+    var tint = function(v){ return v < 30 ? "var(--err)" : v < 60 ? "var(--warn)" : "var(--ok)"; };
+    box.innerHTML = head
+      + (has ? '<div class="advbig"><span class="v">' + (A.truncLen_F ? A.truncLen_F + ' / ' + A.truncLen_R : "no truncation (0 / 0)") + '</span>'
+          + '<span>recommended (forward / reverse) · a typical sample keeps <b>' + pct(A.median_rec) + '</b> of its reads'
+          + (A.joins_up_to ? ' · pairs join up to ' + A.joins_up_to + ' bp' : "") + '</span>'
+          + (isRec ? '<span style="color:var(--ok)">✓ set in step 2</span>'
+                   : '<button type="button" class="btn" id="advUse">Use these values</button>') + '</div>' : "")
+      + (A.reason ? (A.ok ? '<p class="s" style="padding:0 14px 6px;margin:0">' + esc(A.reason) + '</p>'
+                          : '<div class="errbox" style="border-radius:0"><b>' + esc(A.reason) + '</b></div>') : "")
+      + (lost.length ? '<div class="errbox" style="border-radius:0"><b>At ' + esc(at) + ', the values in step 2, '
+          + lost.length + ' of ' + total + ' sample' + (total === 1 ? "" : "s") + ' lose most of their reads:</b> '
+          + esc(lost.slice(0, 12).join(", ")) + (lost.length > 12 ? " …" : "")
+          + (isRec || avoid.length === lost.length ? "" : ' <span>(' + (lost.length - avoid.length) + ' of them at the recommended values too)</span>') + '</div>' : "")
+      + (fresh && !isRec && A.no_merge_now ? '<div class="warnbox">At the values in step 2, ' + pct(A.no_merge_now) + ' of the pairs do not reach each other and cannot join.</div>' : "")
+      + ((A.warnings || []).length ? '<ul class="advwarn">' + A.warnings.map(function(w){ return '<li>' + esc(w) + '</li>'; }).join("") + '</ul>' : "")
+      + (T.length ? '<div style="max-height:320px;overflow:auto"><table class="parms samples"><thead><tr><th>Sample</th>'
+          + '<th style="text-align:right">Length after primers F / R</th><th style="text-align:right">Kept at ' + esc(at) + '</th>'
+          + (isRec ? "" : '<th style="text-align:right">Kept at the recommended</th>') + '<th></th></tr></thead><tbody>'
+          + T.map(function(x){
+              return '<tr><td><b>' + esc(x.sample) + '</b></td><td style="text-align:right">' + x.len[0] + ' / ' + x.len[1] + '</td>'
+                + '<td style="text-align:right;color:' + tint(x.now) + '"><b>' + pct(x.now) + '</b></td>'
+                + (isRec ? "" : '<td style="text-align:right">' + pct(x.rec) + '</td>') + '<td>' + esc(x.why || "") + '</td></tr>'; }).join("")
+          + '</tbody></table></div>' : "")
+      + '</div>';
+    var u = document.getElementById("advUse");
+    if(u) u.addEventListener("click", useAdvice);
+  }
+
   function runQC(){
+    runAdvice();
     var box = document.getElementById("qcBox");
     if(!box || !FORM.jobId) return;
     if(FORM.marker === "PopGen") return;     /* amplicon read-QC advice (truncLen, primers) does not apply; fastp runs per sample */
@@ -9584,7 +9804,9 @@ svg.pm{overflow:visible}
     var idF = isCox ? "f_truncLen_cox1_f" : "f_truncLen_F", idR = isCox ? "f_truncLen_cox1_r" : "f_truncLen_R";
     var curF = parseInt((document.getElementById(idF) || {}).value, 10) || 0;
     var curR = parseInt((document.getElementById(idR) || {}).value, 10) || 0;
-    var S = Q.suggestion, long = Q.platform === "long";
+    /* truncLen comes from the check of the trimmed reads (paintAdvice); this panel only draws it */
+    var adv = advApplies(), S = adv ? null : Q.suggestion, long = Q.platform === "long";
+    var G = adv ? (FORM.adv && FORM.adv.truncLen_F ? FORM.adv : null) : S;
     var rows = names.map(function(nm){
       var fs = Q.samples[nm].files || [], f = fs[0] || {};
       var low = (Q.low_depth || []).indexOf(nm) !== -1;
@@ -9609,9 +9831,9 @@ svg.pm{overflow:visible}
     }
     var figs = (!long && P.R1) ? '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:6px 14px">'
       + qcSvg(P.R1, curF ? curF + ((document.getElementById("f_primer_f") || {}).value || "").trim().length : 0,
-              S ? S.truncLen_F + ((document.getElementById("f_primer_f") || {}).value || "").trim().length : 0, "Forward reads (R1)")
+              G ? G.truncLen_F + ((document.getElementById("f_primer_f") || {}).value || "").trim().length : 0, "Forward reads (R1)")
       + qcSvg(P.R2, curR ? curR + ((document.getElementById("f_primer_r") || {}).value || "").trim().length : 0,
-              S ? S.truncLen_R + ((document.getElementById("f_primer_r") || {}).value || "").trim().length : 0, "Reverse reads (R2)")
+              G ? G.truncLen_R + ((document.getElementById("f_primer_r") || {}).value || "").trim().length : 0, "Reverse reads (R2)")
       + '</div><div class="s" style="padding:0 14px 6px">Positions are on the raw reads, primer included; '
       + 'truncLen counts from after the primer, so the lines are shifted by the primer length.</div>' : "";
     box.innerHTML = '<div class="panel" style="margin-top:12px">'
@@ -9666,6 +9888,15 @@ svg.pm{overflow:visible}
       .catch(function(e){ ob.innerHTML = '<div class="warnbox">Orientation check failed: ' + esc(e.message || e) + '</div>'; });
   }
 
+  function advChip(){
+    var A = FORM.adv, lost = advLost();
+    if(advPending()) return pf(null, "", "", "Checking the reads…");
+    if(!advFresh()) return pf(null, "", "", "truncLen not checked");
+    var at = "truncLen " + A.now[0] + " / " + A.now[1], typ = " keeps " + Math.round(A.median_now) + "% of a typical sample";
+    return pf(!lost.length && A.median_now >= 50, at + typ,
+              at + (lost.length ? ": " + lost.length + " of " + A.n_samples + " samples lose most of their reads" : typ));
+  }
+
   function preflight(dbOpts, dbCount){
     var el = document.getElementById("pre");
     if(!el) return;
@@ -9716,12 +9947,15 @@ svg.pm{overflow:visible}
       : isPg ? pf(dbOk, "Reference genome given", "No reference genome yet", "")
       : pf(dbOk, "Database selected",
            dbOpts.length ? "No database selected"
-                         : "No reference file found in the databases folder"));
+                         : "No reference file found in the databases folder"))
+      + (advApplies() ? advChip() : "");
 
     var run = document.getElementById("runBtn");
     var msg = document.getElementById("runMsg");
     if(!run || !msg) return;
 
+    /* the values are about to be filled in; a value typed by hand is the user's, and can start as it is */
+    var advWait = advApplies() && advPending() && !FORM.advTouched;
     var why = !FORM.jobId          ? "Upload the reads first."
             : n === 0              ? "No sample could be resolved from the uploaded filenames."
             : hardProblems.length  ? "Fix the pairing problems above — a run started like this produces a table that looks fine and is not."
@@ -9729,6 +9963,7 @@ svg.pm{overflow:visible}
             : !dbOk                ? (isMgx ? "Choose the Kraken 2 index."
                                        : isPg ? "Give the reference genome." : "Choose a taxonomy database.")
             : !metaOk              ? "The metadata does not cover every sample. Remove it or fix the names."
+            : advWait              ? "Checking the reads to set truncLen…"
             : "";
     run.disabled = !!why || FORM.busy;
     msg.innerHTML = why ? esc(why)
@@ -9815,17 +10050,28 @@ svg.pm{overflow:visible}
       return;
     }
 
+    if(advApplies() && advPending() && !FORM.advTouched) return;
+    var fresh = advApplies() && advFresh(), lost = fresh ? advLost() : [], agreed = "";
+    if(lost.length && !window.confirm("At truncLen " + FORM.adv.now.join(" / ") + ", " + lost.length + " of " + FORM.adv.n_samples
+        + " samples lose most of their reads:\n\n" + lost.slice(0, 10).join(", ") + (lost.length > 10 ? " …" : "") + "\n\n"
+        + (advAvoidable().length ? FORM.adv.truncLen_F + " / " + FORM.adv.truncLen_R + " is recommended. Start with your values anyway?"
+                                 : "No truncLen suits them together with the others. Start anyway?"))) return;
+    /* judged here on every sample, and gone ahead with: the run does not stop in the middle to ask it again */
+    if(fresh && (lost.length || advIsRec())) agreed = buildPayload();
+    if(agreed) agreed = [agreed.truncLen_F, agreed.truncLen_R, agreed.primer_f || "", agreed.primer_r || ""].join("/");
+
     FORM.busy = true;
     FORM.lastError = "";
     var run = document.getElementById("runBtn");
     run.disabled = true;
     document.getElementById("runMsg").textContent = "Starting…";
 
-    var jobId = FORM.jobId;
+    var jobId = FORM.jobId, payload = buildPayload();
+    if(agreed) payload.truncLenChecked = agreed;
     fetch("/run/" + encodeURIComponent(jobId), {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(buildPayload())
+      body: JSON.stringify(payload)
     })
       .then(function(r){
         return r.json().then(function(j){
@@ -14365,7 +14611,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.6";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.7";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

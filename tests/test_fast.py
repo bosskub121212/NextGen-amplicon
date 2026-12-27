@@ -433,6 +433,10 @@ def main():
     test_shotgun_package_fast.main()
     FAILS.extend(test_shotgun_package_fast.FAILS)
 
+    import test_trunc_advice_fast            # truncLen from the uploaded samples, before the run
+    test_trunc_advice_fast.main()
+    FAILS.extend(test_trunc_advice_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

@@ -94,6 +94,8 @@ option_list <- list(
   make_option("--marker",        type="character", default="16S"),
   make_option("--truncLen_F",    type="integer",   default=240),
   make_option("--truncLen_R",    type="integer",   default=200),
+  # the form showed what each sample keeps at this truncLen and the user started with it: report, do not stop
+  make_option("--trunclen_checked", type="logical", default=FALSE),
   make_option("--maxEE_F",       type="double",    default=2),
   make_option("--maxEE_R",       type="double",    default=2),
   make_option("--trimLeft_F",    type="integer",   default=0),
@@ -659,6 +661,11 @@ if (!is_single && has_qc_helpers && length(fnFs) > 0 && length(fnRs) > 0) {
       if (!too_high && (opt$truncLen_F > sugF || opt$truncLen_R > sugR))
         cat(sprintf("  note: truncLen %d/%d is a little above what every sample carries (%d/%d); the worst sample still keeps %.1f%% / %.1f%%\n",
                     opt$truncLen_F, opt$truncLen_R, sugF, sugR, plate$worst_F$keepF, plate$worst_R$keepR))
+      if (too_high && isTRUE(opt$trunclen_checked)) {
+        cat(sprintf("  note: truncLen %d/%d is above what every sample carries (%d/%d); it was accepted before the start, so the run goes on\n",
+                    opt$truncLen_F, opt$truncLen_R, sugF, sugR))
+        too_high <- FALSE
+      }
       if (too_high) {
         # keep_pct is the WORST healthy sample's share when every sample was
         # measured: a plate where one sample keeps 99% and 94 keep 0% must not
