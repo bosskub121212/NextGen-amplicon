@@ -4377,9 +4377,14 @@ def _pkg_latest(out: Path):
     if not builds:
         return None, None
     try:
-        return builds[-1].parent, json.loads(builds[-1].read_text())
+        man = json.loads(builds[-1].read_text())
     except Exception:
         return None, None
+    # A shotgun result built before v2.85.6 is laid out like target sequencing: "ออก Result" copied it to the
+    # server again as long as it was there. It counts as not built, so it is built again.
+    if _is_shotgun(out) and int(man.get("layout") or 1) < 2:
+        return None, None
+    return builds[-1].parent, man
 
 
 @app.get("/jobs/{job_id}/preview")
@@ -4410,6 +4415,15 @@ def job_preview(job_id: str):
         return JSONResponse(status_code=500, content={"error": f"preview failed: {type(e).__name__}: {e}"})
 
 
+def _is_shotgun(out: Path) -> bool:
+    if _summary_pipeline(out) == "shotgun":
+        return True
+    try:
+        return str(json.loads((out / "run_params.json").read_text()).get("marker") or "").upper() == "SHOTGUN"
+    except Exception:
+        return False
+
+
 @app.get("/packages/{job_id}")
 def packages_status(job_id: str):
     out, kind, err = _pkg_check(job_id)
@@ -4429,6 +4443,7 @@ def packages_status(job_id: str):
         if p.exists():
             files.append({"name": f["name"], "size": p.stat().st_size, "samples": f.get("samples", [])})
     return {"kind": kind, "samples": samples, "task": _task_view(t) if t else None,
+            "shotgun": kind == "amplicon" and _is_shotgun(out),
             "ncbi": (out / "ncbi_unassigned.tsv").exists(),
             "latest": {"split": man.get("split"), "samples": man.get("samples"), "files": files,
                        "ncbi_names": man.get("ncbi_names", False), "combined": man.get("combined", False),
@@ -4459,7 +4474,7 @@ def packages_start(job_id: str, req: Optional[PackageRequest] = None):
 
     def _work(t):
         for m in ("amp_data", "qc_tools", "amplicon_excel", "custom_report", "amp_package", "amp_combined",
-                  "report_builder", "docx_export", "wgs_package", "readtax", "tygs", "wgs_report",
+                  "report_builder", "shotgun_package", "docx_export", "wgs_package", "readtax", "tygs", "wgs_report",
                   "wgs_customer_report", "wgs_isolate_table", "packages"):
             try:
                 importlib.reload(importlib.import_module(m))

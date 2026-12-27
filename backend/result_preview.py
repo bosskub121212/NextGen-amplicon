@@ -92,9 +92,13 @@ def _build(run_dir: Path) -> dict:
     an = RB.Analysis(rrun)
     S = list(an.samples)
     engine = getattr(run, "engine", run.kind)
-    feat = {"emu": "Taxa_table", "vsearch": "OTU", "shotgun": "Taxa_table"}.get(engine, "ASV")
+    feat = {"emu": "Taxa_table", "vsearch": "OTU", "shotgun": "Species_table"}.get(engine, "ASV")
     unit = {"emu": "taxa", "vsearch": "OTUs", "shotgun": "species"}.get(engine, "ASVs")
     step3 = {"emu": "Emu", "vsearch": "VSEARCH", "shotgun": "Kraken2"}.get(engine, "DADA2")
+    sg = {}
+    if engine == "shotgun":                          # a metagenome's own steps and results (shotgun_package.py)
+        import shotgun_package as SG
+        sg = SG.preview(run_dir, S, _fmt, _table)
     group = {s: an.groups[s] for s in S if s in an.groups}
     many = len(S) > RB.MANY
     first = (RB._chunks(S)[0] if many else S)
@@ -107,7 +111,7 @@ def _build(run_dir: Path) -> dict:
             items, summary = [{"kind": "note", "text": f"Not available for this run ({type(ex).__name__}: {ex})"}], ""
         secs.append({"key": key, "title": title, "summary": summary, "items": [i for i in items if i]})
 
-    long_read = run.kind == "emu" or engine == "pacbio" or (engine == "vsearch" and not getattr(rrun, "paired", False))
+    long_read = (run.kind == "emu" and (not sg or run.summary.get("platform") == "ont")) or engine == "pacbio" or (engine == "vsearch" and not getattr(rrun, "paired", False))
     step2 = "Filter" if long_read else "Cutadapt"
 
     # 1. QC: the raw reads' quality (read_qc.py, measured when the run started)
@@ -271,6 +275,21 @@ def _build(run_dir: Path) -> dict:
             f"{len(files)} tables"
 
     section("1.QC", "1.QC — raw reads", raw)
+    if sg:
+        def steps():
+            items, summ = sg["steps"]()
+            return items + [_svg("Reads surviving each step", RB.svg_readflow(rrun))], summ
+        section("2.Read_processing", "2.Read_processing — QC, host removal, classification", steps)
+        section("3.Kraken2_Bracken", "3.Kraken2_Bracken — how the reads were classified", sg["kraken"])
+        section("4.Species_table", "4.Species_table — species and their reads", s4)
+        section("5.Taxonomy_Identification", "5.Taxonomy_Identification — composition", s5)
+        section("6.Diversity", "6.Diversity — alpha and beta", s6)
+        for k, key, title in (("amr", "7.Resistome", "7.Resistome — resistance genes in the reads"),
+                              ("func", "8.Functional_profile", "8.Functional_profile — HUMAnN pathways"),
+                              ("mags", "9.MAGs", "9.MAGs — genomes assembled from the reads")):
+            if k in sg:
+                section(key, title, sg[k])
+        return {"sections": secs, "samples": len(S), "engine": engine}
     section(f"2.{step2}", f"2.{step2} — reads at each step" + ("" if long_read else ", primer removal"), qc)
     section(f"3.{step3}", f"3.{step3} — " + {"Emu": "Emu classification", "VSEARCH": "OTU clustering"}.get(step3, "denoising"), s3)
     section(f"4.{feat}", f"4.{feat} — the count table", s4)

@@ -429,6 +429,10 @@ def main():
     test_run_names_fast.main()
     FAILS.extend(test_run_names_fast.FAILS)
 
+    import test_shotgun_package_fast         # a shotgun result is laid out as one, not as an amplicon run
+    test_shotgun_package_fast.main()
+    FAILS.extend(test_shotgun_package_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

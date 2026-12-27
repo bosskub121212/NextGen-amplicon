@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 STORED = {".gz", ".bam", ".bai", ".zip", ".png", ".jpg", ".jpeg", ".pdf", ".docx", ".xlsx", ".bz2", ".xz",
           ".zst", ".cram"}
+LAYOUT = 2          # 2: a shotgun run has its own folders (v2.85.6); main._pkg_latest does not offer older ones
 WHOLE_JOB_SKIP = {"packages", "customer_report", "_work"}
 
 
@@ -173,7 +174,7 @@ def build(run_dir: Path, upload_dir: Path | None, kind: str, samples: list[str],
     shutil.rmtree(work, ignore_errors=True)
     for f in dest.glob("*.part"):
         f.unlink(missing_ok=True)
-    man = {"kind": kind, "samples": sel, "split": split and not combined, "combined": combined,
+    man = {"kind": kind, "layout": LAYOUT, "samples": sel, "split": split and not combined, "combined": combined,
            "include_reads": include_reads, "ncbi_names": ncbi_names,
            "files": files,
            "warnings": warnings}

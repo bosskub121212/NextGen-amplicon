@@ -944,6 +944,9 @@ def _ont_raw(run: AD.RunData, upload_dir: Path | None, s: str) -> list[Path]:
 
 
 def _filtered(run: AD.RunData, s: str) -> tuple:
+    if getattr(run, "engine", "") == "shotgun":        # what Kraken 2 was given: after QC and host removal
+        import shotgun_package
+        return tuple(shotgun_package.clean_reads(run.dir, s))
     if run.kind == "emu":
         names = [s] + ([safe(s)] if _alias_ok(s, run.peer_names) and safe(s) != s else [])
         for sub in ("chimera_filtered", "trimmed", "qc_filtered"):

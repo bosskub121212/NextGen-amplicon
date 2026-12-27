@@ -294,6 +294,13 @@ class Run:
             return "pacbio"
         return "dada2"
 
+    def is_other(self, name) -> bool:
+        """True when `name` is a sample of the run that this report leaves out (as written, else folded)."""
+        name = str(name)
+        if name in self.all_samples:
+            return name not in self.samples
+        return _skey(name) in {_skey(x) for x in self.all_samples} - {_skey(x) for x in self.samples}
+
     # ── file helpers ──────────────────────────────────────────────────────────
     def _json(self, name) -> dict:
         p = self.path / name
@@ -355,13 +362,17 @@ class Run:
         self.tracking = self._rows("read_tracking.csv")
         self.all_samples = list(self.samples)
         if self.only:
-            want = {_skey(x) for x in self.only}
-            self.samples = [x for x in self.samples if _skey(x) in want]
+            # by the exact name; folded only for a name the run does not have (A-1 is not A1: a report of
+            # one held the other's results until v2.85.6)
+            have = set(self.samples)
+            want = {_skey(x) for x in self.only if x not in have}
+            exact = {x for x in self.only if x in have}
+            self.samples = [x for x in self.samples if x in exact or _skey(x) in want]
             if not self.samples:
                 raise ValueError(f"{self.path.name}: none of the chosen samples is in this run")
-            keep = {_skey(x) for x in self.samples}
-            gone = {_skey(x) for x in self.all_samples} - keep
-            self.tracking = [t for t in self.tracking if _skey(next(iter(t.values()), "")) not in gone]
+            mine = {_skey(x) for x in self.samples}         # a sample that kept no reads is in no table but this one
+            self.tracking = [t for t in self.tracking if not self.is_other(next(iter(t.values()), ""))
+                             and _skey(next(iter(t.values()), "")) in mine]
         # Emu reports relative abundance (the pipeline stores it as parts per
         # million). Scaled to each sample's classified reads it becomes Emu's
         # estimated read count, so every "reads" figure below means reads.
@@ -413,8 +424,7 @@ class Run:
         self.alpha = self._rows("alpha_diversity.csv")
         self.rarefaction = self._rows("rarefaction.csv")
         if self.only:
-            gone = {_skey(x) for x in self.all_samples} - {_skey(x) for x in self.samples}
-            drop = lambda r: any(_skey(v) in gone for v in list(r.values())[:2])
+            drop = lambda r: any(self.is_other(v) for v in list(r.values())[:2])
             self.alpha = [r for r in self.alpha if not drop(r)]
             self.rarefaction = [r for r in self.rarefaction if not drop(r)]
         self.orientation = self._json("orientation_report.json")
@@ -845,6 +855,9 @@ class Run:
                      ("Length filtered", "length_filtered"), ("Non-chimeric", "nonchim"),
                      ("No stop codon", "codon_filtered")]
                     + ([("LULU curated", "lulu_curated")] if self.lulu_state in ("ran", "empty_matchlist") else []),
+            # host removal sits between the two: read_tracking.csv holds what it took out, not what was left
+            "shotgun": [("Input", "input"), ("After QC", "after_qc"), ("Classified", "classified"),
+                        ("Species reads", "final")],
             "pacbio": [("Primer-oriented", "input"), ("Filtered", "filtered"),
                        ("Denoised", "denoised"), ("Non-chimeric", "nonchim")],
         }.get(self.kind, [("Input", "input"), ("Filtered", "filtered"),
@@ -3646,7 +3659,7 @@ def _readqc_section(run, F, T):
     rows = []
     keep = {_skey(x) for x in run.samples}
     for name, ent in qc["samples"].items():
-        if run.only and _skey(name) not in keep:
+        if run.only and (run.is_other(name) or _skey(name) not in keep):
             continue
         fs = ent.get("files", [])
         if not fs:
@@ -3758,6 +3771,8 @@ def _controls_section(run, an, T):
 
 def _maaslin_section(run, T):
     """MaAsLin 3 results (r_tables/maaslin3_results.csv), or why it did not run."""
+    if run.only and len(run.samples) < len(run.all_samples):
+        return []                    # it compares every sample of the run: groups and taxa of the others
     d = run.path / "maaslin3"
     res = run._rows("r_tables/maaslin3_results.csv")
     skipped = (d / "SKIPPED.txt").read_text().strip() if (d / "SKIPPED.txt").exists() else ""

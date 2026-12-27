@@ -188,8 +188,13 @@ class RunData:
                                             "check")}})
         asvs.sort(key=lambda a: -a["total"])
         for i, a in enumerate(asvs, 1):
-            a["sv"] = f"SV{i:03d}"
+            a["sv"] = f"{self.id_prefix}{i:03d}"
         self.asvs = asvs
+
+    @property
+    def id_prefix(self) -> str:
+        """SV001 … names a sequence variant; the rows of a metagenome are species."""
+        return "SP" if getattr(self, "engine", "") == "shotgun" else "SV"
 
     def _read_emu_tracking(self):
         rows = {}
@@ -243,7 +248,7 @@ class RunData:
                 asvs.append(b)
         asvs.sort(key=lambda a: -a["total"])
         for i, a in enumerate(asvs, 1):
-            a["sv"] = f"SV{i:03d}"
+            a["sv"] = f"{self.id_prefix}{i:03d}"
         r.asvs = asvs
         r.tracking = {x: self.tracking[x] for x in keep}
         r.alpha = {x: self.alpha[x] for x in keep}

@@ -77,6 +77,8 @@ def _put(src: Path, dst: Path):
     if not src.exists():
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_file() or dst.is_symlink():       # it may be a hard link to the run's own file: copying over it
+        dst.unlink()                            # would write into the run
     if src.is_dir():
         shutil.copytree(src, dst, dirs_exist_ok=True)
         return True
@@ -258,7 +260,7 @@ def pngs_for_pdfs(root: Path, notes: list) -> int:
     as PDF when cairosvg is missing), for the BI team to paste into their reports. The report itself
     (the PDF at the top) and the reads are left alone; a PDF that already has its PNG is skipped."""
     pdfs = [p for p in sorted(Path(root).rglob("*.pdf"))
-            if p.parent != Path(root) and "filtered_reads" not in p.parts
+            if p.parent != Path(root) and "filtered_reads" not in p.parts and "clean_reads" not in p.parts
             and not p.with_suffix(".png").exists() and not p.with_name(p.stem + "_p1.png").exists()]
     if not pdfs:
         return 0
@@ -438,20 +440,30 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     root.mkdir(parents=True)
     notes, N = [], 6
     engine = getattr(run, "engine", run.kind)
-    feat = {"emu": "Taxa_table", "vsearch": "OTU", "shotgun": "Taxa_table"}.get(engine, "ASV")
+    sg = engine == "shotgun"             # a metagenome has folders and tables of its own (shotgun_package.py)
+    if sg:
+        import shotgun_package as SG
+    feat = {"emu": "Taxa_table", "vsearch": "OTU", "shotgun": "Species"}.get(engine, "ASV")
     step3 = {"emu": "Emu", "vsearch": "VSEARCH", "shotgun": "Kraken2"}.get(engine, "DADA2")
     _refresh_read_qc(run_dir, upload_dir, notes)
     rrun = RB.Run(run_dir, RB.KITOME, job_label or name, samples=sel if subset else None)
-    long_read = run.kind == "emu" or engine == "pacbio" or (engine == "vsearch" and not getattr(rrun, "paired", False))
+    long_read = (run.kind == "emu" and not sg) or engine == "pacbio" or (engine == "vsearch" and not getattr(rrun, "paired", False))
     tech = ("ONT" if (run.kind == "emu" and engine != "shotgun") or (engine == "vsearch" and long_read)
             else "PacBio" if engine == "pacbio"
-            else str(run.summary.get("platform") or "").upper() or "Illumina" if engine == "shotgun"
+            else ("ONT" if run.summary.get("platform") == "ont" else "Illumina") + "_shotgun" if sg
             else "Illumina")
     D = {"qc": root / "1.QC", "filt": root / ("2.Filter" if long_read else "2.Cutadapt"), "s3": root / f"3.{step3}",
          "feat": root / f"4.{feat}", "taxa": root / "5.Taxonomy_Identification",
          "alpha": root / "6.Diversity" / "Alpha", "beta": root / "6.Diversity" / "Beta",
          "func": root / "7.Functional_prediction"}
-    sdir = lambda base, s: base / CR.safe(s)             # a folder per sample, as the BI team lays them out
+    if sg:
+        D = SG.dirs(root)
+    # a folder per sample, as the BI team lays them out; "FS 04" and "FS_04" (one name once made safe) get
+    # their place in the run behind it, or one sample's files would replace the other's
+    folded = [CR.safe(x).lower() for x in full.samples]
+    safe_of = {x: CR.safe(x) if folded.count(CR.safe(x).lower()) == 1 else f"{CR.safe(x)}_{i}"
+               for i, x in enumerate(full.samples, 1)}
+    sdir = lambda base, s: base / safe_of[s]
     an = RB.Analysis(rrun)
     S = an.samples
     group = {s: an.groups[s] for s in S if s in an.groups}
@@ -473,14 +485,19 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     # 1. QC
     progress(0, N, "QC and read tracking")
     cols = [c for c in run.track_cols if c != "perc"]
-    _csv(D["filt"] / "read_tracking_summary.csv", ["Sample"] + (["Group"] if group else []) + cols + ["perc_retained"],
-         [[s] + ([group.get(s, "")] if group else []) + ["" if run.tracking.get(s, {}).get(c) is None
-                                                         else run.tracking[s][c] for c in cols]
-          + [run.tracking.get(s, {}).get("perc", "")] for s in sel])
+    if sg:                      # QC, host, classified, unclassified: the steps this pipeline has
+        th, trows = SG.steps(run_dir, sel)
+        _csv(D["filt"] / "read_tracking_summary.csv", th[:1] + (["Group"] if group else []) + th[1:],
+             [r[:1] + ([group.get(r[0], "")] if group else []) + r[1:] for r in trows])
+    else:
+        _csv(D["filt"] / "read_tracking_summary.csv", ["Sample"] + (["Group"] if group else []) + cols + ["perc_retained"],
+             [[s] + ([group.get(s, "")] if group else []) + ["" if run.tracking.get(s, {}).get(c) is None
+                                                             else run.tracking[s][c] for c in cols]
+              + [run.tracking.get(s, {}).get("perc", "")] for s in sel])
     # Files the pipeline wrote for the whole run hold every sample's data: they go in only when this
     # result holds every sample (a one-sample result may be for one customer among several).
     whole = not subset
-    if whole:
+    if whole and not sg:
         _put(run_dir / "read_tracking.csv", D["filt"] / "read_tracking.csv")
     fig(D["filt"] / "Boxplot_read_counts_pipeline_steps", lambda: RB.svg_steps(rrun, an))
     fig(D["filt"] / "Reads_surviving_each_step", lambda: RB.svg_readflow(rrun))
@@ -492,8 +509,11 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
         sd.mkdir(parents=True, exist_ok=True)
         with open(sd / "read_tracking.tsv", "w", newline="") as fh:
             w = csv.writer(fh, delimiter="\t")
-            w.writerow(["Sample"] + tcols + ["perc"])
-            w.writerow([s] + ["" if t.get(c) is None else t.get(c) for c in tcols] + [t.get("perc", "")])
+            if sg:
+                w.writerows([th] + [r for r in trows if r[0] == s])
+            else:
+                w.writerow(["Sample"] + tcols + ["perc"])
+                w.writerow([s] + ["" if t.get(c) is None else t.get(c) for c in tcols] + [t.get("perc", "")])
         if s in rows_by:
             try:
                 _png_only(RB.svg_steps(_OneTrack(rrun, rows_by[s]), an), sd / "Box_plot", notes)
@@ -501,8 +521,11 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
                 notes.append(f"{s}: Box_plot.png not made ({ex})")
         _put(run_dir / "cutadapt" / f"{s}.cutadapt.json", sd / f"{s}.cutadapt.json")   # Illumina runs
         if include_reads:
-            for q in CR._filtered(run, s):
-                _put(q, sd / "filtered_reads" / q.name)
+            got_reads = CR._filtered(run, s)
+            if sg and not got_reads:
+                notes.append(f"{s}: the clean reads are no longer in the run folder: not included")
+            for q in got_reads:
+                _put(q, sd / ("clean_reads" if sg else "filtered_reads") / q.name)
     if whole:
         for f in ("qc_readcount_boxplot.pdf", "read_tracking_plot.pdf"):
             _put(run_dir / f, D["qc"] / f)
@@ -521,7 +544,7 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
         """NanoPlot, or FastQC + fastp, of one sample's raw reads; the notes it leaves."""
         out, sd = [], sdir(D["qc"], s)
         try:
-            if run.kind == "emu" or engine == "vsearch":
+            if (run.kind == "emu" and (not sg or run.summary.get("platform") == "ont")) or engine == "vsearch":
                 fs = CR._ont_raw(run, upload_dir, s)
                 if fs:
                     _nano(fs, sd, s, out)
@@ -536,13 +559,16 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
             else:
                 raw = CR._find_reads(upload_dir, s, run.peer_names, run.dir)
                 r1, r2 = raw if raw else (None, None)
+                lanes = CR._ont_raw(run, upload_dir, s) if sg else []    # every lane of the sample, both mates
                 if r1:
                     fq = CR._tool(tools, "fastqc")
-                    res = Q.fastqc([x for x in (r1, r2) if x], sd / "FastQC", fq)
+                    res = Q.fastqc(lanes if len(lanes) > 2 else [x for x in (r1, r2) if x], sd / "FastQC", fq)
                     if not fq:
                         out.append("FastQC is not installed on the server (setup_amplicon_report.sh): no FastQC")
                     elif res and res.get("error"):
                         out.append(f"FastQC did not run: {res['error']}")
+                    if sg and (run_dir / "shotgun" / s / "fastp.json").exists():
+                        return out                # the run's own fastp report goes in: not measured again
                     fpt = CR._tool(tools, "fastp")
                     rp = Q.fastp_check(r1, r2, sd / "fastp", fpt)
                     if not fpt:
@@ -596,6 +622,7 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     # 3. denoising / classification step
     for p in run_dir.glob("Dada2/*.pdf"):
         _put(p, D["s3"] / p.name)
+    sg_files = SG.add_files(run_dir, D, sel, whole, _put, safe_of.get, notes) if sg else {}
     if engine == "emu":
         for s in sel:
             for p in (run_dir / "emu_output" / s).glob("*"):
@@ -620,17 +647,22 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     # Emu's tax_id / VSEARCH's OTU name beside the ID: the pipeline's own name of each row
     idcol = "Emu_tax_id" if engine == "emu" else "OTU_id" if engine == "vsearch" \
         else "NCBI_tax_id" if engine == "shotgun" else None
-    _csv(D["feat"] / f"{feat}_count_table_named.csv", ["ID"] + ([idcol] if idcol else []) + AD.RANKS + sel
+    dom_of = SG.domain_of(run_dir) if sg else {}
+    _csv(D["feat"] / f"{feat}_count_table_named.csv", ["ID"] + ([idcol] if idcol else []) + (["Domain"] if sg else [])
+         + AD.RANKS + sel
          + ["Total"] + (["Sequence"] if not emu else []),
-         [[a["sv"]] + ([a.get("id", "")] if idcol else [])
+         [[a["sv"]] + ([a.get("id", "")] if idcol else []) + ([dom_of.get(a.get("id"), "")] if sg else [])
           + [("Unassigned" if a.get("not_taxon") and r == "Phylum" else a["tax"].get(r, "")) for r in AD.RANKS]
           + [a["counts"].get(s, 0) for s in sel] + [a["total"]]
           + ([a.get("sequence", "")] if not emu else []) for a in run.asvs])
     _csv(D["feat"] / f"{feat}_counts_per_sample.csv", ["Sample"] + (["Group"] if group else [])
-         + ["Reads", f"{'Taxa' if engine == 'emu' else feat + 's'}"],
+         + ["Reads", "Taxa" if engine == "emu" else "Species" if sg else feat + "s"],
          [[s] + ([group.get(s, "")] if group else []) + [tot[s], sum(1 for a in run.asvs if a["counts"].get(s, 0) > 0)]
           for s in sel])
-    if whole:
+    if sg:                                  # the count table holds the lineage and taxid already; no ASV files
+        dom = SG.domains(run, sel, dom_of)
+        _csv(D["taxa"] / "csv" / "Domain_read_counts_per_sample.csv", ["Domain"] + sel, dom)
+    elif whole:
         for f in ("asv_table.csv", "taxonomy_table.csv", "taxonomy.csv", "asvs.fasta", "asv_lengths.csv",
                   "asv_length_distribution.pdf", "observed_asvs.pdf", "phylo_tree.nwk"):
             _put(run_dir / f, D["feat"] / f)
@@ -641,7 +673,7 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
             for a in run.asvs:
                 if a.get("sequence"):
                     fh.write(f">{a['sv']} {AD.label(a, 'Species')}\n{a['sequence']}\n")
-    for p in (run_dir.glob("r_plots/18_*.pdf") if whole else []):
+    for p in (run_dir.glob("r_plots/18_*.pdf") if whole and not sg else []):
         _put(p, D["feat"] / p.name)
     if (run_dir / "taxonomy_table_dada2.csv").exists():    # BLAST runs: the DADA2 naming kept beside, these ASVs
         with open(run_dir / "taxonomy_table_dada2.csv", newline="", encoding="utf-8-sig") as fh:
@@ -725,12 +757,12 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
         kd.mkdir(parents=True, exist_ok=True)
         args = []
         for s in sel:
-            p = kd / f".{CR.safe(s)}.krona.tsv"
+            p = kd / f".{safe_of[s]}.krona.tsv"
             with open(p, "w") as fh:
                 for a in run.sample_asvs(s):
                     fh.write("\t".join([str(a["counts"][s])] + [AD.label(a, r) for r in AD.RANKS]) + "\n")
             args.append((s, f"{p},{s}"))
-        jobs = [(kd / f"{CR.safe(s)}-krona.html", [arg]) for s, arg in args]
+        jobs = [(kd / f"{safe_of[s]}-krona.html", [arg]) for s, arg in args]
         if len(args) > 1:
             jobs.append((kd / "all-krona.html", [arg for _s, arg in args]))
         for out_html, a_ in jobs:
@@ -744,7 +776,7 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
         notes.append("KronaTools (ktImportText) not found: no Krona chart")
     for s in sel:                                  # a picture of each Krona, to paste into a report
         try:
-            _png_only(svg_sunburst(run, s), kd / f"{CR.safe(s)}_krona_static", notes)
+            _png_only(svg_sunburst(run, s), kd / f"{safe_of[s]}_krona_static", notes)
         except Exception as ex:
             notes.append(f"{s}: Krona picture not made ({ex})")
 
@@ -811,12 +843,13 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
 
     # 7. PICRUSt2 (the BI layout has no Excel and no 8.Reads: the filtered reads are in 2.Filter/<sample>/)
     progress(3, N, "Functional prediction")
-    _picrust(run_dir, D["func"] / "PICRUSt2", sel, whole)
+    if not sg:
+        _picrust(run_dir, D["func"] / "PICRUSt2", sel, whole)
 
     # report
     progress(4, N, "Writing the report")
     doc = RB.build_profile_html(rrun, title=None, app="NextGen-Amplicon", company="",
-                                files=_report_files(root, D, feat, rparts, rsfx),
+                                files={**_report_files(root, D, feat, rparts, rsfx), **sg_files},
                                 ids={k: a["sv"] for a in run.asvs
                                      for k in {a.get("sequence"), a.get("id"), str(a.get("id") or "").split(";")[0]}
                                      if k})

@@ -11100,6 +11100,7 @@ svg.pm{overflow:visible}
       if(!box.isConnected){ if(poll) clearInterval(poll); return; }
       if(!D){ box.innerHTML = '<div class="panel" style="margin-top:14px"><div style="padding:12px 14px">'
                 + (err ? '<div class="err">' + esc(err) + '</div>' : '<div class="skel">Reading the samples…</div>') + '</div></div>'; return; }
+      if(!sel && D.shotgun) opt.reads = false;      /* a metagenome's reads are many GB: only when asked for */
       if(!sel){ sel = {}; D.samples.forEach(function(s){ sel[s] = preset ? preset.indexOf(s) >= 0 : true; }); }
       /* v2.68: the combined result is amplicon-only — for WGS it silently built one zip with a folder per
          sample; WGS starts on one zip per sample (the customer layout) */
@@ -11111,6 +11112,7 @@ svg.pm{overflow:visible}
       var L = D.latest;
       box.innerHTML = '<div class="panel" style="margin-top:14px"><div class="sechdr"><h3>Download results</h3>'
         + '<span class="hint">' + (D.kind === "wgs" ? "each sample: folders 1.QcReads … 8.readsMappingToRef + Report (PDF + Word)"
+                              : D.shotgun ? "folders 1.QC, 2.Read_processing, 3.Kraken2_Bracken, 4.Species_table, 5.Taxonomy_Identification, 6.Diversity, and 7.Resistome, 8.Functional_profile, 9.MAGs when the run made them + Report (PDF + Word)"
                                                     : "folders 1.QC, 2.Filter / 2.Cutadapt, 3.DADA2 / Emu, 4.ASV / Taxa_table, 5.Taxonomy_Identification, 6.Diversity + Report (PDF + Word)") + '</span></div>'
         + '<div style="padding:10px 14px">'
         + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">'
@@ -11124,7 +11126,7 @@ svg.pm{overflow:visible}
         + (D.kind !== "amplicon" ? "" : '<label title="The chosen samples together, like the BI team\'s result: one report, every table with a column per sample (ASV, taxa at every rank, alpha, beta, PCoA, PERMANOVA), figures as PNG, one Excel and one Krona"><input type="radio" name="dlMode" value="combined"' + (opt.combined ? " checked" : "") + '> <b>One combined result</b> (all chosen samples together)</label>')
         + '<label><input type="radio" name="dlMode" value="split"' + (!opt.combined && opt.split ? " checked" : "") + '> One zip per sample</label>'
         + '<label><input type="radio" name="dlMode" value="one"' + (!opt.combined && !opt.split ? " checked" : "") + '> One zip with a folder per sample</label>'
-        + (D.kind === "amplicon" ? '<label><input type="checkbox" id="dlReads"' + (opt.reads ? " checked" : "") + '> include the quality-filtered reads (2.Filter / 2.Cutadapt → &lt;sample&gt;/filtered_reads)</label>' : "")
+        + (D.kind === "amplicon" ? '<label><input type="checkbox" id="dlReads"' + (opt.reads ? " checked" : "") + '> ' + (D.shotgun ? 'include the clean reads (after QC and host removal: 2.Read_processing → &lt;sample&gt;/clean_reads) — several GB per sample' : 'include the quality-filtered reads (2.Filter / 2.Cutadapt → &lt;sample&gt;/filtered_reads)') + '</label>' : "")
         + (D.ncbi ? '<label title="OTUs UNITE could not name get the name of their NCBI check (bacteria, plants, animals the fungal primers also amplified), in the charts, tables, Krona, Excel and report. The zips are named ..._with_NCBI_names."><input type="checkbox" id="dlNcbi"' + (opt.ncbi ? " checked" : "") + '> put the NCBI names (bacteria etc.) into the profiles</label>' : "")
         + '</div>'
         + '<button class="btn pri" id="dlGo"' + (busy || !n ? " disabled" : "") + '>' + (busy ? "Building…" : "Build " + (opt.combined ? "combined result" : opt.split ? n + " zip(s)" : "1 zip")) + '</button> '
@@ -14363,7 +14365,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.5";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.6";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

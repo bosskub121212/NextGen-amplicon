@@ -98,7 +98,7 @@ def _shade(v: float, vmax: float) -> str:
 def _resistome(run, sm, S, T, F) -> tuple[list[str], list[str]]:
     """(method sentences, result HTML) for the read-based resistome."""
     info = sm.get("amr") or {}
-    rows = _csv(run.path / "amr_genes.csv")
+    rows = of_samples(_csv(run.path / "amr_genes.csv"), S)
     if not info:
         return [], []
     tools = sm.get("tools") or {}
@@ -245,7 +245,7 @@ def _mags(run, sm, S, T) -> tuple[list[str], list[str], list[str]]:
     if rows:
         out.append(T(["Sample", "Contigs", "Assembly (Mb)", "N50 (bp)", "Longest (bp)", "Bins", "Notes"],
                      rows, "Assembly per sample."))
-    bins = _csv(run.path / "mags_summary.csv")
+    bins = of_samples(_csv(run.path / "mags_summary.csv"), S)
     if bins:
         out.append(T(["Bin", "Quality", "Complete", "Contam.", "Size (Mb)", "Contigs", "N50", "Depth",
                       "Taxon (Kraken 2)"] + (["GTDB (ANI)"] if info.get("gtdb") else []) + ["AMR"],
@@ -319,7 +319,9 @@ def _ftable(path: Path) -> dict:
 
 
 def _top(tab: dict, S: list[str], n: int = 25) -> list[str]:
-    return sorted(tab, key=lambda f: -sum(tab[f].get(s, 0) for s in S))[:n]
+    """The most abundant features of these samples; one they do not have is another sample's."""
+    tot = {f: sum(v.get(s, 0) for s in S) for f, v in tab.items()}
+    return sorted((f for f in tab if tot[f] > 0), key=lambda f: -tot[f])[:n]
 
 
 def _shaded(rows_lab: list[str], tab: dict, S: list[str], cap: str, T, first="Feature", extra=None) -> str:
@@ -435,6 +437,11 @@ def _num(v, d=9.0):
         return d
 
 
+def run_samples(run) -> list:
+    """Every sample of the run, also when the report is of some of them."""
+    return list(getattr(run, "all_samples", None) or run.samples)
+
+
 def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
     """(method sentences, result HTML, references) for HUMAnN function profiles."""
     info = sm.get("func") or {}
@@ -472,7 +479,7 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
                    "pieces for HUMAnN. Sequencing errors in older Nanopore chemistry (R9) lower the protein "
                    "search's sensitivity, so gene and pathway abundances are likely underestimated; compare "
                    "samples run with the same chemistry only.</p></div>")
-    qc = _csv(fd / "func_qc.csv")
+    qc = of_samples(_csv(fd / "func_qc.csv"), S)
     if qc:
         out.append(T(["Sample", "Reads profiled", "Pangenome", "Protein search", "No match", "Unintegrated",
                       "Peak RAM", "Status"],
@@ -496,7 +503,7 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
         if bad:
             out.append(f"<p><b>Not profiled:</b> {RB.esc(', '.join(bad))} (see func/&lt;sample&gt;/run.log).</p>")
     S2 = [s for s in S if s in (info.get("samples") or S)]
-    mk = _csv(fd / "mpa_vs_kraken.csv")
+    mk = of_samples(_csv(fd / "mpa_vs_kraken.csv"), S)
     if mk:
         import json as _json
         def tops(r):
@@ -516,10 +523,10 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
     cov = _ftable(fd / "pathcoverage_unstratified.tsv")
     if pw:
         def part(f):
-            c = [v for v in (cov.get(f) or {}).values()]
+            c = [v for s_, v in (cov.get(f) or {}).items() if s_ in S2]
             return ' <span class="dim">(partial)</span>' if c and max(c) < 0.5 else ""
         top = _top(pw, S2)
-        out.append(_shaded(top, pw, S2, f"MetaCyc pathways, top {len(top)} by mean abundance (CPM; darker = "
+        out.append("<p>No complete pathway was found.</p>" if not top else _shaded(top, pw, S2, f"MetaCyc pathways, top {len(top)} by mean abundance (CPM; darker = "
                            "more). <i>Partial</i>: coverage below 0.5 in every sample — only part of the "
                            "pathway was found. All pathways in func/pathways.tsv.", T, "Pathway", part))
     for fn, lab, first in (("ko_unstratified.tsv", "KEGG Orthology (KO) groups", "KO"),
@@ -527,10 +534,12 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
         tab = _ftable(fd / fn)
         if tab:
             top = _top(tab, S2)
+            if not top:
+                continue
             out.append(_shaded(top, tab, S2, f"{lab}, top {len(top)} by mean abundance (CPM). All in "
                                f"func/{fn.replace('_unstratified', '')}.", T, first))
     # gene panels
-    pr, pt = _csv(fd / "panels.csv"), _csv(fd / "panels_taxa.csv")
+    pr, pt = of_samples(_csv(fd / "panels.csv"), S), of_samples(_csv(fd / "panels_taxa.csv"), S)
     if pr:
         import shotgun_func as FN
         meta = {(p["panel"], p["gene"]): p for p in FN.load_panels(FN.PANELS_FILE, list(FN.PANEL_SETS))}
@@ -579,8 +588,8 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
                              "(HUMAnN per-species output; <i>unclassified</i>: matched by protein search, "
                              "species not resolved)."))
     # functional diversity
-    st = info.get("stats") or {}
-    al = _csv(run.path / "r_tables" / "func_alpha.csv")
+    st = (info.get("stats") or {}) if len(S) == len(run_samples(run)) else {}     # of the whole run only
+    al = [r for r in _csv(run.path / "r_tables" / "func_alpha.csv") if r.get("Sample") in S]
     if al:
         out.append("<h4>Functional diversity</h4>")
         out.append(T(["Sample", "Shannon (pathways)", "Pathways detected"],
@@ -588,7 +597,7 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
                       for r in al],
                      "Functional diversity: Shannon index over MetaCyc pathway abundances."))
         pc = _csv(run.path / "r_tables" / "func_pcoa_ko.csv")
-        if len(pc) >= 3 and max(st.get("pcoa_pct") or [0]) > 0:
+        if len(pc) >= 3 and len(S) == len(run_samples(run)) and max(st.get("pcoa_pct") or [0]) > 0:
             out.append(F(_svg_scatter(pc, st.get("pcoa_pct") or []),
                          "PCoA of Bray–Curtis dissimilarity between samples on KO abundances — samples close "
                          "together have similar gene content."))
@@ -599,7 +608,8 @@ def _func(run, sm, S, T, F) -> tuple[list[str], list[str], list]:
                        f"p = {_f(pm.get('p'), 3)}.</p>")
         elif pm.get("skipped"):
             out.append(f'<p class="dim">PERMANOVA not run: {RB.esc(pm["skipped"])}.</p>')
-    mf = _maaslin_func(run, T)
+    mf = _maaslin_func(run, T) if len(S) == len(run_samples(run)) else [
+        '<p class="dim">MaAsLin 3 on function compares every sample of the run: not shown for a part of it.</p>']
     if not mf and not (run.path / "metadata.csv").exists():
         mf = ['<p class="dim">MaAsLin 3 on function: not run — no sample metadata (groups) for this run.</p>']
     out += mf
@@ -636,7 +646,7 @@ def _key_findings_body(run, sm, an, S) -> str:
     if qc and (hr or hk):
         items.append(f"<b>Host</b>: {100 * (hr + hk) / qc:.1f}% of the QC-passed reads were host DNA "
                      "(removed, or classified as host) and are not in the community tables.")
-    amr = [r for r in _csv(run.path / "amr_genes.csv") if r.get("type") == "AMR" and r.get("gene")] \
+    amr = [r for r in of_samples(_csv(run.path / "amr_genes.csv"), S) if r.get("type") == "AMR" and r.get("gene")] \
         if sm.get("amr") else []
     if amr:
         best = {}
@@ -647,7 +657,7 @@ def _key_findings_body(run, sm, an, S) -> str:
         items.append(f"<b>AMR</b>: {len(best)} gene famil{'y' if len(best) == 1 else 'ies'} in the reads; most "
                      "abundant " + ", ".join(f"<i>{RB.esc(r['gene'])}</i> ({_host(r, share=False)})" for r in top)
                      + ".")
-    mags = _csv(run.path / "mags_summary.csv") if sm.get("mags") else []
+    mags = of_samples(_csv(run.path / "mags_summary.csv"), S) if sm.get("mags") else []
     if mags and "quality" in mags[0]:
         good = [m for m in mags if m.get("quality") in ("High", "Medium")]
         hi = sum(1 for m in good if m.get("quality") == "High")
@@ -659,10 +669,11 @@ def _key_findings_body(run, sm, an, S) -> str:
     pw = _ftable(fd / "pathways_unstratified.tsv")
     if pw:
         top = _top(pw, S, 3)
-        items.append("<b>Function</b>: most abundant pathways " + "; ".join(
-            RB.esc(f.split(":", 1)[-1].strip()) for f in top) + ".")
-        pt = _csv(fd / "panels_taxa.csv")
-        pr = _csv(fd / "panels.csv")
+        if top:
+            items.append("<b>Function</b>: most abundant pathways " + "; ".join(
+                RB.esc(f.split(":", 1)[-1].strip()) for f in top) + ".")
+        pt = of_samples(_csv(fd / "panels_taxa.csv"), S)
+        pr = of_samples(_csv(fd / "panels.csv"), S)
         tot = {}
         for r in pr:
             tot[(r["panel"], r.get("group", ""), r["gene"])] = tot.get((r["panel"], r.get("group", ""), r["gene"]), 0) \
@@ -702,25 +713,42 @@ def capped_index(name: str):
     return gb if 1 <= gb <= 48 else None
 
 
-def _why_unclassified(sm: dict, p: dict, classified: float, after_qc: float, host: str) -> str:
+def of_samples(rows: list[dict], S) -> list[dict]:
+    """The rows of the samples reported. A result made for one sample of the run read every sample's genes and
+    genomes from the run's tables, and listed them (v2.85.6)."""
+    return [r for r in rows if "sample" not in r or r["sample"] in S]
+
+
+def why_unclassified(sm: dict, p: dict, classified: float, after_qc: float, host: str, host_out=False) -> list[str]:
+    """The same as sentences without markup (the result page)."""
+    import html
+    return [html.unescape(re.sub(r"<[^>]+>", "", x)) for x in _why_bits(sm, p, classified, after_qc, host, host_out)]
+
+
+def _why_unclassified(sm: dict, p: dict, classified: float, after_qc: float, host: str, host_out=False) -> str:
+    bits = _why_bits(sm, p, classified, after_qc, host, host_out)
+    return '<div class="note">' + "".join(f'<p style="margin:0 0 4px">{x}</p>' for x in bits) + "</div>" if bits else ""
+
+
+def _why_bits(sm: dict, p: dict, classified: float, after_qc: float, host: str, host_out=False) -> list[str]:
     """Said out loud when Kraken 2 placed few of the reads: which index was used, whether it is a
     capped one, and whether the host reads were left in. Without this the reader sees 22 million
     reads become 1.3 million and reads it as a failed QC step, which it is not."""
     if not after_qc:
-        return ""
+        return []
     rate = 100.0 * classified / after_qc
     if rate >= 30:
-        return ""
+        return []
     name = str(sm.get("kraken_db_name") or p.get("sg_kraken_db") or "")
     gb = capped_index(name)
-    bits = [f"<b>Kraken 2 placed {rate:.1f}% of the QC-passed reads.</b> They were not lost at QC: they "
-            "are reads the index could not match. Two things decide this share."]
+    bits = [f"<b>Kraken 2 placed {rate:.1f}% of the {'host-free' if host_out else 'QC-passed'} reads.</b> They were not lost at QC: they "
+            "are reads the index could not match. "
+            + ("Two things decide this share." if str(host or "none") == "none" else "The index decides this share.")]
     bits.append("<b>The index.</b> This run used "
                 + (f'<span class="mono">{esc(name)}</span>' if name else "the index chosen in the form")
                 + (f", which is capped to {gb} GB. A capped index keeps a fraction of the k-mers of the "
                    "full one and classifies far fewer reads of the same sample: the full PlusPF index "
-                   "(about 71 GB on disk, and as much again in RAM while it runs) is what to compare "
-                   "against before reading anything into this number."
+                   "is what to compare against before reading anything into this number."
                    if gb else ". An index classifies only what it holds: a sample full of organisms "
                               "outside it (environmental material, uncultured taxa) leaves most reads "
                               "unplaced however well the run went."))
@@ -728,7 +756,29 @@ def _why_unclassified(sm: dict, p: dict, classified: float, after_qc: float, hos
         bits.append("<b>Host reads.</b> Host removal was switched off for this run, so reads from the host "
                     "— most of the sample in a biopsy, a swab or any host-rich material — are still in the "
                     "count and end up unclassified. Switching it on says how many there were.")
-    return '<div class="note">' + "".join(f'<p style="margin:0 0 4px">{x}</p>' for x in bits) + "</div>"
+    return bits
+
+
+def _where(run, amr, func, mags) -> str:
+    """Where the full tables are: the run folder's own names, or — in a Download results package, which
+    names them its own way — the package's."""
+    pk = getattr(run, "pkg_files", None)
+    at = lambda k, d: esc((pk.get(k) or [""])[0]) if pk is not None else d
+    say = lambda k, d, txt: f"{at(k, d)} ({txt})" if at(k, d) else ""
+    parts = [say("asv_table.csv", "asv_table.csv", "species × sample, estimated reads, with the NCBI taxid"),
+             "" if pk is not None else "taxonomy.csv (lineage per taxid)",
+             say("read_tracking.csv", "read_tracking.csv", "reads at each step"),
+             say("shotgun", "shotgun/&lt;sample&gt;/", "Kraken 2 and Bracken reports per sample")]
+    if amr:
+        parts += [say("amr_genes.csv", "amr_genes.csv", "resistome, one row per gene and sample"),
+                  say("amr_rpkm.csv", "amr_rpkm.csv", "gene × sample")]
+    if func:
+        parts.append(say("func", "func/", "pathways, KO, EC and gene families, each also split into _unstratified / "
+                         "_stratified; panels.csv, panels_taxa.csv, func_qc.csv, mpa_vs_kraken.csv"))
+    if mags:
+        parts += [say("mags_summary.csv", "mags_summary.csv", "genome bins"), say("mags_amr.csv", "mags_amr.csv", "their AMR genes"),
+                  say("mags", "mags/", "the genomes")]
+    return "Full tables: " + "; ".join(x for x in parts if x) + "."
 
 
 def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) -> str:
@@ -763,7 +813,8 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
     inp = sum(num(r, "input") for r in tr)
     fin = sum(num(r, "final") for r in tr) or run.total
     clas = sum(num(r, "classified") for r in tr)
-    after = sum(num(r, "after_qc") for r in tr)
+    after = sum(num(r, "after_qc") - num(r, "host_removed") for r in tr)      # what Kraken 2 was given
+    host_out = any(num(r, "host_removed") for r in tr)
 
     out = [f'<div class="eyebrow">{esc(run.label)} &middot; shotgun metagenome &middot; '
            f'{len(S)} sample{"s" if len(S) != 1 else ""}</div>', f"<h1>{esc(rep_title)}</h1>"]
@@ -771,9 +822,10 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
         out.append(f'<p class="project">{esc(project)}</p>')
     out.append(f'<p class="sub">{esc(subtitle)}</p>')
     kpis = [(fmt(inp) if inp else "—", "read pairs sequenced" if platform == "illumina" else "reads sequenced"),
-            (f"{100 * clas / after:.1f}%" if after else "—", "of QC-passed reads classified"),
+            (f"{100 * clas / after:.1f}%" if after else "—",
+             "of host-free reads classified" if host_out else "of QC-passed reads classified"),
             (fmt(fin), "reads assigned to species"),
-            (str(run.n_asvs), "species detected")]
+            (str(run.n_asvs if len(S) == len(run_samples(run)) else len(run.abund)), "species detected")]
     out.append('<div class="kpis">' + "".join(
         f'<div class="kpi"><div class="v">{v}</div><div class="l">{esc(l)}</div></div>' for v, l in kpis) + "</div>")
     out.append('<div class="note"><p style="margin:0"><b>Beta pipeline.</b> Shotgun profiling in this app is '
@@ -855,12 +907,18 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
                  "species, the basis of every figure below. A low classified share usually means organisms "
                  "the index does not contain (environmental samples), not a failed run."))
     # 92 % unclassified reads read like a failed QC step to anyone who has not been told otherwise.
-    out.append(_why_unclassified(sm, p, clas, after, host))
+    out.append(_why_unclassified(sm, p, clas, after, host, host_out))
     low = [r.get("sample") for r in tr if num(r, "final") < 10000]
     if low:
         out.append(f"<p><b>Low depth:</b> {esc(', '.join(low))} — fewer than 10,000 reads reached species "
                    "level; rare taxa in these samples are likely to be missed.</p>")
     dom = sm.get("domains") or {}
+    if dom and len(S) < len(run_samples(run)):           # the run's own totals hold every sample
+        dom = {}
+        for k, r in run.tax.items():
+            d_ = str(r.get("Kingdom") or r.get("Domain") or "Unknown")
+            dom[d_] = dom.get(d_, 0) + run.abund.get(k, 0)
+        dom = {k: v for k, v in sorted(dom.items(), key=lambda kv: -kv[1]) if v}
     if dom:
         tot = sum(dom.values()) or 1
         out.append(T(["Domain", "Reads", "Share"],
@@ -920,15 +978,7 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
         "relative abundance is biased towards organisms with big genomes.",
         "Kraken 2 can only name organisms whose genomes, or close relatives, are in the index. Species "
         "near the detection limit (a few hundred reads) should be confirmed before being reported.",
-        "Full tables: asv_table.csv (species × sample, estimated reads; first column = NCBI taxid), "
-        "taxonomy.csv (lineage per taxid), read_tracking.csv, and per-sample Kraken 2 / Bracken reports in "
-        "shotgun/&lt;sample&gt;/."
-        + (" Resistome: amr_genes.csv (one row per gene and sample) and amr_rpkm.csv (gene × sample)."
-           if amr_meth else "")
-        + (" Function: func/ (pathways.tsv, ko.tsv, ec.tsv, genefamilies.tsv — each also split into "
-           "_unstratified / _stratified; panels.csv, panels_taxa.csv, func_qc.csv, mpa_vs_kraken.csv)."
-           if func_meth else "")
-        + (" MAGs: mags_summary.csv, mags_amr.csv and the genomes in mags/." if mag_meth else ""),
+        _where(run, bool(amr_meth), bool(func_meth), bool(mag_meth)),
     ]) + "</ul>")
     out.append("<h2>References</h2>")
     refs = REFS[:2] + ([REFS[2]] if platform == "illumina" else [REFS[4]]) + \
@@ -937,10 +987,18 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
         refs += REFS_AMR
     refs += func_refs
     refs += [REFS_MAG[k] for k in mag_refs]
-    if (run.path / "r_tables" / "maaslin3_results.csv").exists():
+    if (run.path / "r_tables" / "maaslin3_results.csv").exists() and len(S) == len(run_samples(run)):
         refs.append(RB.REFERENCES[25])
     out.append('<ul class="refs">' + "".join(f"<li>{esc(a)} <i>{esc(t)}</i> {esc(j)}</li>"
                                              for a, t, j in refs) + "</ul>")
+    pk = getattr(run, "pkg_files", None)
+    if pk is not None:                     # a Download results package: the text cites the package's folders
+        for old, k in (("func/", "func"), ("mags/&lt;sample&gt;/", "mags"), ("shotgun/&lt;sample&gt;/", "shotgun")):
+            if pk.get(k):
+                new = esc(pk[k][0]) + "/" + ("&lt;sample&gt;/" if "sample" in old else "")
+                out = [re.sub(r"(?<![\w./])" + re.escape(old), new, x) for x in out]
+        # files that stay in the run folder are not cited in a package
+        out = [re.sub(r" \(see [^()]*run\.log\)|; all in r_tables/[^()]*?(?=\))", "", x) for x in out]
     css = RB._css(app, company, f"{run.label} · shotgun") + RB._CSS_FULL.replace("@@TITLE@@", esc(rep_title))
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{esc(rep_title)}</title>'
             f"<style>{css}</style></head><body>" + "".join(out) + "</body></html>")
