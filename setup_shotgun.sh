@@ -126,7 +126,7 @@ if [[ $STATUS == 1 ]]; then
     HD=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('humann_db',''))" "$DBP" 2>/dev/null)
     if [[ -n "$HD" && -d "$HD" ]]; then
       for part in chocophlan uniref utility_mapping metaphlan; do
-        [[ -f "$HD/$part/.complete" ]] && ok "  $part $(du -sh "$HD/$part" 2>/dev/null | cut -f1)  ($HD)" || bad "  $part missing or incomplete in $HD — setup_shotgun.sh --func"
+        [[ -f "$HD/.$part.complete" || -f "$HD/$part/.complete" ]] && ok "  $part $(du -sh "$HD/$part" 2>/dev/null | cut -f1)  ($HD)" || bad "  $part missing or incomplete in $HD — setup_shotgun.sh --func"
       done
     else
       warn "HUMAnN databases not found (${HD:-humann_db not set}) — setup_shotgun.sh --func"
@@ -306,9 +306,10 @@ if [[ $FUNC == 1 ]]; then
   "$FB/metaphlan" --version 2>&1 | tail -1
   mkdir -p "$FDIR" || { bad "cannot create $FDIR"; exit 1; }
   FDIR="$(cd "$FDIR" && pwd)"
-  # .complete is written only after a part downloaded and unpacked in full: a download
+  # the mark is written only after a part downloaded and unpacked in full, and BESIDE its folder: HUMAnN
+  # refuses a database folder holding any file that is not its own. A download
   # cut short (WSL stopped, disk full) is fetched again instead of looking installed
-  have(){ [[ -f "$FDIR/$1/.complete" ]]; }
+  have(){ [[ -f "$FDIR/$1/.complete" ]] && mv -f "$FDIR/$1/.complete" "$FDIR/.$1.complete"; [[ -f "$FDIR/.$1.complete" ]]; }
   if ! (have chocophlan && have uniref && have utility_mapping && have metaphlan); then
     # one download at a time and the archive deleted after unpacking: the peak is the final
     # size (~50 GB) plus the largest archive (~20 GB)
@@ -326,11 +327,11 @@ if [[ $FUNC == 1 ]]; then
     set -- $spec
     if have "$1"; then ok "$1 already in $FDIR/$1"; continue; fi
     step "HUMAnN database: $1 ($2)"
-    [[ -d "$FDIR/$1" ]] && { warn "$FDIR/$1 is incomplete (no .complete) — downloading it again"; rm -rf "$FDIR/$1"; }
+    [[ -d "$FDIR/$1" ]] && { warn "$FDIR/$1 is incomplete — downloading it again"; rm -rf "$FDIR/$1"; }
     PATH="$FB:$PATH" "$FB/humann_databases" --download "$1" "$2" "$FDIR" --update-config no \
       || { bad "$1 download failed — re-run: setup_shotgun.sh --func --func-db-dir $FDIR"; tidy; exit 1; }
     tidy
-    date +%F > "$FDIR/$1/.complete"
+    date +%F > "$FDIR/.$1.complete"
     ok "$1 $(du -sh "$FDIR/$1" | cut -f1)"
   done
   if have metaphlan && ls "$FDIR/metaphlan/$MPA_INDEX"*.bt2l >/dev/null 2>&1; then
@@ -343,7 +344,7 @@ if [[ $FUNC == 1 ]]; then
     tidy
     ls "$FDIR/metaphlan/$MPA_INDEX"*.bt2l >/dev/null 2>&1 && [[ -f "$FDIR/metaphlan/$MPA_INDEX.pkl" ]] \
       || { bad "MetaPhlAn database incomplete — re-run: setup_shotgun.sh --func --func-db-dir $FDIR"; exit 1; }
-    date +%F > "$FDIR/metaphlan/.complete"
+    date +%F > "$FDIR/.metaphlan.complete"
     ok "metaphlan $(du -sh "$FDIR/metaphlan" | cut -f1)"
   fi
   python3 - "$FDIR" "$DBP" "$MPA_INDEX" "$("$FB/humann" --version 2>&1 | head -1)" "$("$FB/metaphlan" --version 2>&1 | tail -1)" <<'PY'

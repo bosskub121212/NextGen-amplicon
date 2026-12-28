@@ -1630,7 +1630,7 @@ def html_report(results: list, a, th: dict, job: str) -> str:
     css = ("body{font-family:Sarabun,Arial,sans-serif;font-size:10pt;color:#1d2433;margin:18mm}"
            "h1{font-size:17pt;color:#0f5f63}h2{font-size:13pt;color:#0f5f63;border-bottom:1px solid #cfe0e1}"
            "table{border-collapse:collapse;width:100%;margin:6px 0 12px;font-size:8.6pt}"
-           "th,td{border:1px solid #cfd8dc;padding:3px 5px;text-align:left}.w{overflow-wrap:anywhere}th{background:#e8f1f2}"
+           "th,td{border:1px solid #cfd8dc;padding:3px 5px;text-align:left}.w{overflow-wrap:anywhere}.n{white-space:nowrap}th{background:#e8f1f2}"
            ".pass{color:#0a7d34;font-weight:700}.fail{color:#b42318;font-weight:700}.m{color:#5b6475}"
            "svg{max-width:100%;height:auto;display:block;margin:0 0 8px}ul.m{padding-left:16px}"
            # the page has margins of its own: with the body's on top of them the tables and figures ran off the paper
@@ -1673,6 +1673,9 @@ def html_report(results: list, a, th: dict, job: str) -> str:
             and len({r[i] for r in rows}) == 1}
     keep = [i for i, h in enumerate(head) if h not in same and not (h == "Expected_Target_bp" and not any(r[i] for r in rows))]
     wrap = lambda x: e(str(x)).replace("_", "_<wbr>")
+    # a short name stays on one line; only a long one may break anywhere
+    cell = lambda x: f" class='{'n' if len(str(x)) <= 26 else 'w'}'"
+    name = lambda x: e(str(x)) if len(str(x)) <= 26 else wrap(x)
     head, rows = [head[i] for i in keep], [[r[i] for i in keep] for r in rows]
     o[-1] = "<h2>2. Summary</h2>" + ("<p class='m'>" + " · ".join(f"{h}: {e(v)}" for h, v in same.items() if v) + "</p>"
                                      if any(same.values()) else "") + "<table><tr>" + "".join(f"<th>{wrap(h)}</th>" for h in head) + "</tr>"
@@ -1681,14 +1684,14 @@ def html_report(results: list, a, th: dict, job: str) -> str:
         for h, v in zip(head, r):
             v = f"{v:,.1f}" if isinstance(v, float) else v
             cls = (" class='pass'" if v == "PASS" else " class='fail'" if v == "NOT PASS" else
-                   " class='w'" if h in ("Sample", "Reference", "QC_Note", "Set") else "")
-            cells.append(f"<td{cls}>{wrap(v)}</td>")
+                   cell(v) if h in ("Sample", "Reference", "Set") else "")
+            cells.append(f"<td{cls}>{name(v) if h in ('Sample', 'Reference', 'Set') else wrap(v)}</td>")
         o.append("<tr>" + "".join(cells) + "</tr>")
     o.append("</table>")
     if qc:
         o.append("<h2>3. QC review</h2><table><tr><th>Set</th><th>Sample</th><th>Target</th><th>Status</th>"
                  "<th>Flag</th><th>Detail</th></tr>" + "".join(
-                     "<tr>" + "".join(f"<td class='w'>{wrap(x)}</td>" for x in q) + "</tr>" for q in qc) + "</table>")
+                     "<tr>" + "".join(f"<td{cell(x) if k < 3 else ''}>{name(x) if k < 3 else wrap(x)}</td>" for k, x in enumerate(q)) + "</tr>" for q in qc) + "</table>")
     sec = 4 if qc else 3
     if a.variant_mode in ("reference", "both"):
         o.append(f"<h2>{sec}. Mutations against the reference</h2>")
@@ -1717,7 +1720,7 @@ def html_report(results: list, a, th: dict, job: str) -> str:
             for t in r["targets"]:
                 c = t.get("n_types") or Counter(x["TYPE"] for x in t.get("high", []))
                 nm = t.get("n_minor", len(t.get("minor", [])))
-                o.append(f"<tr><td class='w'>{wrap(r['sample'])}</td><td>{e(t['target'])}</td><td>{c.get('SNP', 0)}</td>"
+                o.append(f"<tr><td{cell(r['sample'])}>{name(r['sample'])}</td><td>{e(t['target'])}</td><td>{c.get('SNP', 0)}</td>"
                          f"<td>{c.get('INS', 0)}</td><td>{c.get('DEL', 0)}</td><td>{nm}</td></tr>")
         o.append("</table>")
         if any(r.get("crispr") and not r["crispr"].get("error") for r in results):
@@ -1775,7 +1778,7 @@ def html_report(results: list, a, th: dict, job: str) -> str:
                      "<th>% indel</th><th>% unmodified</th><th>Control-corrected % indel</th></tr>")
             dash = "\u2014"
             for c in ok:
-                o.append(f"<tr><td class='w'>{wrap(c['sample'])}" + (" <span class='m'>(control)</span>" if c.get("is_control") else "")
+                o.append(f"<tr><td{cell(c['sample'])}>{name(c['sample'])}" + (" <span class='m'>(control)</span>" if c.get("is_control") else "")
                          + "</td>" + (f"<td>{wrap(c.get('reference', ''))}</td>" if many_wt else "")
                          + f"<td>{LC.window_label(c) if c.get('mode') == 'region' else c['cut'] + 1}</td>"
                          f"<td>{c['reads_aligned']:,}</td><td>{c['reads_spanning']:,}</td>"

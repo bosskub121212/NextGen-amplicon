@@ -49,6 +49,19 @@ def _bin(name: str, conda_bases: list[Path]) -> str | None:
     return None
 
 
+def _done(d: Path) -> bool:
+    """Was this part downloaded in full? setup_shotgun.sh leaves a mark beside the folder. It used to be inside, and
+    HUMAnN stops at any file in its two database folders that is not one of its own ("contains files ( .complete ) that
+    are not of the expected version"): a mark found there is moved out."""
+    mark, old = d.parent / f".{d.name}.complete", d / ".complete"
+    if old.exists():
+        try:
+            os.replace(old, mark)
+        except OSError:
+            return True
+    return mark.exists()
+
+
 def _parts(dbp: dict) -> tuple[Path | None, dict, list[str]]:
     """(db_dir, found parts, missing descriptions)."""
     d = dbp.get("humann_db") or ""
@@ -59,7 +72,7 @@ def _parts(dbp: dict) -> tuple[Path | None, dict, list[str]]:
         return db, {}, [f"HUMAnN databases not found at {db} (drive not mounted, or run "
                         "setup_shotgun.sh --func)"]
     found, miss = {}, []
-    done = lambda d: (d / ".complete").exists()      # written by setup_shotgun.sh after each download
+    done = _done
     ch = db / "chocophlan"
     if ch.is_dir() and done(ch):
         found["chocophlan"] = str(ch)

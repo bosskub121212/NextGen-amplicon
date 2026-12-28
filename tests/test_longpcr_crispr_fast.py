@@ -552,6 +552,10 @@ def main():
             s_[50] = "T"
             P2.add(0, "100M", "".join(s_), "F" * 100 if k % 2 else "F" * 45 + ":" * 10 + "F" * 45)
         r2 = P2.result({})
+        P3 = LC.Profile("ACGTACGTAC" * 10, 50, 5)
+        P3.sub_min_q = 30
+        P3.add(0, "100M", ("ACGTACGTAC" * 10)[:50] + "N" + ("ACGTACGTAC" * 10)[51:], "F" * 50 + "#" + "F" * 49)
+        check("a base the sequencer could not read is no allele of its own", list(P3.alleles) == [P3.ref[P3.lo:P3.hi + 1]], P3.alleles)
         check("weak bases in the window: said to be underestimated, and the per-position rate is of the judged bases",
               r2["pct_substitution"] == 50 and r2["pct_weak_bases"] == 50 and "underestimated" in LC.note_of(dict(r2, sample="x"))
               and [x for x in LC.position_rows(dict(r2, ref=P2.ref)) if x[0] == 51][0][9] == 100, (r2["pct_substitution"], r2["pct_weak_bases"]))

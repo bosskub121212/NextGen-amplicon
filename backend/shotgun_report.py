@@ -199,14 +199,14 @@ def _mags(run, sm, S, T) -> tuple[list[str], list[str], list[str]]:
                     f"<p>The MAG step did not finish ({RB.esc(info['error'])}); the profile above is "
                     "unaffected. See logs/mags_traceback.txt.</p>"], []
     tv = info.get("tools") or {}
-    v = lambda k: f" {tv[k]}" if tv.get(k) else ""
+    v = lambda k: f" {tv[k]}" if tv.get(k) not in (None, "", "?") else ""
     ill = info.get("assembler", "").startswith("MEGAHIT")
     refs = ["megahit" if ill else "flye"]
     asm = (f"MEGAHIT{v('megahit')}" if ill else f"Flye{v('flye')} in metagenome mode (--meta)")
     meth = [f"Metagenome-assembled genomes (MAGs) were built per sample: the QC-passed reads were assembled "
             f"with {asm}, mapped back to the contigs with minimap2 to measure contig depth, and contigs of at "
             f"least {info.get('min_contig', 1500):,} bp were binned with MetaBAT 2"
-            + (f" ({tv['metabat2']})" if tv.get("metabat2") else "") + "."]
+            + (f" ({tv['metabat2']})" if tv.get("metabat2") not in (None, "", "?") else "") + "."]
     pol = sorted({(a.get("polish") or "") for a in (info.get("samples") or {}).values()} - {""})
     if not ill and pol:
         meth.append("The Nanopore contigs were polished with Medaka before binning ("
@@ -255,13 +255,15 @@ def _mags(run, sm, S, T) -> tuple[list[str], list[str], list[str]]:
                        f"{_f(b.get('completeness'))}%" if b.get("completeness") not in ("", None) else "—",
                        f"{_f(b.get('contamination'))}%" if b.get("contamination") not in ("", None) else "—",
                        _f(float(b.get("size_bp") or 0) / 1e6, 2), RB.fmt(b.get("contigs")), RB.fmt(b.get("n50")),
-                       f"{_f(b.get('mean_depth'))}×", f"<i>{RB.esc(b.get('kraken2_taxon') or '—')}</i>"]
+                       f"{_f(b.get('mean_depth'))}×", f"<i>{RB.esc(b.get('kraken2_taxon') or '—')}</i>"
+                       + (f" ({_f(b.get('kraken2_bp_share'), 0)}%)" if b.get("kraken2_bp_share") not in ("", None) else "")]
                       + ([f"<i>{RB.esc(b.get('gtdb_species') or '—')}</i>"
                           + (f" ({_f(b.get('gtdb_ani'))}%)" if b.get("gtdb_ani") not in ("", None, "0.0") else "")]
                          if info.get("gtdb") else [])
                       + [str(len([g for g in (b.get("amr_genes") or "").split(";") if g])) or "0"]
                       for b in bins[:80]],
-                     "Genome bins, best first. <i>Depth</i>: mean read depth of the bin's contigs. Genomes in "
+                     "Genome bins, best first. <i>Taxon</i>: the Kraken 2 taxon with most of the bin's length, and that share: "
+                     "under half of it the name is a relative at best. <i>Depth</i>: mean read depth of the bin's contigs. Genomes in "
                      "mags/&lt;sample&gt;/, all columns in mags_summary.csv, AMR genes per contig in "
                      "mags_amr.csv. <i>AMR</i>: number of AMR genes in the bin."
                      + (" &dagger; split from a mixed MetaBAT 2 bin by contig taxonomy."
@@ -661,10 +663,12 @@ def _key_findings_body(run, sm, an, S) -> str:
     if mags and "quality" in mags[0]:
         good = [m for m in mags if m.get("quality") in ("High", "Medium")]
         hi = sum(1 for m in good if m.get("quality") == "High")
-        names = list(dict.fromkeys(m.get("kraken2_taxon") for m in good if m.get("kraken2_taxon")))[:4]
+        # a taxon that covers a sixth of the bin is not the bin's name
+        names = list(dict.fromkeys(m.get("kraken2_taxon") for m in good if m.get("kraken2_taxon")
+                                   and _num(m.get("kraken2_bp_share"), 100) >= 50))[:4]
         items.append(f"<b>Genomes</b>: {len(good)} genome bin{'s' if len(good) != 1 else ''} of medium or high "
-                     f"quality ({hi} high)" + (": " + ", ".join(f"<i>{RB.esc(n)}</i>" for n in names) if names else "")
-                     + ".")
+                     f"quality ({hi} high)" + (": " + ", ".join(f"<i>{RB.esc(n)}</i>" for n in names) if names else
+                                             ", of organisms the index has no close relative of" if good else "") + ".")
     fd = run.path / "func"
     pw = _ftable(fd / "pathways_unstratified.tsv")
     if pw:
@@ -744,6 +748,11 @@ def _why_bits(sm: dict, p: dict, classified: float, after_qc: float, host: str, 
     bits = [f"<b>Kraken 2 placed {rate:.1f}% of the {'host-free' if host_out else 'QC-passed'} reads.</b> They were not lost at QC: they "
             "are reads the index could not match. "
             + ("Two things decide this share." if str(host or "none") == "none" else "The index decides this share.")]
+    # an index with the human genome in it would have shown a human sample
+    seen = float(sm.get("_host_seen") or 0)
+    no_human = str(host or "none") == "none" and re.search(r"pluspf|standard", name, re.I) and seen < 0.005 * after_qc
+    if no_human:
+        bits[0] = bits[0].replace("Two things decide this share.", "The index decides this share.")
     bits.append("<b>The index.</b> This run used "
                 + (f'<span class="mono">{esc(name)}</span>' if name else "the index chosen in the form")
                 + (f", which is capped to {gb} GB. A capped index keeps a fraction of the k-mers of the "
@@ -752,11 +761,52 @@ def _why_bits(sm: dict, p: dict, classified: float, after_qc: float, host: str, 
                    if gb else ". An index classifies only what it holds: a sample full of organisms "
                               "outside it (environmental material, uncultured taxa) leaves most reads "
                               "unplaced however well the run went."))
-    if str(host or "none") == "none":
+    if no_human:
+        bits.append(f"<b>Host reads.</b> Host removal was switched off, but the index holds the human genome and only "
+                    f"{100 * seen / after_qc:.2f}% of the reads matched it: this is not a sample full of human DNA. (DNA of another "
+                    "animal or of a plant would not show here.)")
+    elif str(host or "none") == "none":
         bits.append("<b>Host reads.</b> Host removal was switched off for this run, so reads from the host "
                     "— most of the sample in a biopsy, a swab or any host-rich material — are still in the "
                     "count and end up unclassified. Switching it on says how many there were.")
     return bits
+
+
+def _inflated_note(sm: dict, S) -> str:
+    """The species whose Bracken estimate the run set back (shotgun_pipeline.tame_bracken)."""
+    inf = {s: v for s, v in (sm.get("bracken_inflated") or {}).items() if s in S and v}
+    if not inf:
+        return ""
+    one = lambda s, v: f"{esc(s)}: " + ", ".join(
+        f"<i>{esc(x['name'])}</i> {x['bracken']:,} &rarr; {x['kraken']:,}" for x in v[:4]) \
+        + (f" and {len(v) - 4} more" if len(v) > 4 else "")
+    return ("<p><b>Estimates that rested on a handful of reads.</b> Bracken scales a species' own reads up by how little of its "
+            "genome is unique in the index; for species nearly identical to others a few stray reads become thousands. Such "
+            "species were set back to the reads Kraken 2 itself placed on them (Bracken &rarr; used): "
+            + "; ".join(one(s, v) for s, v in inf.items()) + ".</p>")
+
+
+# names a k-mer profile must not hand to anyone as a finding: each has harmless relatives with nearly the same genome,
+# or is a serious one to report
+WATCH = ("Burkholderia mallei", "Burkholderia pseudomallei", "Bacillus anthracis", "Yersinia pestis", "Francisella tularensis",
+         "Brucella melitensis", "Brucella abortus", "Brucella suis", "Coxiella burnetii", "Clostridium botulinum",
+         "Vibrio cholerae", "Mycobacterium tuberculosis", "Mycobacterium bovis", "Salmonella enterica", "Shigella dysenteriae",
+         "Corynebacterium diphtheriae", "Rickettsia prowazekii")
+
+
+def _watch_note(run, S) -> str:
+    found = {}
+    for k, r in run.tax.items():
+        n = str(r.get("Species") or "")
+        v = float(run.abund.get(k, 0) or 0)
+        if n in WATCH and v > 0:
+            found[n] = found.get(n, 0) + v
+    if not found:
+        return ""
+    return ("<b>Names that need a second method.</b> " + ", ".join(f"<i>{esc(n)}</i> ({fmt(v)} reads)" for n, v in
+                                                                 sorted(found.items(), key=lambda x: -x[1]))
+            + " appear in the species table. Harmless relatives share most of their genome, and a k-mer match does not tell them "
+            "apart: this is not evidence that the pathogen is in the sample. Confirm by culture or a specific PCR before it is reported.")
 
 
 def _where(run, amr, func, mags) -> str:
@@ -907,7 +957,8 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
                  "species, the basis of every figure below. A low classified share usually means organisms "
                  "the index does not contain (environmental samples), not a failed run."))
     # 92 % unclassified reads read like a failed QC step to anyone who has not been told otherwise.
-    out.append(_why_unclassified(sm, p, clas, after, host, host_out))
+    out.append(_why_unclassified(dict(sm, _host_seen=sum(num(r, "host_classified") for r in tr)), p, clas, after, host, host_out))
+    out.append(_inflated_note(sm, S))
     low = [r.get("sample") for r in tr if num(r, "final") < 10000]
     if low:
         out.append(f"<p><b>Low depth:</b> {esc(', '.join(low))} — fewer than 10,000 reads reached species "
@@ -973,7 +1024,8 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
               "that match its relatives' genomes as well are spread over them by Kraken 2 and Bracken; such "
               "small same-genus entries are expected even from a pure culture and are not evidence of "
               "additional organisms. Raise the minimum abundance (pipeline step 3) to hide them."] if spill else [])
-    out.append("<ul>" + "".join(f"<li>{n}</li>" for n in extra + [
+    watch = _watch_note(run, S)
+    out.append("<ul>" + "".join(f"<li>{n}</li>" for n in ([watch] if watch else []) + extra + [
         "Shotgun read counts reflect DNA, not cells: larger genomes contribute more reads per cell, so "
         "relative abundance is biased towards organisms with big genomes.",
         "Kraken 2 can only name organisms whose genomes, or close relatives, are in the index. Species "

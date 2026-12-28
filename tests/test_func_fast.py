@@ -803,7 +803,10 @@ def t_fix_complete_markers(tmp: Path):
     import shotgun_func as FN
     dbp, bases = fake_world(tmp)
     check("installed with .complete markers", FN.find_install(dbp, bases) is not None)
-    (Path(dbp["humann_db"]) / "uniref" / ".complete").unlink()
+    # HUMAnN 3.9 stops at any file of another name in its two database folders (humann.py, "not of the expected version")
+    check("the marks are moved out of the database folders HUMAnN reads", not list(Path(dbp["humann_db"]).glob("*/.complete"))
+          and (Path(dbp["humann_db"]) / ".chocophlan.complete").exists())
+    (Path(dbp["humann_db"]) / ".uniref.complete").unlink()
     check("half-downloaded UniRef90 (no .complete) is not installed", FN.find_install(dbp, bases) is None
           and "UniRef90" in FN.missing_reason(dbp, bases), FN.missing_reason(dbp, bases))
     sh = (ROOT / "setup_shotgun.sh").read_text()

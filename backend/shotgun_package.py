@@ -251,7 +251,7 @@ def preview(run_dir: Path, samples, fmt, table) -> dict:
         import shotgun_report as SR
         gone = tot("host_removed")
         items += [{"kind": "note", "text": t} for t in
-                  SR.why_unclassified(sm, {}, tot("classified"), tot("after_qc") - gone, sm.get("host"), bool(gone))]
+                  SR.why_unclassified(dict(sm, _host_seen=tot("host_classified")), {}, tot("classified"), tot("after_qc") - gone, sm.get("host"), bool(gone))]
         qc = [r[-2] for r in rows if r[-2] != ""]
         cl = [r[-1] for r in rows if r[-1] != ""]
         rng = lambda v: f"{min(v):.0f}%" if round(min(v)) == round(max(v)) else f"{min(v):.0f}–{max(v):.0f}%"

@@ -279,7 +279,7 @@ class Profile:
                     any_sub = any_sub or (differs and self.lo <= rp <= self.hi)
                     if low and ord(qual[qp]) - 33 < low:
                         obs.append((rp, -2))
-                        if differs:
+                        if differs or b == "N":
                             weak[qp] = ref[rp]
                         continue
                     obs.append((rp, "ACGT".find(b)))

@@ -441,6 +441,10 @@ def main():
     test_ref_text_fast.main()
     FAILS.extend(test_ref_text_fast.FAILS)
 
+    import test_bracken_inflation_fast       # shotgun: a species estimate that rests on a handful of reads
+    test_bracken_inflation_fast.main()
+    FAILS.extend(test_bracken_inflation_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

@@ -247,6 +247,71 @@ def parse_bracken(path: Path) -> dict:
     return out
 
 
+INFLATED_X = 20         # Bracken's estimate this many times the reads Kraken 2 put on the species …
+INFLATED_MIN = 20       # … of a species with fewer reads of its own than this, or than INFLATED_SHARE of the
+INFLATED_SHARE = 1e-4   #     classified reads: the estimate rests on a handful of reads
+
+
+def tame_bracken(tsv: Path, report: Path, classified: int) -> list:
+    """Bracken divides a species' own reads by the share of its genome that is unique in the index. For a species
+    that is all but identical to another that share is close to nothing, and a few stray reads become the top of
+    the table: 10 reads on Burkholderia mallei became 73,190, the first species of a soil sample (6c8ecfa0).
+    Such an estimate is set back to the reads Kraken 2 put there. Both files are corrected; what Bracken wrote
+    stays beside them as *.raw. -> [{taxid, name, kraken, bracken}], the largest first."""
+    with open(tsv, newline="") as fh:
+        rd = csv.DictReader(fh, delimiter="\t")
+        head, rows = rd.fieldnames or [], list(rd)
+    floor = max(INFLATED_MIN, INFLATED_SHARE * classified)
+    out = []
+    for r in rows:
+        try:
+            own, est = int(r["kraken_assigned_reads"]), int(float(r["new_est_reads"]))
+        except (KeyError, TypeError, ValueError):
+            return []                                    # not the table we know: leave it alone
+        if own < floor and est >= INFLATED_X * max(1, own):
+            out.append({"taxid": int(r["taxonomy_id"]), "name": r["name"], "kraken": own, "bracken": est})
+            r["new_est_reads"], r["added_reads"] = str(own), "0"
+    if not out:
+        return []
+    tot = sum(int(float(r["new_est_reads"])) for r in rows) or 1
+    for r in rows:
+        if "fraction_total_reads" in r:
+            r["fraction_total_reads"] = f"{int(float(r['new_est_reads'])) / tot:.5f}"
+    shutil.copy2(tsv, tsv.with_name(tsv.name + ".raw"))
+    with open(tsv, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=head, delimiter="\t", lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    if report.exists():
+        _take_out(report, {x["taxid"]: x["bracken"] - x["kraken"] for x in out})
+    return sorted(out, key=lambda x: -x["bracken"])
+
+
+def _take_out(report: Path, less: dict) -> None:
+    """The reads taken from these taxa come off their own line of a Kraken-style report and off every rank above."""
+    lines, stack = [], []
+    for line in open(report):
+        v = line.rstrip("\n").split("\t")
+        lines.append(v)
+        if len(v) < 6:
+            continue
+        depth = (len(v[5]) - len(v[5].lstrip(" "))) // 2
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        stack.append((depth, v))
+        d = less.get(int(v[4]))
+        if d:
+            v[2] = str(max(0, int(v[2]) - d))
+            for _dp, u in stack:
+                u[1] = str(max(0, int(u[1]) - d))
+    tot = sum(int(v[1]) for v in lines if len(v) >= 6 and v[3].strip() in ("U", "R")) or 1
+    for v in lines:
+        if len(v) >= 6:
+            v[0] = f"{100 * int(v[1]) / tot:6.2f}"
+    shutil.copy2(report, report.with_name(report.name + ".raw"))
+    report.write_text("".join("\t".join(v) + "\n" for v in lines))
+
+
 # ── main ─────────────────────────────────────────────────────────────────────
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -371,7 +436,7 @@ def main(argv=None):
             + " — species reads are Kraken2's own clade counts (less accurate for close species)")
 
     track, per_sample, lineages, used_len = [], {}, {}, {}
-    amr_rows, qc_reads = {}, {}
+    amr_rows, qc_reads, inflated = {}, {}, {}
     n = len(samples)
     for i, (s, fs) in enumerate(samples.items()):
         sd = work / s
@@ -528,6 +593,12 @@ def main(argv=None):
             bo, bw = sd / "bracken_species.tsv", sd / "bracken_species.report"
             if run(br, ["-d", db, "-i", rep, "-o", bo, "-w", bw, "-r", rl, "-l", a.bracken_level,
                         "-t", a.bracken_threshold], logs / "bracken.log") == 0 and bo.exists():
+                capped = tame_bracken(bo, bw, clas)
+                if capped:
+                    inflated[s] = capped
+                    log(f"[{s}] {len(capped)} species had an estimate that rests on a handful of reads, set back to their Kraken 2 "
+                        "count: " + ", ".join(f"{x['name']} {x['bracken']:,} -> {x['kraken']:,}" for x in capped[:5])
+                        + (" …" if len(capped) > 5 else ""))
                 est = parse_bracken(bo)
                 used_len[s] = rl
                 if bw.exists():
@@ -644,7 +715,7 @@ def main(argv=None):
         "kraken_db": str(db), "kraken_db_name": db.name, "confidence": a.confidence,
         "bracken_level": a.bracken_level, "bracken_read_length": used_len,
         "bracken_threshold": a.bracken_threshold, "host": a.host, "tools": vers,
-        "min_abundance_pct": a.min_abundance, "species_below_min_abundance": dropped,
+        "bracken_inflated": inflated, "min_abundance_pct": a.min_abundance, "species_below_min_abundance": dropped,
         "emu_counts": "estimated_reads", "n_samples": len(names), "n_taxa": len(taxa),
         "domains": {k: round(v) for k, v in sorted(dom.items(), key=lambda kv: -kv[1])},
         "amr": amr_info, "func": func_info, "mags": mag_info},
