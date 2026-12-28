@@ -146,6 +146,7 @@ def main():
               "Trok Wat Chan Nai" not in _d.Document().sections[0].header._element.xml)
 
     word_sections()
+    on_screen(U2)
 
     # ── the Sanger customer report: one logo, on the letterhead ──────────────
     sr = (ROOT / "backend" / "sanger_report.py").read_text(encoding="utf-8")
@@ -179,6 +180,58 @@ def main():
           and '_U2.brand(build_html(out, job), "popgen", job)' in src["popgen_report.py"])
     check("Long-PCR reports too", 'u2bio.brand(rep, "LONG-READ PCR SEQUENCING REPORT"'
           in (ROOT / "backend" / "longpcr_pipeline.py").read_text(encoding="utf-8"))
+
+
+def on_screen(U2):
+    """v2.86.3 — a browser has no running elements: three letterhead pieces stood one under the other."""
+    import tempfile
+    H = "<!doctype html><html><head><title>t</title></head><body>%s<p>text</p></body></html>"
+    b = U2.brand(H % "<h1>PCR amplicon sequencing report</h1><p>x</p>", "PCR AMPLICON SEQUENCING REPORT", "U2BI-198")
+    check("on screen the landscape letterhead and the foot are hidden, the first one stays",
+          'id="u2b-screen"' in b and "@supports not (position: running(u2bhead))" in b
+          and ".u2b-lhw, .u2b-ft { display: none !important; }" in b)
+    check("the report's own title goes when the letterhead says the same words, and only then",
+          "<h1>" not in b and "PCR<br>AMPLICON SEQUENCING REPORT" in b
+          and "<h1>Soil of plot 7</h1>" in U2.brand(H % "<h1>Soil of plot 7</h1>", "amplicon", "U2BI-1")
+          and U2.brand(H % "<h1>Metagenomic sequencing report</h1>", "amplicon", "U2BI-1", word=True).count("<h1") == 2)
+    old = b.replace(U2._SCREEN, "").replace("<p>x</p>", "<h1>PCR amplicon sequencing report</h1><p>x</p>")
+    check("a report written by an older version is put right when it is shown",
+          'id="u2b-screen"' not in old and U2.for_screen(old).count('id="u2b-screen"') == 1
+          and "<h1>" not in U2.for_screen(old) and U2.for_screen(U2.for_screen(old)) == U2.for_screen(old))
+    check("a report of another order is not touched", U2.for_screen(H % "<h1>PCR</h1>") == H % "<h1>PCR</h1>")
+    f = Path(tempfile.mkdtemp()) / "LongPCR_Report.html"
+    f.write_text(old, encoding="utf-8")
+    U2.refresh_file(f)
+    m1 = f.stat().st_mtime_ns
+    U2.refresh_file(f)
+    U2.refresh_file(f.with_name("none.html"))
+    check("…and the file the delivery zip carries, once", f.read_text(encoding="utf-8") == U2.for_screen(old)
+          and f.stat().st_mtime_ns == m1 and [x.name for x in f.parent.iterdir()] == [f.name])
+    m = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+    i = m.index("def wgs_report_html(")
+    j = m.index("def sanger_report_html(")
+    check("the WGS and Sanger report pages carry the letterhead of a U2BI order, as the PDF does",
+          "U2.brand(wr.build_html(" in m[i:i + 1500] and '"sanger_run", order)' in m[j:j + 1100])
+    try:
+        from weasyprint import HTML
+    except Exception:
+        check("the PDF keeps every piece (skipped — weasyprint not installed here)", True)
+        return
+    d1, d2 = HTML(string=b).render(), HTML(string=b.replace(U2._SCREEN, "")).render()
+
+    def boxes(d):
+        out = []
+
+        def walk(x):
+            out.append((type(x).__name__, round(getattr(x, "position_y", 0) or 0, 1), round(getattr(x, "height", 0) or 0, 1)
+                        if isinstance(getattr(x, "height", 0), (int, float)) else ""))
+            for c in getattr(x, "children", ()) or ():
+                walk(c)
+        for pg in d.pages:
+            walk(pg._page_box)
+        return out
+    check("the PDF is laid out exactly as before: letterhead and foot in the page margins", boxes(d1) == boxes(d2)
+          and len(boxes(d1)) > 20)
 
 
 def word_sections():

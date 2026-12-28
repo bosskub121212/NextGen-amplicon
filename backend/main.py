@@ -3557,6 +3557,9 @@ def popgen_report_file(job_id: str, ext: str):
     f = next(iter(sorted(out.glob(f"Report_*_PopGen_report.{ext}"))), None)
     if not f:
         return JSONResponse(status_code=404, content={"error": f"No {ext.upper()} report (yet) in this job"})
+    if ext == "html":
+        import u2bio
+        u2bio.refresh_file(f)
     return FileResponse(f, filename=f.name, media_type="text/html" if ext == "html" else "application/pdf")
 
 
@@ -6036,8 +6039,11 @@ def wgs_report_html(job_id: str, sample: str = "", genome_map: str = "both"):
         import importlib
         wr = importlib.import_module("wgs_report")
         importlib.reload(wr)
-        return HTMLResponse(wr.build_html(out, company="NextGen Network Corporation Company Limited",
-                                          samples=[sample] if sample else None, genome_map=genome_map))
+        U2 = importlib.import_module("u2bio")
+        order = (jobs.get(job_id) or {}).get("job_name") or ""       # U2BI…: on U2Bio's letterhead, as the PDF is
+        return HTMLResponse(U2.brand(wr.build_html(
+            out, company="" if U2.is_u2bio(order) else "NextGen Network Corporation Company Limited",
+            samples=[sample] if sample else None, genome_map=genome_map), "wgs", order))
     except Exception as e:
         f = out / "wgs_report.html"
         if f.exists():
@@ -6087,9 +6093,10 @@ def sanger_report_html(job_id: str, sample: str = ""):
     try:
         import importlib
         sr = importlib.reload(importlib.import_module("sanger_report"))
-        co = "NextGen Network Corporation Company Limited"
-        html = (sr.build_sample_html(out, sample, company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or "")
-                if sample else sr.build_html(out, company=co, order_id=(jobs.get(job_id) or {}).get("job_name") or ""))
+        order = (jobs.get(job_id) or {}).get("job_name") or ""
+        co = "" if sr.is_u2bio(order) else "NextGen Network Corporation Company Limited"
+        html = (sr.build_sample_html(out, sample, company=co, order_id=order) if sample else
+                sr.U2.brand(sr.build_html(out, company=co, order_id=order), "sanger_run", order))
         return HTMLResponse(html)
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"report failed: {e}"})
@@ -6138,7 +6145,8 @@ def longpcr_report(job_id: str):
     f = _job_out(job_id) / "longpcr_report.html"
     if not f.exists():
         return JSONResponse(status_code=404, content={"error": "no long-PCR report"})
-    return HTMLResponse(f.read_text())
+    import u2bio
+    return HTMLResponse(u2bio.for_screen(f.read_text(encoding="utf-8")))
 
 
 @app.get("/results/{job_id}/longpcr_file")
@@ -6150,6 +6158,9 @@ def longpcr_file(job_id: str, path: str):
     p = (base / path).resolve()
     if base not in p.parents or not p.is_file():
         return JSONResponse(status_code=404, content={"error": "file not found"})
+    if p.name == "LongPCR_Report.html":
+        import u2bio
+        u2bio.refresh_file(p)
     return FileResponse(p, filename=p.name)
 
 
@@ -6163,6 +6174,8 @@ def longpcr_package(job_id: str):
     if not src.is_dir():
         return JSONResponse(status_code=404, content={"error": "no delivery folder in this job"})
     import zipfile as _zf
+    import u2bio
+    u2bio.refresh_file(src / "LongPCR_Report.html")     # a report written before v2.86.3; a changed file rebuilds the zip
     name = re.sub(r"[^A-Za-z0-9_.-]+", "_", (jobs.get(job_id) or {}).get("job_name") or job_id)
     z = out / "packages" / f"{name}_LongPCR_Final_Report.zip"
     newest = max((p.stat().st_mtime for p in src.rglob("*") if p.is_file()), default=0)

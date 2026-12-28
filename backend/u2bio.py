@@ -133,6 +133,17 @@ table.u2b-c td.u2b-ci img { width: 4.3mm; height: auto; display: block; }
          margin-top: 1.5mm; color: #000; }
 """
 
+# A browser has no running elements: there the page's letterhead, the landscape pages' and the foot (with
+# "Page 0 / 0") were printed one under the other at the top of the report. On screen, and when a browser prints,
+# the letterhead stands once at the top. WeasyPrint does not read @supports, so the PDF is not touched.
+SCREEN_CSS = """
+@supports not (position: running(u2bhead)) {
+  .u2b-lhw, .u2b-ft { display: none !important; }
+  .u2b-lh { padding-top: 0; margin-bottom: 7mm; }
+}
+"""
+_SCREEN = '<style id="u2b-screen">' + SCREEN_CSS + "</style>"
+
 
 def is_u2bio(*names) -> bool:
     """Any of the names (job name, order ID) is a U2Bio order."""
@@ -438,6 +449,43 @@ def order_of(doc: str) -> str:
     return _html.unescape(m.group(1)) if m else ""
 
 
+_H1 = re.compile(r"\s*<h1\b[^>]*>(.*?)</h1>", re.I | re.S)
+
+
+def _drop_same_title(doc: str, title: str, start: int = 0) -> str:
+    """The report's own <h1> goes when it says what the letterhead's title says already (word for word)."""
+    m = _H1.search(doc, start)
+    if m and " ".join(_html.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).split()).upper() == title.upper():
+        return doc[:m.start()] + doc[m.end():]
+    return doc
+
+
+def for_screen(doc: str) -> str:
+    """A report branded by an older version, as a browser should show it (see SCREEN_CSS). Others come back as they are."""
+    if "<!--u2b" not in doc or 'id="u2b-screen"' in doc or 'class="u2b-lh"' not in doc:
+        return doc
+    m = _HEAD_END.search(doc)
+    doc = doc[:m.start()] + _SCREEN + doc[m.start():] if m else _SCREEN + doc
+    t = re.search(r'<div class="u2b-t">(.*?)</div>', doc, re.S)
+    if t:
+        doc = _drop_same_title(doc, " ".join(_html.unescape(t.group(1).replace("<br>", " ")).split()), t.end())
+    return doc
+
+
+def refresh_file(path) -> None:
+    """for_screen() on a report already on disk: the delivery zip carries the file itself. Never raises."""
+    try:
+        p = Path(path)
+        old = p.read_text(encoding="utf-8")
+        new = for_screen(old)
+        if new != old:
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(new, encoding="utf-8")
+            tmp.replace(p)
+    except Exception:
+        pass
+
+
 def brand(doc: str, title: str, order: str | None = None, sub: str = "", word: bool = False) -> str:
     """The report on U2Bio's letterhead when its order is U2Bio's (order, else the one set by use());
     unchanged otherwise. Applied once (a branded report is left as it is)."""
@@ -448,7 +496,9 @@ def brand(doc: str, title: str, order: str | None = None, sub: str = "", word: b
     # line of its own) gets the letterhead around it and no second title.
     own_title = 'class="u2b-title"' in doc or "<h1>MOLECULAR IDENTIFICATION REPORT</h1>" in doc
     title = TITLES.get(title, title)
-    css = "" if word else f"<style>{CSS}</style>"
+    if not own_title and not word:
+        doc = _drop_same_title(doc, title)
+    css = "" if word else f"<style>{CSS}</style>{_SCREEN}"
     m = _HEAD_END.search(doc)
     if css:
         doc = doc[:m.start()] + css + doc[m.start():] if m else css + doc
