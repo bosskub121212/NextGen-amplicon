@@ -161,6 +161,9 @@ def form(tmp: Path):
             pg.evaluate("() => { var b = Array.from(document.querySelectorAll('button')).filter(function(e){ return /Change the settings/.test(e.textContent||''); })[0]; if(b) b.click(); }")
             pg.wait_for_timeout(1200)
             t = pg.evaluate("() => { var e = document.getElementById('f_lpcr_references'); return e ? [e.tagName, e.value] : [document.body.innerText.slice(0, 600)]; }")
+            check("Run again: what the variants are reported against, the read type and the quality limit can be changed there",
+                  pg.evaluate("() => ['f_lpcr_variant_mode', 'f_lpcr_read_type', 'f_lpcr_sub_min_q'].map(function(i){ var e = document.getElementById(i); return e ? e.value : null; })")
+                  == ["consensus", "auto", "30"])
             check("Run again: the settings dialog has the wild type, with its lines", t == ["TEXTAREA", ">WT\n" + wrap(WT)], t)
             check("nothing was thrown", not errs, errs[:2])
             b.close()

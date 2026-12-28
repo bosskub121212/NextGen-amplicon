@@ -525,6 +525,77 @@ def main():
               and abs(float(r3b["H90"]["Percent_deletion"]) - float(r3["H90"]["Percent_deletion"])) < 6,
               {k: r3b.get(k, {}).get("Percent_deletion") for k in ("CTRL", "H40", "H90")})
         (su / "WT_ref.fasta").write_text(f">WT_amp\n{amp}\n")
+        # near the end of an amplicon most reads run one way: the deletion 83 % of them carry is not strand bias,
+        # an allele only one of two well-covered strands shows is
+        P = L.Pile("ACGTTGCA")
+        def row(i, fw, rv, dfw, drv):
+            for q in (0, 1):
+                P.b[q][i] = [0, 0, 0, 0]
+                P.dcov[q][i] = 0
+            c = "ACGT".index(P.ref[i])
+            P.b[0][i][c], P.b[1][i][c] = dfw - fw, drv - rv
+            P.b[0][i][(c + 1) % 4], P.b[1][i][(c + 1) % 4] = fw, rv
+            h, _m = L.call_variants(P, "x", {"min_depth": 20, "min_alt": 5, "min_af": .1, "indel_min_af": .2, "hp_max": 5, "minor_alt": 3})
+            return [r["POS"] for r in h] == [i + 1]
+        check("strand bias is judged against the reads that cover the position", row(3, 1757, 308, 2100, 386)
+              and not row(3, 400, 5, 1000, 1000) and not row(3, 400, 0, 1000, 0) and not row(3, 15, 1, 95, 5) and row(3, 200, 180, 1000, 1000),
+              [row(3, *x) for x in ((1757, 308, 2100, 386), (400, 5, 1000, 1000), (400, 0, 1000, 0), (200, 180, 1000, 1000))])
+        check("long sample names fit beside the bars: the shared start goes, the end that tells them apart stays",
+              LC._short_labels(["TSN20261104-0852-00003_Homo4bp1_20261106-BAN203_E05", "TSN20261104-0852-00003_Homo4bp90_20261106-BAN203_E06"])
+              == ["Homo4bp1_20261106-BAN203_E05", "Homo4bp90_20261106-BAN203_E06"] and LC._short_labels(["A", "B"]) == ["A", "B"]
+              and len(set(LC._short_labels(["WT"] + [f"PROJECT-2026-ALPHA_BATCH-0003_PLATE-{i:02d}_LIBRARY-KAPA_{'x' * 30}{i}" for i in range(4)]
+                                           + ["Q" * 60 + "1", "Q" * 60 + "2"]))) == 7)
+        P2 = LC.Profile("ACGTACGTAC" * 10, 50, 5)
+        P2.sub_min_q = 30
+        for k in range(100):                        # a real edit read at Q 25 half of the time
+            s_ = list("ACGTACGTAC" * 10)
+            s_[50] = "T"
+            P2.add(0, "100M", "".join(s_), "F" * 100 if k % 2 else "F" * 45 + ":" * 10 + "F" * 45)
+        r2 = P2.result({})
+        check("weak bases in the window: said to be underestimated, and the per-position rate is of the judged bases",
+              r2["pct_substitution"] == 50 and r2["pct_weak_bases"] == 50 and "underestimated" in LC.note_of(dict(r2, sample="x"))
+              and [x for x in LC.position_rows(dict(r2, ref=P2.ref)) if x[0] == 51][0][9] == 100, (r2["pct_substitution"], r2["pct_weak_bases"]))
+        # U2BI-198: 5-7 % "substitution" in every sample, the 89 %-edited one too — the errors its low-quality bases
+        # predict. H40 with a base wrong now and then at Q 15, and 5 % of the molecules with a real change at Q 37.
+        sq = tmp / "subq"
+        sq.mkdir()
+        (sq / "WT_ref.fasta").write_text(f">WT_amp\n{amp}\n")
+        lo0 = amp.find(g2) if g2 in amp else 200
+        real = amp[:lo0 + 5] + {"A": "G", "G": "A", "C": "T", "T": "C"}[amp[lo0 + 5]] + amp[lo0 + 6:]
+        with open(sq / "S.R1.fq", "w") as a1, open(sq / "S.R2.fq", "w") as a2:
+            for i, f in enumerate(frags(amp, 2850) + frags(real, 150)):
+                for o, r in ((a1, f[:150]), (a2, rc(f)[:150])):
+                    q = []
+                    b = []
+                    for c in r:
+                        if rng.random() < 0.02:
+                            q.append("0")                       # Q 15, wrong one time in five here
+                            b.append(rng.choice("ACGT".replace(c, "")) if rng.random() < 0.2 else c)
+                        else:
+                            q.append("F")
+                            b.append(c)
+                    o.write(f"@r{i}\n{''.join(b)}\n+\n{''.join(q)}\n")
+        got = {}
+        for q in ("30", "0"):
+            L.main(["--input", str(sq), "--output", str(tmp / f"subq{q}"), "--threads", "2", "--medaka", "auto", "--job_name", "SUBQ",
+                    "--references", "WT_amp", f"--crispr_region={lo0 + 1}-{lo0 + 21}", "--sub_min_q", q])
+            Dq = _json.loads((tmp / f"subq{q}" / "longpcr_results.json").read_text())
+            got[q] = dict(zip(Dq["crispr_head"], Dq["crispr"][0]))
+        x30, x0 = float(got["30"]["Percent_substitution"]), float(got["0"]["Percent_substitution"])
+        check("short reads: a substitution needs a base of quality ≥ Q30, so sequencing errors are not reported as edits (true 5 %)",
+              3.5 <= x30 <= 7 and x0 > x30 + 5 and f"({x0:.2f}% with every base" in got["30"]["Note"], (x30, x0, got["30"]["Note"]))
+        import openpyxl as _ox
+        fq = tmp / "subq30" / "Final_Report_All_Sets"
+        rq = (fq / "LongPCR_Report.html").read_text(encoding="utf-8")
+        allq = rq + (fq / "README.txt").read_text() + (fq / "REPORT_VERSION.txt").read_text()
+        check("short reads only: the report, README and version file speak of short reads, not Nanopore or medaka",
+              not any("Nanopore" in str(c.value) for f_ in fq.rglob("*.xlsx") for w_ in _ox.load_workbook(f_) for r_ in w_ for c in r_)
+              and "Nanopore" not in allq and "medaka" not in allq and "Long-read" not in allq and "quality ≥ Q30" in rq
+              and "PCR amplicon sequencing report" in rq, [w for w in ("Nanopore", "medaka", "Long-read") if w in allq])
+        bk = _ox.load_workbook(next((fq / "SUBQ" / "S").glob("*_CRISPR_editing.xlsx")))
+        pp = [[c.value for c in r] for r in bk["Per_Position"].iter_rows()]
+        check("the per-position table says how many bases were too weak to count, and they add up",
+              pp[0][-1] == "Bases_under_Q30" and all(r[2] == sum(r[3:8]) + r[12] for r in pp[1:]), (pp[0], pp[1]))
         s3 = {r[1]: dict(zip(D3["head"], r)) for r in D3["rows"]}
         check("short reads: the consensus is the amplicon the reads cover (~489 bp WT, 4 bp shorter for the edited one), "
               "deep coverage passes 100x",
@@ -534,7 +605,7 @@ def main():
               and s3.get("CTRL", {}).get("100x_Status") == "PASS",
               {k: (v.get("Consensus_Length_bp"), v.get("100x_Status")) for k, v in s3.items()})
         rep3 = (out3 / "longpcr_report.html").read_text(encoding="utf-8")
-        check("short reads: the report says how short reads were handled", "Short-read samples" in rep3)
+        check("short reads: the report says how short reads were handled", "Short reads (Illumina / MGI, paired-end) of each sample" in rep3)
         # no reference: the amplicon is assembled from the reads
         out4 = tmp / "out4"
         (su / "WT_ref.fasta").unlink()

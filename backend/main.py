@@ -398,6 +398,7 @@ class RunParams(BaseModel):
     lpcr_pam_side:        str   = "3prime"  # 3prime = Cas9 (PAM after), 5prime = Cas12a (PAM before)
     lpcr_cut_offset:      int   = 3         # blunt cut this many bp 5' of the PAM (SpCas9)
     lpcr_window:          int   = 10        # quantification window: ± bp around the cut
+    lpcr_sub_min_q:       Optional[int] = 30       # short reads: base quality a substitution needs (0 = every base)
     lpcr_region:          str   = ""        # no guide: reference region '160-180' (1-based) or 'S1=160-180; …'
     lpcr_control:         str   = ""        # unedited control sample name(s); empty = found by name
     # --- Shotgun metagenome, marker "SHOTGUN" → shotgun_pipeline.py (back in v2.80.0) ---
@@ -1838,6 +1839,7 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                                                        else params.lpcr_cut_offset)))),
                 "--crispr_window", str(max(1, min(500, int(10 if params.lpcr_window is None
                                                            else params.lpcr_window))))]
+        cmd += ["--sub_min_q", str(max(0, min(40, int(30 if params.lpcr_sub_min_q is None else params.lpcr_sub_min_q))))]
         if (params.lpcr_guide or "").strip():
             cmd += ["--guide", params.lpcr_guide.strip()[:4000]]
         # no guide used (the customer gives the expected positions instead): the window is the region

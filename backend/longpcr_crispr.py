@@ -25,12 +25,14 @@ Used by longpcr_pipeline.py; nothing here writes outside the paths it is given.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections import Counter
 from pathlib import Path
 
 VERSION = "LPCR-CRISPR-1.0"
+WEAK_WARN = 15          # % of weak bases in the window from which the substitutions are said to be underestimated
 IUPAC = {"A": "A", "C": "C", "G": "G", "T": "T", "R": "AG", "Y": "CT", "S": "CG", "W": "AT",
          "K": "GT", "M": "AC", "B": "CGT", "D": "AGT", "H": "ACT", "V": "ACG", "N": "ACGT"}
 CIG = re.compile(r"(\d+)([MIDNSHP=X])")
@@ -223,6 +225,8 @@ class Profile:
     def __init__(self, ref: str, cut: int, window: int, lo: int | None = None, hi: int | None = None):
         n = len(ref)
         self.ref, self.cut, self.window = ref, cut, window
+        self.sub_min_q = 0        # short reads: a base under this quality is not evidence of a substitution
+        self.sub_any = 0          # reads with a substitution when every base counts, whatever its quality
         if lo is not None and hi is not None:
             # a region given by its two ends (no guide): the window IS the region, not ±W around a cut
             self.lo, self.hi = max(0, lo), min(n - 1, hi)
@@ -248,16 +252,19 @@ class Profile:
         self.pos_ins = [0] * m
         self.pos_del = [0] * m
         self.pos_cov = [0] * m
+        self.pos_low = [0] * m    # bases under sub_min_q
         self.base = [[0] * 5 for _ in range(m)]    # A C G T del
         self.alleles = Counter()
 
     # -- one read -------------------------------------------------------------
-    def add(self, pos0: int, cigar: str, seq: str):
+    def add(self, pos0: int, cigar: str, seq: str, qual: str = ""):
         """Walk the CIGAR once: collect what happens inside the window and inside the kept region,
         then commit only if the read spans the whole window (so numerator and denominator agree)."""
         ref, r0, r1 = self.ref, self.r0, self.r1
         r, q = pos0, 0
         subs, inss, dels = [], [], []
+        low = self.sub_min_q if self.sub_min_q > 0 and len(qual) == len(seq) else 0
+        weak, any_sub = {}, False                 # ref positions read by a base of low quality: read index -> ref base
         obs, dobs = [], []                        # (ref pos, base code) and deleted positions, in region
         for ln, op in CIG.findall(cigar):
             ln = int(ln)
@@ -268,8 +275,15 @@ class Profile:
                     if qp >= len(seq):
                         break
                     b = seq[qp]
+                    differs = b != "N" and ref[rp] in "ACGT" and b != ref[rp]
+                    any_sub = any_sub or (differs and self.lo <= rp <= self.hi)
+                    if low and ord(qual[qp]) - 33 < low:
+                        obs.append((rp, -2))
+                        if differs:
+                            weak[qp] = ref[rp]
+                        continue
                     obs.append((rp, "ACGT".find(b)))
-                    if b != "N" and ref[rp] in "ACGT" and b != ref[rp]:
+                    if differs:
                         subs.append(rp)
                 r += ln
                 q += ln
@@ -295,6 +309,8 @@ class Profile:
             self.pos_cov[rp - r0] += 1
             if c >= 0:
                 self.base[rp - r0][c] += 1
+            elif c == -2:
+                self.pos_low[rp - r0] += 1
         for rp in dobs:
             self.pos_cov[rp - r0] += 1
             self.pos_del[rp - r0] += 1
@@ -320,6 +336,8 @@ class Profile:
             self.del_bp[db] += 1
         if w_sub:
             self.sub += 1
+        if any_sub:
+            self.sub_any += 1
         if w_ins or w_del:
             self.indel += 1
             self.net[ib - db] += 1
@@ -329,6 +347,8 @@ class Profile:
             self.unmod += 1
         self.only["deletion" if w_del else "insertion" if w_ins else
                    "substitution" if w_sub else "unmodified"] += 1
+        if weak:                                  # shown as the wild-type base: one sequencing error is not an allele
+            seq = "".join(weak.get(i, c) for i, c in enumerate(seq))
         self.alleles[self._allele(pos0, cigar, seq)] += 1
 
     def _allele(self, pos0: int, cigar: str, seq: str) -> str:
@@ -359,12 +379,17 @@ class Profile:
     def pct(self, x: int) -> float:
         return round(100.0 * x / self.spanning, 2) if self.spanning else 0.0
 
+    def _weak_share(self) -> float:
+        """% of the bases in the window that are under sub_min_q: a read is not judged at those."""
+        a, b = self.lo - self.r0, self.hi + 1 - self.r0
+        return round(100.0 * sum(self.pos_low[a:b]) / max(1, sum(self.pos_cov[a:b])), 1)
+
     def allele_type(self, a: str, wt: str) -> str:
         if "-" in a:
             return "deletion"
         if any(c.islower() for c in a):
             return "insertion"
-        if len(a) == len(wt) and all(x == y or y not in "ACGT" for x, y in zip(a, wt)):
+        if len(a) == len(wt) and all(x == y or x not in "ACGT" or y not in "ACGT" for x, y in zip(a, wt)):
             return "unmodified"
         return "substitution"
 
@@ -390,13 +415,14 @@ class Profile:
             "ins_size": sorted(self.ins_bp.items()), "del_size": sorted(self.del_bp.items()),
             "net_size": sorted(self.net.items()),
             "pos_sub": self.pos_sub, "pos_ins": self.pos_ins, "pos_del": self.pos_del,
-            "pos_cov": self.pos_cov, "base": self.base, "alleles": al,
+            "pct_weak_bases": self._weak_share(), "sub_min_q": self.sub_min_q, "pct_substitution_any": self.pct(self.sub_any),
+            "pos_cov": self.pos_cov, "pos_low": self.pos_low, "base": self.base, "alleles": al,
         }
 
 
 def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, window: int,
                   threads: int, logf: Path, minimap2, preset: str = "map-ont",
-                  min_mapq: int = 1, lo: int | None = None, hi: int | None = None) -> Profile | None:
+                  min_mapq: int = 1, lo: int | None = None, hi: int | None = None, sub_min_q: int = 0) -> Profile | None:
     """minimap2 straight into the classifier (no SAM on disk). reads: path or list of paths (read 1 and
     read 2 of paired short reads with preset 'sr': minimap2 pairs them, and a fragment whose both mates
     span the window is counted once)."""
@@ -404,6 +430,7 @@ def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, wi
     cmd = [str(minimap2.path), "-ax", preset, "-t", str(threads), "--secondary=no", str(ref_fa)] + \
           [str(q) for q in qs]
     P = Profile(ref_seq, cut, window, lo, hi)
+    P.sub_min_q = max(0, int(sub_min_q or 0))
     counted = set()
     logf.parent.mkdir(parents=True, exist_ok=True)
     with open(logf, "a") as lf:
@@ -426,7 +453,7 @@ def profile_reads(ref_fa: Path, ref_name: str, ref_seq: str, reads, cut: int, wi
             if flag & 1 and f[0] in counted:          # paired reads: one DNA fragment is counted once
                 continue
             before = P.spanning
-            P.add(int(f[3]) - 1, f[5], f[9].upper())
+            P.add(int(f[3]) - 1, f[5], f[9].upper(), f[10] if len(f) > 10 else "")
             if flag & 1 and P.spanning > before:
                 counted.add(f[0])
         rc_ = p.wait()
@@ -489,6 +516,20 @@ def _label(r: dict, many_sets: bool) -> str:
     return (f"{r.get('set')} · " if many_sets and r.get("set") else "") + str(r.get("sample", ""))
 
 
+def _short_labels(names: list, width: int = 38) -> list:
+    """Names that fit beside the bars: what all of them start with goes first, then the end."""
+    long_ = [n for n in names if len(n) > width]
+    if not long_:
+        return names
+    pre = os.path.commonprefix(long_) if len(set(long_)) > 1 else ""
+    k = max(pre.rfind(c) for c in "_- ·") + 1
+    out = [n if len(n) <= width else (n[k:] or n) for n in names]
+    out = [n if len(n) <= width else n[:width - 1] + "…" for n in out]
+    if len(set(out)) < len(set(names)):             # the end is what tells them apart
+        out = [n if len(n) <= width else n[:10] + "…" + n[-(width - 11):] for n in names]
+    return out
+
+
 def svg_stacked(rows: list, w: int = 720, corrected: bool = False) -> str:
     """One bar per sample: each read in one class only (deletion > insertion > substitution >
     unmodified), so the bar is exactly 100 %."""
@@ -496,7 +537,7 @@ def svg_stacked(rows: list, w: int = 720, corrected: bool = False) -> str:
         return ""
     pre = "corrected_pct_only_" if corrected else "pct_only_"
     many = len({r.get("set") for r in rows}) > 1
-    lab = [_label(r, many) for r in rows]
+    lab = _short_labels([_label(r, many) for r in rows])
     lw = min(230, max(70, int(max(len(x) for x in lab) * 5.8) + 10))
     rh, pt, pr = 22, 34, 66
     h = pt + rh * len(rows) + 46
@@ -580,7 +621,11 @@ def svg_positions(res: dict, w: int = 720, h: int = 210) -> str:
     pl, pr, pt, pb = 42, 10, 26, 38
     W, H = w - pl - pr, h - pt - pb
     xs = W / max(1, n)
-    series = [("deletion", res["pos_del"]), ("insertion", res["pos_ins"]), ("substitution", res["pos_sub"])]
+    low, cov = res.get("pos_low") or [0] * n, res.get("pos_cov") or [sp] * n
+    subs = res["pos_sub"]
+    if res.get("sub_min_q"):                        # of the bases that were judged, as in the per-position table
+        subs = [v * sp / max(1, c - w_) for v, c, w_ in zip(subs, cov, low)]
+    series = [("deletion", res["pos_del"]), ("insertion", res["pos_ins"]), ("substitution", subs)]
     mx = max([100.0 * v / sp for _k, arr in series for v in arr] + [1.0])
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
          f'font-family="DejaVu Sans" font-size="8"><rect width="{w}" height="{h}" fill="#fff"/>',
@@ -693,6 +738,12 @@ def note_of(r: dict) -> str:
     if r.get("reads_supplementary"):
         out.append(f"{r['reads_supplementary']} supplementary alignment(s): reads split by a large "
                    "deletion or rearrangement are not classified")
+    if r.get("sub_min_q"):
+        out.append(f"substitutions counted at bases of quality ≥ Q{r['sub_min_q']} "
+                   f"({r.get('pct_substitution_any', 0):.2f}% with every base, where sequencing errors count too)")
+        if r.get("pct_weak_bases", 0) >= WEAK_WARN:
+            out.append(f"{r['pct_weak_bases']:g}% of the bases in the window are under Q{r['sub_min_q']} and were not judged: a real "
+                       "substitution is underestimated here — a lower quality limit counts more of them")
     g = r.get("guide") or {}
     if g.get("hits", 1) > 1:
         out.append(f"the guide is in the wild type {g['hits']} times (also before position(s) "
@@ -729,6 +780,9 @@ def position_rows(r: dict) -> list:
     The percentages are of the reads that cover that position."""
     out = [["Position", "Reference_base", "Reads", "A", "C", "G", "T", "Deletion", "Insertion_before",
             "Percent_substitution", "Percent_deletion", "Percent_insertion"]]
+    low = (r.get("pos_low") or []) if r.get("sub_min_q") else []
+    if low:
+        out[0].append(f"Bases_under_Q{r['sub_min_q']}")
     off = r.get("pos_start", 0)
     ref = r.get("ref") or ""
     for i, b in enumerate(r.get("base") or []):
@@ -737,9 +791,9 @@ def position_rows(r: dict) -> list:
             continue
         out.append([off + i + 1, ref[off + i:off + i + 1], cov, b[0], b[1], b[2], b[3], b[4],
                     r["pos_ins"][i],
-                    round(100.0 * r["pos_sub"][i] / cov, 3),
+                    round(100.0 * r["pos_sub"][i] / max(1, cov - (low[i] if low else 0)), 3),
                     round(100.0 * r["pos_del"][i] / cov, 3),
-                    round(100.0 * r["pos_ins"][i] / cov, 3)])
+                    round(100.0 * r["pos_ins"][i] / cov, 3)] + ([low[i]] if low else []))
     return out
 
 
@@ -750,7 +804,7 @@ def allele_rows(r: dict) -> list:
     return out
 
 
-def defs(cut_offset: int = 3, pam_side: str = "3prime") -> list:
+def defs(cut_offset: int = 3, pam_side: str = "3prime", short: bool = False, sub_min_q: int = 0) -> list:
     side = "5\u2032 of the PAM" if str(pam_side).startswith("3") else "into the protospacer from the PAM"
     return [
         ["Term", "Meaning"],
@@ -773,9 +827,15 @@ def defs(cut_offset: int = 3, pam_side: str = "3prime") -> list:
         ["Corrected %", "The control (unedited) sample's value subtracted; never below 0."],
         ["Cut position", f"Reference position the cut falls before: {cut_offset} bp {side}."],
         ["Per position", "Counts at each reference position around the cut; the percentages there are "
-                         "of the reads covering that position."],
+                         "of the reads covering that position"
+                         + (" (substitutions: of the bases of enough quality)." if sub_min_q else ".")],
         ["Allele", "The window as the read reads it: '-' = deleted base, lower case = inserted bases."],
-        ["Note", "Nanopore reads carry 1-5 % base error, so a raw % substitution of a few per cent is "
+        ["Note", ("Short reads carry a base error now and then, mostly at bases of low quality: over a window of 20 "
+                  "bases that alone gives a few per cent of reads with a 'substitution'. "
+                  + (f"Substitutions are therefore counted at bases of quality ≥ Q{sub_min_q} only; a mismatch under it is "
+                     "taken as the wild-type base. The Note column gives the value with every base. " if sub_min_q else "")
+                  + "What is left can still be error; the indel numbers are far more robust.") if short else
+                 "Nanopore reads carry 1-5 % base error, so a raw % substitution of a few per cent is "
                  "sequencing error, not editing; read the control-corrected value, and the indel "
                  "numbers, which are far more robust."],
     ]

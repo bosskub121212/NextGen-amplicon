@@ -3376,6 +3376,8 @@ svg.pm{overflow:visible}
       if(!p.lpcr_guide && p.lpcr_region) row("CRISPR/Cas editing", "no guide · region " + p.lpcr_region
                                  + " of the wild type (1-based, both ends included)"
                                  + (p.lpcr_control ? " · control " + p.lpcr_control : ""));
+      if((p.lpcr_guide || p.lpcr_region) && p.lpcr_sub_min_q != null && p.lpcr_read_type !== "ont")
+        row("Substitutions (short reads)", p.lpcr_sub_min_q ? "bases of quality \u2265 Q" + p.lpcr_sub_min_q : "every base");
       if(p.lpcr_guide) row("CRISPR/Cas editing", "guide " + p.lpcr_guide + " · PAM " + (p.lpcr_pam || "NGG")
                                  + " " + (p.lpcr_pam_side === "5prime" ? "before" : "after") + " the protospacer"
                                  + " · cut " + (p.lpcr_cut_offset == null ? 3 : p.lpcr_cut_offset) + " bp from the PAM end · window \u00b1"
@@ -10876,9 +10878,14 @@ svg.pm{overflow:visible}
      again with one — or, since v2.85.3, with a region — short of starting a new job. The same fields
      as a step card here, with the job's keys, so seedFields / readFields handle them like any other. */
   function lpcrCrisprStep(){
-    return {n: "C", title: "CRISPR/Cas editing",
+    return {n: "C", title: "Wild type and CRISPR/Cas editing",
             why: "a guide gives the cut site; without one, a region of the wild type",
             fields: [
+              ["lpcr_variant_mode", "Report variants against", "select", "consensus",
+               [["consensus", "the sample's own consensus"], ["reference", "the reference / wild type"], ["both", "both"]],
+               "The SNP / insertion / deletion tables. The CRISPR analysis is always against the wild type."],
+              ["lpcr_read_type", "Reads", "select", "auto",
+               [["auto", "auto \u2014 short reads when they are under 400 bp"], ["ont", "Oxford Nanopore"], ["short", "Illumina / MGI short reads (R1 + R2)"]]],
               ["lpcr_references", "Reference / wild-type (WT) sequence", "area", "",
                "Paste the unedited PCR product here (bases or FASTA), or give an NCBI accession. A FASTA uploaded with the reads is used without it."],
               ["lpcr_guide", "Guide (protospacer, 20 nt)", "mono", "",
@@ -10890,6 +10897,8 @@ svg.pm{overflow:visible}
                [["3prime", "after the protospacer (Cas9)"], ["5prime", "before the protospacer (Cas12a / Cpf1)"]]],
               ["lpcr_cut_offset", "Cut: bp from the PAM end (guide only)", "int", "3", ""],
               ["lpcr_window", "Window \u00b1 bp around the cut (guide only)", "int", "10", ""],
+              ["lpcr_sub_min_q", "Substitutions: base quality \u2265 Q (short reads)", "int", "30",
+               "A mismatch at a weaker base is taken as a sequencing error. 0 counts every base."],
               ["lpcr_control", "Unedited control sample", "mono", "",
                "Its background is subtracted from the others. Empty: a sample named WT / control / unedited."]
             ]};
@@ -12208,6 +12217,8 @@ svg.pm{overflow:visible}
           + '<span class="note">SpCas9 cuts 3 bp 5\u2032 of the PAM; Cas12a about 18 bp into the protospacer from the PAM.</span></div>'
         + '<div class="f"><label for="lpWin">Quantification window (\u00b1 bp)</label><input type="number" id="lpWin" value="10" min="1" max="500" step="1">'
           + '<span class="note">Only insertions, deletions and substitutions inside this window around the cut are counted (CRISPResso uses \u00b110 too).</span></div>'
+        + '<div class="f"><label for="lpSubQ">Substitutions: base quality \u2265 Q</label><input type="number" id="lpSubQ" value="30" min="0" max="40" step="1">'
+          + '<span class="note">Short reads only: a mismatch at a weaker base is taken as a sequencing error. 0 counts every base.</span></div>'
         + '<div class="f"><label for="lpCtrl">Unedited control sample</label><input type="text" id="lpCtrl" class="mono" placeholder="WT, or NP25011">'
           + '<span class="note">Nanopore reads carry base error, so the report also gives the values with this sample subtracted. Empty: a sample named WT / control / unedited is used if there is one.</span></div></div></div>'
       + '<div class="panel adv" data-wz="settings"><button class="advhdr" id="advBtn" aria-expanded="true" aria-controls="lpBody">'
@@ -12328,7 +12339,9 @@ svg.pm{overflow:visible}
              lpcr_pam_side: document.getElementById("lpSide").value,
              lpcr_cut_offset: parseInt(document.getElementById("lpCut").value, 10),
              lpcr_window: parseInt(document.getElementById("lpWin").value, 10),
+             lpcr_sub_min_q: parseInt(document.getElementById("lpSubQ").value, 10),
              lpcr_control: (document.getElementById("lpCtrl").value || "").trim()};
+    if(!isFinite(p.lpcr_sub_min_q)) p.lpcr_sub_min_q = 30;
     if(!isFinite(p.lpcr_cut_offset)) p.lpcr_cut_offset = 3;
     if(!isFinite(p.lpcr_window)) p.lpcr_window = 10;
     Array.prototype.forEach.call(document.querySelectorAll("#lpBody [data-k]"), function(el){
@@ -14644,7 +14657,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.8";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.9";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

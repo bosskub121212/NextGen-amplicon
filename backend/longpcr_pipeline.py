@@ -780,10 +780,15 @@ def call_variants(P: Pile, chrom: str, th: dict, offset: int = 0) -> tuple:
                 continue
             both = fw > 0 and rv > 0
             bal = min(fw, rv) / cnt
+            # near the end of an amplicon most reads run one way: an allele is biased when it is so against the
+            # reads that cover the position, not against an even split
+            weak = 0 if fw <= rv else 1
+            share = (sum(P.b[weak][i]) + P.dcov[weak][i]) / dep
             flags = []
             if typ != "SNP" and hp >= th["hp_max"]:
-                flags.append(f"homopolymer {hp} — typical Nanopore indel error")
-            if bal < th.get("min_strand", 0.15):
+                flags.append(f"homopolymer {hp} — typical indel error")
+            if bal < th.get("min_strand", 0.15) and (
+                    share < 0.02 or bal < 0.5 * share or min(fw, rv) < 3):      # one or two reads are no second strand
                 flags.append(f"strand bias ({fw} fwd / {rv} rev)")
             row = {"CHROM": chrom, "POS": pos + offset, "TYPE": typ, "REF": r, "ALT": a, "DEPTH": dep,
                    "ALT_COUNT": cnt, "ALT_AF": round(af, 4), "ALT_FWD": fw, "ALT_REV": rv,
@@ -980,15 +985,15 @@ def defs_variants(th):
             ["ALT_COUNT / ALT_AF", "Reads with the ALT allele / their share of DEPTH."],
             ["ALT_FWD / ALT_REV", "ALT reads on the forward / reverse strand."],
             ["BOTH_ORIENTATIONS", "ALT seen on both strands (required for high-confidence indels)."],
-            ["HOMOPOLYMER", "Length of the homopolymer run at an indel; Nanopore indel errors concentrate in runs."],
+            ["HOMOPOLYMER", "Length of the homopolymer run at an indel; indel errors concentrate in runs."],
             ["EVIDENCE", "Allele counts at the position."],
             ["FLAG", "Why an allele is not high-confidence (e.g. homopolymer)."],
             ["HighConf_Alleles", f"Depth ≥ {th['min_depth']}x, ALT ≥ {th['min_alt']} reads, ALT_AF ≥ {th['min_af']:.0%}, and the "
-                                 f"smaller strand carries ≥ {th.get('min_strand', 0.15):.0%} of the ALT reads; INS/DEL also "
+                                 f"smaller strand carries ≥ {th.get('min_strand', 0.15):.0%} of the ALT reads (or half its share of the depth there); INS/DEL also "
                                  f"ALT_AF ≥ {th['indel_min_af']:.0%} and homopolymer < {th['hp_max']}. Insertions / deletions "
                                  "of nearly the same length at a position are one event."],
             ["Minor_Alleles", f"ALT ≥ {th['minor_alt']} reads and ALT_AF ≥ {th.get('minor_min_af', 0.01):.0%}: sensitive, "
-                              "includes Nanopore noise."],
+                              "includes sequencing noise."],
             ["Mutations", "Reference mode: high-confidence differences from the reference with ALT_AF ≥ 50 % — "
                           "the sample's sequence differs there."],
             ["Minor_vs_reference", "Reference mode: lower-frequency differences from the reference (mixtures / noise)."]]
@@ -1102,14 +1107,18 @@ def crispr_sample(S: str, sm: dict, res: dict, a, refs: list, pins: dict, sw: Pa
     rfa = sw / f"{safe(S)}_wt.fa"
     write_fasta(rfa, [(wname, wseq)])
     P = LC.profile_reads(rfa, wname, wseq, sm["files"], gi["cut"], a.crispr_window, a.threads, logf, mm,
-                         preset=sm.get("preset", "map-ont"), lo=gi.get("lo"), hi=gi.get("hi"))
+                         preset=sm.get("preset", "map-ont"), lo=gi.get("lo"), hi=gi.get("hi"),
+                         sub_min_q=a.sub_min_q if sm.get("preset") == "sr" else 0)
     if P is None:
         return {"sample": S, "set": res["set"], "target": wname, "error": "minimap2 failed"}
     out = P.result(dict(gi, guide=guide))
-    out.update(sample=S, set=res["set"], target=wname, reference=wname, ref=wseq)
+    out.update(sample=S, set=res["set"], target=wname, reference=wname, ref=wseq, short=sm.get("preset") == "sr")
     if out["reads_spanning"] < 100:
         out["note"] = (f"only {out['reads_spanning']} read(s) span the window — the percentages are "
                        "indicative")
+    if out.get("sub_min_q") and out.get("pct_weak_bases", 0) >= LC.WEAK_WARN:
+        warn(f"[{S}] {out['pct_weak_bases']:g}% of the bases in the window are under Q{out['sub_min_q']} and were not judged — "
+             "a real substitution is underestimated; a lower quality limit counts more of them")
     if gi.get("mode") == "region":
         log(f"  [{S}] CRISPR: region {wname}:{gi['region'][0]}-{gi['region'][1]} (no guide), "
             f"{out['reads_spanning']} reads span it — {out['pct_indel']:.2f}% indel, "
@@ -1161,7 +1170,8 @@ def write_crispr_files(tgt: Path, S: str, c: dict, a=None) -> None:
     tgt.mkdir(parents=True, exist_ok=True)
     pos = LC.position_rows(c)
     alle = LC.allele_rows(c)
-    df = LC.defs(getattr(a, "cut_offset", 3), getattr(a, "pam_side", "3prime"))
+    df = LC.defs(getattr(a, "cut_offset", 3), getattr(a, "pam_side", "3prime"),
+                 bool(c.get("short")), c.get("sub_min_q", 0))
     sp = c.get("reads_spanning") or 1
     ind = [[k, v, round(100.0 * v / sp, 3)] for k, v in c.get("net_size", []) if k != 0]
     write_xlsx(tgt / f"{safe(S)}_CRISPR_editing.xlsx", [
@@ -1454,6 +1464,14 @@ def process_sample(st: dict, sm: dict, a, work: Path, out: Path, refs: list, pin
 
 
 # ── delivery (V10.4 layout) ──────────────────────────────────────────────────
+def all_short(results: list, a=None) -> bool:
+    """Every sample was short reads: nothing in the delivery may speak of Nanopore reads then."""
+    if getattr(a, "read_type", "") == "short":
+        return True
+    kinds = [str(r.get("read_type", "")) for r in results if r.get("read_type")]
+    return bool(kinds) and all(k.startswith("Short") for k in kinds)
+
+
 README = """LONG-LENGTH PCR SEQUENCING (Oxford Nanopore) - RESULT GUIDE
 =========================================================
 NextGen-Amplicon {ver} · {date}
@@ -1596,7 +1614,10 @@ def write_summary(p: Path, results: list, a, th: dict):
     cr = [r["crispr"] for r in results if r.get("crispr") and not r["crispr"].get("error")]
     if cr:
         sheets.append(("CRISPR_Editing", LC.SUMMARY_COLS, [LC.summary_row(c) for c in cr]))
-        df = LC.defs(getattr(a, "cut_offset", 3), getattr(a, "pam_side", "3prime"))
+        df = LC.defs(getattr(a, "cut_offset", 3), getattr(a, "pam_side", "3prime"),
+                     all(c.get("short") for c in cr), max(c.get("sub_min_q", 0) for c in cr))
+        if any(c.get("short") for c in cr) and not all(c.get("short") for c in cr):
+            df = df + [["Note (short reads)", LC.defs(short=True, sub_min_q=max(c.get("sub_min_q", 0) for c in cr))[-1][1]]]
         sheets.append(("CRISPR_Definitions", df[0], df[1:]))
     sheets.append(("Definitions", ["Item", "Definition"], defs_summary(th)))
     write_xlsx(p, sheets)
@@ -1605,20 +1626,32 @@ def write_summary(p: Path, results: list, a, th: dict):
 def html_report(results: list, a, th: dict, job: str) -> str:
     e = html.escape
     head, rows, qc = summary_rows(results, a)
+    short = all_short(results, a)
     css = ("body{font-family:Sarabun,Arial,sans-serif;font-size:10pt;color:#1d2433;margin:18mm}"
            "h1{font-size:17pt;color:#0f5f63}h2{font-size:13pt;color:#0f5f63;border-bottom:1px solid #cfe0e1}"
            "table{border-collapse:collapse;width:100%;margin:6px 0 12px;font-size:8.6pt}"
-           "th,td{border:1px solid #cfd8dc;padding:3px 5px;text-align:left}th{background:#e8f1f2}"
-           ".pass{color:#0a7d34;font-weight:700}.fail{color:#b42318;font-weight:700}.m{color:#5b6475}")
+           "th,td{border:1px solid #cfd8dc;padding:3px 5px;text-align:left}.w{overflow-wrap:anywhere}th{background:#e8f1f2}"
+           ".pass{color:#0a7d34;font-weight:700}.fail{color:#b42318;font-weight:700}.m{color:#5b6475}"
+           "svg{max-width:100%;height:auto;display:block;margin:0 0 8px}ul.m{padding-left:16px}"
+           # the page has margins of its own: with the body's on top of them the tables and figures ran off the paper
+           "@media print{body{margin:0}table{font-size:7.2pt}th,td{padding:2px 3px}h1,h2,h3{break-after:avoid}"
+           "tr,svg{break-inside:avoid}}")
     o = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{e(job)}</title><style>{css}</style></head><body>",
-         f"<h1>Long-read PCR sequencing report</h1><p class='m'>{e(job)} · NextGen-Amplicon {VERSION} · "
+         f"<h1>{'PCR amplicon' if short else 'Long-read PCR'} sequencing report</h1><p class='m'>{e(job)} · NextGen-Amplicon {VERSION} · "
          f"{datetime.now():%d %B %Y}</p>",
-         "<h2>1. Methods</h2><p>Oxford Nanopore reads of each sample were grouped by PCR target from the read-length "
-         "peak near the wet-lab product size; the target consensus was built from the best-quality read at the peak "
-         "and refined by pileup majority (minimap2)"
-         + (", then polished with medaka" if a.medaka != "off" else "") + ". All raw reads were remapped to the "
-         f"consensus for depth; {th['depth']:g}x status is the mean depth. Sequence groups: vsearch clusters "
-         f"({a.group_id:.2f} identity) with ≥ {a.group_min_frac:.0%} of the reads. Variants (SNP, INS, DEL) were "
+         "<h2>1. Methods</h2><p>"
+         + ("Short reads (Illumina / MGI, paired-end) of each sample were mapped with minimap2 (-x sr), read 1 and read 2 "
+            "taken as one sample. The amplicon is the region of the wild-type reference the reads cover (or, without a "
+            "reference, the amplicon assembled from the reads), and the sample's consensus is the read pileup majority on "
+            f"it. All reads were remapped to the consensus for depth; {th['depth']:g}x status is the mean depth. "
+            if short else
+            "Oxford Nanopore reads of each sample were grouped by PCR target from the read-length "
+            "peak near the wet-lab product size; the target consensus was built from the best-quality read at the peak "
+            "and refined by pileup majority (minimap2)"
+            + (", then polished with medaka" if a.medaka != "off" else "") + ". All raw reads were remapped to the "
+            f"consensus for depth; {th['depth']:g}x status is the mean depth. Sequence groups: vsearch clusters "
+            f"({a.group_id:.2f} identity) with ≥ {a.group_min_frac:.0%} of the reads. ")
+         + "Variants (SNP, INS, DEL) were "
          f"counted from the alignments: high-confidence at depth ≥ {th['min_depth']}x, ALT ≥ {th['min_alt']} reads, "
          f"ALT_AF ≥ {th['min_af']:.0%}; indels also on both strands, ALT_AF ≥ {th['indel_min_af']:.0%} and outside "
          f"homopolymer runs ≥ {th['hp_max']}."
@@ -1628,26 +1661,35 @@ def html_report(results: list, a, th: dict, job: str) -> str:
                     "reference sequence(s) given."}[a.variant_mode] + "</p>",
          "<h2>2. Summary</h2><table><tr>" + "".join(f"<th>{e(h)}</th>" for h in head) + "</tr>"]
     shorts = [r["sample"] for r in results if str(r.get("read_type", "")).startswith("Short")]
-    if shorts:
+    if shorts and not short:
         o.insert(len(o) - 1, "<p><b>Short-read samples</b> (" + e(", ".join(shorts)) + "): Illumina / MGI reads, read 1 and "
                  "read 2 taken as one sample. With no full-length reads to group, the amplicon is the region of the "
                  "wild-type reference the reads cover (or, without a reference, the amplicon assembled from the "
                  "reads); the sample's consensus is the read pileup majority on it, and every alignment used "
                  "minimap2 -x sr. In the CRISPR analysis a DNA fragment whose two reads both span the window is "
                  "counted once.</p>")
+    # columns that say nothing are left out of the page (the workbook has them all), and long names may wrap
+    same = {h: str(rows[0][i]) for i, h in enumerate(head) if h in ("Set", "Target", "Reference") and rows
+            and len({r[i] for r in rows}) == 1}
+    keep = [i for i, h in enumerate(head) if h not in same and not (h == "Expected_Target_bp" and not any(r[i] for r in rows))]
+    wrap = lambda x: e(str(x)).replace("_", "_<wbr>")
+    head, rows = [head[i] for i in keep], [[r[i] for i in keep] for r in rows]
+    o[-1] = "<h2>2. Summary</h2>" + ("<p class='m'>" + " · ".join(f"{h}: {e(v)}" for h, v in same.items() if v) + "</p>"
+                                     if any(same.values()) else "") + "<table><tr>" + "".join(f"<th>{wrap(h)}</th>" for h in head) + "</tr>"
     for r in rows:
         cells = []
         for h, v in zip(head, r):
             v = f"{v:,.1f}" if isinstance(v, float) else v
-            cls = " class='pass'" if v == "PASS" else " class='fail'" if v == "NOT PASS" else ""
-            cells.append(f"<td{cls}>{e(str(v))}</td>")
+            cls = (" class='pass'" if v == "PASS" else " class='fail'" if v == "NOT PASS" else
+                   " class='w'" if h in ("Sample", "Reference", "QC_Note", "Set") else "")
+            cells.append(f"<td{cls}>{wrap(v)}</td>")
         o.append("<tr>" + "".join(cells) + "</tr>")
     o.append("</table>")
     if qc:
         o.append("<h2>3. QC review</h2><table><tr><th>Set</th><th>Sample</th><th>Target</th><th>Status</th>"
                  "<th>Flag</th><th>Detail</th></tr>" + "".join(
-                     "<tr>" + "".join(f"<td>{e(str(x))}</td>" for x in q) + "</tr>" for q in qc) + "</table>")
-    sec = 4
+                     "<tr>" + "".join(f"<td class='w'>{wrap(x)}</td>" for x in q) + "</tr>" for q in qc) + "</table>")
+    sec = 4 if qc else 3
     if a.variant_mode in ("reference", "both"):
         o.append(f"<h2>{sec}. Mutations against the reference</h2>")
         sec += 1
@@ -1675,9 +1717,12 @@ def html_report(results: list, a, th: dict, job: str) -> str:
             for t in r["targets"]:
                 c = t.get("n_types") or Counter(x["TYPE"] for x in t.get("high", []))
                 nm = t.get("n_minor", len(t.get("minor", [])))
-                o.append(f"<tr><td>{e(r['sample'])}</td><td>{e(t['target'])}</td><td>{c.get('SNP', 0)}</td>"
+                o.append(f"<tr><td class='w'>{wrap(r['sample'])}</td><td>{e(t['target'])}</td><td>{c.get('SNP', 0)}</td>"
                          f"<td>{c.get('INS', 0)}</td><td>{c.get('DEL', 0)}</td><td>{nm}</td></tr>")
         o.append("</table>")
+        if any(r.get("crispr") and not r["crispr"].get("error") for r in results):
+            o.append("<p class='m'>This table compares each sample with itself: a change that most of its reads carry is in "
+                     "its consensus and is not listed here. The comparison with the wild type is the next section.</p>")
         sec += 1
     cr = [r["crispr"] for r in results if r.get("crispr")]
     ok = [c for c in cr if not c.get("error")]
@@ -1707,31 +1752,41 @@ def html_report(results: list, a, th: dict, job: str) -> str:
                  "the table a read with more than one kind of event is counted in each, so the columns can "
                  "add up to more than 100 %; in the figures each read is drawn in one class only "
                  "(deletion before insertion before substitution), so a bar is exactly 100 %. Every "
-                 "percentage is of the reads that span the window.</p>")
+                 "percentage is of the reads that span the window."
+                 + (" A DNA fragment whose two reads both span the window is counted once." if short else "")
+                 + "".join(f" In the short-read samples a substitution is counted only at a base of quality ≥ Q{q} (an "
+                           f"expected error of 1 in {round(10 ** (q / 10)):,} or less); a mismatch at a weaker base is taken as a "
+                           "sequencing error. The value with every base is in the notes under the table."
+                           for q in sorted({c["sub_min_q"] for c in ok if c.get("sub_min_q")})) + "</p>")
         if ok:
             o.append(LC.svg_stacked(ok))
             edited = [c for c in ok if not c.get("is_control") and c.get("control_sample")]
             if edited:
-                o.append("<p class='m'>Nanopore reads carry base-calling error, so part of the raw percentage "
+                o.append(f"<p class='m'>{'Reads' if short else 'Nanopore reads'} carry base-calling error, so part of the raw percentage "
                          "is not editing. The next figure subtracts the unedited control sample.</p>")
                 o.append(LC.svg_stacked(edited, corrected=True))
             any_region = any(c.get("mode") == "region" for c in ok)
-            o.append("<table><tr><th>Sample</th><th>Wild type</th>"
+            many_wt = len({c.get("reference", "") for c in ok}) > 1
+            if not many_wt:
+                o.append(f"<p class='m'>Wild type: {e(str(ok[0].get('reference', '')))}</p>")
+            o.append("<table><tr><th>Sample</th>" + ("<th>Wild type</th>" if many_wt else "")
                      + ("<th>Cut / region</th>" if any_region else "<th>Cut</th>") + "<th>Reads aligned</th>"
                      "<th>Reads in window</th><th>% insertion</th><th>% deletion</th><th>% substitution</th>"
-                     "<th>% indel</th><th>% unmodified</th><th>Control-corrected % indel</th><th>Note</th></tr>")
+                     "<th>% indel</th><th>% unmodified</th><th>Control-corrected % indel</th></tr>")
             dash = "\u2014"
             for c in ok:
-                o.append(f"<tr><td>{e(c['sample'])}" + (" <span class='m'>(control)</span>" if c.get("is_control") else "")
-                         + f"</td><td>{e(str(c.get('reference', '')))}</td>"
+                o.append(f"<tr><td class='w'>{wrap(c['sample'])}" + (" <span class='m'>(control)</span>" if c.get("is_control") else "")
+                         + "</td>" + (f"<td>{wrap(c.get('reference', ''))}</td>" if many_wt else "")
                          + f"<td>{LC.window_label(c) if c.get('mode') == 'region' else c['cut'] + 1}</td>"
                          f"<td>{c['reads_aligned']:,}</td><td>{c['reads_spanning']:,}</td>"
                          f"<td>{c['pct_insertion']:.2f}</td>"
                          f"<td>{c['pct_deletion']:.2f}</td><td>{c['pct_substitution']:.2f}</td>"
                          f"<td>{c['pct_indel']:.2f}</td><td>{c['pct_unmodified']:.2f}</td>"
-                         f"<td>{c.get('corrected_pct_indel', dash)}</td>"
-                         f"<td class='m'>{e(LC.note_of(c))}</td></tr>")
+                         f"<td>{c.get('corrected_pct_indel', dash)}</td></tr>")
             o.append("</table>")
+            notes = [(c["sample"], LC.note_of(c)) for c in ok if LC.note_of(c)]
+            if notes:
+                o.append("<p class='m'>Notes</p><ul class='m'>" + "".join(f"<li><b>{wrap(s)}</b>: {e(n)}</li>" for s, n in notes) + "</ul>")
             for c in ok:
                 g = c.get("guide") or {}
                 if c.get("mode") == "region":
@@ -1757,7 +1812,7 @@ def html_report(results: list, a, th: dict, job: str) -> str:
             if c.get("error"):
                 o.append(f"<p class='fail'>{e(c['sample'])}: the CRISPR analysis was not done — {e(c['error'])}</p>")
     o.append("<p class='m'>REF in consensus mode is the sample's own consensus base, not an external wild type. "
-             "Minor alleles include Nanopore noise; indels in homopolymer runs are flagged.</p></body></html>")
+             f"Minor alleles include {'sequencing' if short else 'Nanopore'} noise; indels in homopolymer runs are flagged.</p></body></html>")
     return "".join(o)
 
 
@@ -1775,6 +1830,8 @@ def main(argv=None) -> int:
     ap.add_argument("--references", default="", help="accessions: 'ACC, ACC' or 'Sample=ACC; …'; a reference FASTA "
                     "in the upload (file name with 'ref') is used too")
     ap.add_argument("--medaka", default="auto", choices=["auto", "on", "off"])
+    ap.add_argument("--sub_min_q", type=int, default=30, help="short reads: base quality a substitution needs to be "
+                    "counted in the CRISPR analysis (0 = every base)")
     ap.add_argument("--min_depth", type=int, default=20)
     ap.add_argument("--min_alt", type=int, default=5)
     ap.add_argument("--min_af", type=float, default=0.10)
@@ -1927,8 +1984,9 @@ def main(argv=None) -> int:
                 warn(f"CRISPR control {c} has no editing result (no guide or region for it) — "
                      "nothing was subtracted from the other samples")
         if not ctrl:
-            warn("CRISPR: no unedited control sample — the raw percentages are reported as they are; "
-                 "Nanopore sequencing error is not subtracted")
+            warn("CRISPR: no unedited control sample — the percentages are reported as they are; "
+                 + ("read the substitutions with that in mind; the indels are robust" if all_short(results, a) else
+                    "Nanopore sequencing error is not subtracted"))
         for d in LC.apply_control(crows, ctrl):
             warn(f"more than one control for {d} — the first is the background")
         for r in results:
@@ -1942,7 +2000,7 @@ def main(argv=None) -> int:
             c["fig_positions"] = LC.svg_positions(c)
             c["fig_nucleotides"] = LC.svg_nucleotides(c)
             c["fig_indel"] = LC.svg_hist(c)
-            for big in ("pos_sub", "pos_ins", "pos_del", "pos_cov", "base", "ref"):
+            for big in ("pos_sub", "pos_ins", "pos_del", "pos_cov", "pos_low", "base", "ref"):
                 c.pop(big, None)
     progress(92, "Summary workbooks, report and delivery folder")
     for st in sets:
@@ -1952,16 +2010,26 @@ def main(argv=None) -> int:
     write_summary(delivery / f"LongPCR_Final_Summary_{thr}x.xlsx", results, a, th)
     rd = README.format(ver=VERSION, date=datetime.now().strftime("%Y-%m-%d"), thr=thr, md=a.min_depth,
                        ma=a.min_alt, af=f"{a.min_af:.0%}", iaf=f"{a.indel_min_af:.0%}", hp=a.hp_max)
+    if all_short(results, a):
+        rd = (rd.replace("LONG-LENGTH PCR SEQUENCING (Oxford Nanopore) - RESULT GUIDE\n" + "=" * 57,
+                         "PCR AMPLICON SEQUENCING (short reads) - RESULT GUIDE\n" + "=" * 52)
+              .replace("  Short reads (Illumina / MGI, read 1 + read 2 = one sample) are handled too: the amplicon comes from the\n"
+                       "  wild-type reference the reads cover, or is assembled from the reads.\n",
+                       "  Read 1 + read 2 = one sample. The amplicon comes from the wild-type reference the reads cover, or is\n"
+                       "  assembled from the reads.\n")
+              .replace("include Nanopore sequencing noise", "include sequencing noise"))
     (delivery / "README.txt").write_text(rd)
     for st in sets:
         (delivery / safe(st["name"]) / "README.txt").write_text(rd)
     (delivery / "REPORT_VERSION.txt").write_text(
         f"NextGen-Amplicon {a.app_version} · {VERSION}\nvariant mode: {a.variant_mode}\n"
-        f"depth threshold: {thr}x\nmedaka: {a.medaka} {model_for_medaka(model)}\n")
+        f"depth threshold: {thr}x\n" + ("reads: short reads\n" if all_short(results, a) else
+                                       f"medaka: {a.medaka} {model_for_medaka(model)}\n"))
     rep = html_report(results, a, th, a.job_name)
     try:
         import u2bio
-        rep = u2bio.brand(rep, "LONG-READ PCR SEQUENCING REPORT", a.job_name)
+        rep = (u2bio.brand(rep, "PCR AMPLICON SEQUENCING REPORT", a.job_name) if all_short(results, a) else
+               u2bio.brand(rep, "LONG-READ PCR SEQUENCING REPORT", a.job_name))
     except Exception:
         pass
     (out / "longpcr_report.html").write_text(rep)
