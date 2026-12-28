@@ -156,6 +156,8 @@ button{font:inherit;color:inherit;cursor:pointer}
   border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);margin:0 0 10px}
 .selbar .grow{flex:1;min-width:120px;font-size:12px;color:var(--fg-2)}
 #archBox .note{white-space:pre-wrap}
+.job.hasbox{grid-template-columns:16px auto 1fr auto auto}
+.bkhint{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:9px 14px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
 .jtick{width:16px;height:16px;flex:none;cursor:pointer;accent-color:var(--accent)}
 .stat{width:9px;height:9px;border-radius:50%;flex:none}
 .stat.run{background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
@@ -2330,13 +2332,14 @@ svg.pm{overflow:visible}
       var done = a && a.state === "done";
       var canTick = !isLive(j.status) && !done && !(a && (a.state === "moving" || a.state === "restoring"))
                  && ARCHIVABLE[j.status] && STATE.arch && STATE.arch.configured;
-      return '<div class="job" data-id="' + esc(j.job_id) + '" tabindex="0" role="button">'
+      var ticks = STATE.arch && STATE.arch.configured;      /* a column of its own, also on rows without a box */
+      return '<div class="job' + (ticks ? ' hasbox' : '') + '" data-id="' + esc(j.job_id) + '" tabindex="0" role="button">'
         + (canTick
             ? '<input type="checkbox" class="jtick" data-tick="' + esc(j.job_id) + '"'
               + (STATE.ticked[j.job_id] ? ' checked' : '')
               + ' title="เลือกเพื่อย้ายไป backup"'
               + ' aria-label="เลือก ' + esc(j.job_name || j.job_id) + '">'
-            : '')
+            : ticks ? '<span></span>' : '')
         + '<span class="stat ' + kind + '"></span>'
         + '<div style="min-width:0">'
           + '<div class="nm">' + esc(j.job_name || j.job_id) + chip(j.status)
@@ -2398,8 +2401,20 @@ svg.pm{overflow:visible}
     var ids = Object.keys(STATE.ticked || {}).filter(function(id){
       return STATE.jobs.some(function(j){ return j.job_id === id; });
     });
-    if(!ids.length){ bar.innerHTML = ""; return; }
     var st = STATE.arch || {};
+    if(!ids.length){
+      /* until a backup folder is set there is no tick box anywhere, and nothing said that the feature exists */
+      var mine = !SERVER.enabled || (SERVER.user && SERVER.user.role === "admin");
+      bar.innerHTML = STATE.arch && !st.configured && mine && STATE.jobs.some(function(j){ return ARCHIVABLE[j.status]; })
+        ? '<div class="bkhint"><span>ดิสก์ใกล้เต็ม? ย้ายงานที่เสร็จแล้วไปไดรฟ์อื่นได้ โดยยังเปิดดูและออกผลได้เหมือนเดิม</span>'
+          + '<button class="btn" type="button" id="bkSet">ตั้งโฟลเดอร์ backup</button></div>' : "";
+      var bs = document.getElementById("bkSet");
+      if(bs) bs.addEventListener("click", function(){
+        go({name:"settings"});
+        setTimeout(function(){ var e = document.getElementById("stBk"); if(e){ e.scrollIntoView({block:"center"}); e.focus(); } }, 300);
+      });
+      return;
+    }
     bar.innerHTML = '<div class="selbar"><span class="grow"><b>' + ids.length + '</b> งานถูกเลือก'
       + (st.root ? ' · ย้ายไป <span class="mono">' + esc(st.root) + '</span>' : '')
       + (st.free_gb != null ? ' · ไดรฟ์ว่าง ' + gbTxt(st.free_gb) : '')
@@ -14657,7 +14672,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.1";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.2";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
