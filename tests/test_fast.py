@@ -445,6 +445,10 @@ def main():
     test_bracken_inflation_fast.main()
     FAILS.extend(test_bracken_inflation_fast.FAILS)
 
+    import test_setup_index_fast             # the full Kraken 2 index on a small drive
+    test_setup_index_fast.main()
+    FAILS.extend(test_setup_index_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

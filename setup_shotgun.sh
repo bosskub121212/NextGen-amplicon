@@ -29,6 +29,7 @@
 #  Resistome and MAGs also use AMRFinderPlus, Flye, CheckM2 and the GTDB sketch
 #  that setup_wgs.sh installs for the WGS pipeline (env ngamp-wgs / checkm2).
 #    index      backend/databases/kraken2/<name>/   (db_paths.json key: kraken2_db)
+#               --tmp-dir DIR downloads the archive to another drive (a full index: ~96 GB), e.g. --tmp-dir /mnt/i/tmp
 #               --db-dir DIR puts it somewhere else, e.g. a disk with room: --db-dir /mnt/e/ngamp-db/kraken2
 #    host index hostile's cache (~/.local/share/hostile), human T2T-CHM13 + HLA
 #
@@ -61,6 +62,8 @@ ok(){ echo -e "  ${G}✓${N} $*"; }; warn(){ echo -e "  ${Y}!${N} $*"; }; bad(){
 step(){ echo -e "\n${B}══ $* ══${N}"; }
 
 TOOLS=1; INDEX=1; HOST=1; KIND="pluspf_16"; STATUS=0; MAGS=0; AMR=0; FUNC=0
+TMPD=""                   # the downloaded archive goes here instead of beside the index
+HOST_MIN="${HOST_MIN:-40}" # GB the Windows drive holding the WSL disk has to keep free
 FDIR="$APP/backend/databases/humann"
 MPA_INDEX="mpa_vJun23_CHOCOPhlAnSGB_202307"
 while [[ $# -gt 0 ]]; do
@@ -68,6 +71,7 @@ while [[ $# -gt 0 ]]; do
     --tools-only) INDEX=0; HOST=0 ;;
     --index) KIND="$2"; shift ;;
     --db-dir) DBDIR="$2"; shift ;;
+    --tmp-dir) TMPD="$2"; shift ;;
     --no-host) HOST=0 ;;
     --mags) MAGS=1; TOOLS=0; INDEX=0; HOST=0 ;;
     --amr) AMR=1; TOOLS=0; INDEX=0; HOST=0 ;;
@@ -101,6 +105,33 @@ if [[ -z "$BASE" ]]; then
 fi
 [[ -n "$BASE" ]] || BASE="$HOME/miniconda3"
 EBIN="$BASE/envs/$ENV/bin"
+
+# WSL's own disk is one file on a Windows drive. `df` inside WSL shows the room in that disk, not on the drive: with the
+# drive full, writes fail in the middle whatever df says.
+host_drive(){                                  # d — the drive letter of this distribution's disk, "" when unknown
+  command -v powershell.exe >/dev/null 2>&1 || return 0
+  local p
+  p=$(powershell.exe -NoProfile -Command "(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\* | Where-Object DistributionName -eq ${WSL_DISTRO_NAME:-Ubuntu}).BasePath" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+  [[ "$p" =~ ([A-Za-z]):\\ ]] && echo "${BASH_REMATCH[1],,}"
+  return 0
+}
+host_free(){                                   # GB free on that drive
+  [[ -n "${1:-}" ]] && mountpoint -q "/mnt/$1" 2>/dev/null && df -BG --output=avail "/mnt/$1" | tail -1 | tr -dc 0-9
+  return 0
+}
+guarded(){                                     # guarded DRIVE command… : 99 when the drive ran low and it was stopped
+  local d="$1" f p; shift
+  "$@" & p=$!
+  # a background command does not hear Ctrl+C by itself
+  trap 'kill "$p" 2>/dev/null; echo; bad "stopped"; exit 130' INT TERM
+  while kill -0 "$p" 2>/dev/null; do
+    f=$(host_free "$d")
+    if [[ -n "$f" ]] && (( f < HOST_MIN )); then kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; trap - INT TERM; return 99; fi
+    sleep "${GUARD_EVERY:-5}" & wait $!
+  done
+  trap - INT TERM
+  wait "$p"
+}
 
 if [[ $STATUS == 1 ]]; then
   for t in kraken2 bracken fastp hostile chopper seqkit minimap2; do
@@ -176,7 +207,7 @@ print(m.get(k, ""))
 PY
 )
   [[ -n "$pat" ]] || { bad "unknown index kind $KIND"; exit 1; }
-  NAME=$(python3 - "$pat" <<'PY'
+  [[ -n "${K2_NAME:-}" ]] && NAME="$K2_NAME" || NAME=$(python3 - "$pat" <<'PY'
 import re, sys, urllib.parse, urllib.request
 pat = re.compile(r"kraken/(" + sys.argv[1] + r")\.tar\.gz")
 names, token = [], ""
@@ -199,12 +230,39 @@ PY
     ok "$NAME already installed"
   else
     avail=$(df -BG --output=avail "$DBDIR" | tail -1 | tr -dc 0-9)
-    echo "  downloading $NAME (newest) — ${avail} GB free"
+    AR="$DEST.tar.gz"
+    if [[ -n "$TMPD" ]]; then
+      # a drive that is not plugged in is an empty folder of WSL's own disk: /mnt/i must be a real mount
+      if [[ "$TMPD" =~ ^/mnt/[a-z](/|$) ]] && ! mountpoint -q "${TMPD:0:6}"; then
+        bad "${TMPD:0:6} is not mounted — the archive would land on the WSL disk"; exit 1
+      fi
+      mkdir -p "$TMPD" || { bad "cannot create $TMPD"; exit 1; }
+      AR="$TMPD/$NAME.tar.gz"
+    fi
+    URL="https://genome-idx.s3.amazonaws.com/kraken/$NAME.tar.gz"
+    size=$(curl -fsIL --retry 3 "$URL" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:"{n=$2} END{printf "%d", n/1073741824+1}')
+    # the .k2d files pack to about three quarters of their size
+    need=$(( ${size:-0} * 14 / 10 )); [[ -z "$TMPD" ]] && need=$(( need + ${size:-0} ))
+    if (( ${size:-0} > 1 && avail < need + 10 )); then
+      bad "$NAME needs about ${need} GB in $DBDIR and ${avail} GB are free$([[ -z "$TMPD" ]] && echo ' — --tmp-dir DIR puts the archive on another drive')"; exit 1
+    fi
+    H=$(host_drive); hf=$(host_free "$H")
+    [[ -n "$hf" ]] && echo "  the WSL disk is a file on ${H^^}: — ${hf} GB free there; this stops by itself under ${HOST_MIN} GB"
+    [[ -n "$hf" ]] && (( hf < HOST_MIN )) && { bad "${H^^}: has only ${hf} GB free"; exit 1; }
+    echo "  downloading $NAME (newest, ~${size:-?} GB) to $(dirname "$AR") — ${avail} GB free in $DBDIR"
     mkdir -p "$DEST"
-    curl -fL --retry 5 -C - -o "$DEST.tar.gz" "https://genome-idx.s3.amazonaws.com/kraken/$NAME.tar.gz" \
-      || { bad "download failed — re-run to resume"; exit 1; }
-    tar -xzf "$DEST.tar.gz" -C "$DEST" && rm -f "$DEST.tar.gz" && ok "$NAME unpacked" \
-      || { bad "unpack failed"; exit 1; }
+    guarded "$H" curl -fL --retry 5 -C - -o "$AR" "$URL"; rc=$?
+    (( rc == 99 )) && { bad "stopped: ${H^^}: fell under ${HOST_MIN} GB. Move files off that drive, then run this again (it resumes)"; exit 1; }
+    (( rc == 0 )) || { bad "download failed — re-run to resume"; exit 1; }
+    echo "  unpacking into $DEST"
+    guarded "$H" tar -xzf "$AR" -C "$DEST"; rc=$?
+    if (( rc != 0 )); then
+      rm -rf "$DEST"                       # half an index looks installed
+      (( rc == 99 )) && bad "stopped: ${H^^}: fell under ${HOST_MIN} GB; what was unpacked is removed, the archive is kept in $(dirname "$AR")" \
+                     || bad "unpack failed — the archive is kept: $AR"
+      exit 1
+    fi
+    rm -f "$AR"; ok "$NAME unpacked"
   fi
   python3 - "$DBP" "$DEST" <<'PY'
 import json, sys, pathlib
