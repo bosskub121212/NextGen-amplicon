@@ -509,6 +509,22 @@ def main():
               and 83 <= float(r3.get("H90", {}).get("Percent_deletion", 0)) <= 93
               and float(r3.get("CTRL", {}).get("Percent_deletion", 99)) < 2,
               {k: r3.get(k, {}).get("Percent_deletion") for k in ("CTRL", "H40", "H90")})
+        # U2BI-198: the wild type pasted into the settings, copied from Word, with a region and no guide
+        (su / "WT_ref.fasta").unlink()
+        out3b = tmp / "out3b"
+        word = "HBB WT PCR product\r\n" + "\r\n".join(f"{i + 1} " + " ".join(amp[i:i + 60].lower()[k:k + 10] for k in range(0, 60, 10))
+                                                      for i in range(0, len(amp), 60))
+        L.main(["--input", str(su), "--output", str(out3b), "--threads", "2", "--medaka", "off", "--job_name", "SHORT",
+                "--variant_mode", "reference", "--references", word, "--crispr_region=" + "%d-%d" % (amp.find(g2) + 1, amp.find(g2) + 21), "--control", "CTRL"]
+               if g2 in amp else ["--input", str(su), "--output", str(out3b), "--threads", "2", "--medaka", "off", "--job_name", "SHORT",
+                "--variant_mode", "reference", "--references", word, "--guide", g2, "--control", "CTRL"])
+        D3b = _json.loads((out3b / "longpcr_results.json").read_text())
+        r3b = {r[1]: dict(zip(D3b["crispr_head"], r)) for r in D3b["crispr"]}
+        check("a wild type pasted into the settings is used: same editing as with the FASTA file",
+              set(r3b) == {"CTRL", "H40", "H90"} and abs(float(r3b["H40"]["Percent_deletion"]) - float(r3["H40"]["Percent_deletion"])) < 6
+              and abs(float(r3b["H90"]["Percent_deletion"]) - float(r3["H90"]["Percent_deletion"])) < 6,
+              {k: r3b.get(k, {}).get("Percent_deletion") for k in ("CTRL", "H40", "H90")})
+        (su / "WT_ref.fasta").write_text(f">WT_amp\n{amp}\n")
         s3 = {r[1]: dict(zip(D3["head"], r)) for r in D3["rows"]}
         check("short reads: the consensus is the amplicon the reads cover (~489 bp WT, 4 bp shorter for the edited one), "
               "deep coverage passes 100x",

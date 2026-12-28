@@ -380,7 +380,7 @@ class RunParams(BaseModel):
     sanger_samples:       list  = []        # the sample table edited in the app [{key, sample, locus, F, R}]
     # --- ONT long-PCR target sequencing, marker "ONT-LPCR" → longpcr_pipeline.py (v2.69) ---
     lpcr_variant_mode:    str   = "consensus"  # consensus (own consensus) | reference (wild type) | both
-    lpcr_references:      str   = ""        # accessions 'ACC, ACC' or 'Sample=ACC; …' (+ a *ref*.fasta in the upload)
+    lpcr_references:      str   = ""        # the sequence itself (ref_text.py), accessions 'ACC, ACC' or 'Sample=ACC; …' (+ a *ref*.fasta in the upload)
     lpcr_depth:           float = 100       # x — PASS when the target's mean depth reaches it
     lpcr_min_q:           float = 10        # mean read quality of the target reads
     lpcr_medaka:          str   = "auto"    # auto | on | off — medaka polishing of the consensus
@@ -1157,6 +1157,11 @@ async def run_analysis(job_id: str, params: RunParams, check: bool = False):
         _se = _shotgun_check(params)
         if _se:
             return JSONResponse(status_code=400, content={"error": _se})
+
+    if (params.marker or "").upper() == "ONT-LPCR":
+        _le = _longpcr_check(params, job_id)
+        if _le:
+            return JSONResponse(status_code=400, content={"error": _le})
 
     # BLAST naming options reach a command line: only known values pass.
     if (params.blast_limit or "fish") not in _BLAST_LIMITS:
@@ -3431,6 +3436,21 @@ def _sg_kraken_db(params, dbp) -> str:
         if Path(pick).is_dir():
             return pick
     return dbp("kraken2_db")
+
+
+def _longpcr_check(params, job_id: str) -> str:
+    """'' when the reference of a Long-PCR job can be read, else why not: a run without one used to finish
+    with "references: none" and no CRISPR analysis."""
+    import ref_text
+    d = job_in(job_id)
+    if not d.is_dir():
+        return ""                       # said by the checks of the upload itself
+    crispr = (params.lpcr_crispr or "auto").lower() != "off" and (
+        (params.lpcr_guide or "").strip() or (params.lpcr_region or "").strip() or (params.lpcr_crispr or "").lower() == "on")
+    mode = (params.lpcr_variant_mode or "consensus").lower()
+    return ref_text.problem(params.lpcr_references, [f.name for f in d.iterdir()],
+                            "The CRISPR analysis" if crispr else
+                            "Reporting variants against a reference" if mode in ("reference", "both") else "")
 
 
 def _shotgun_check(params) -> str:

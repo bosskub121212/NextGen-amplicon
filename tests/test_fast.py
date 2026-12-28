@@ -437,6 +437,10 @@ def main():
     test_trunc_advice_fast.main()
     FAILS.extend(test_trunc_advice_fast.FAILS)
 
+    import test_ref_text_fast                # the wild type pasted into the Long-PCR Reference box
+    test_ref_text_fast.main()
+    FAILS.extend(test_ref_text_fast.FAILS)
+
     import test_cosmic_fast                  # the Cosmic skin, its map and the job wizard
     test_cosmic_fast.main()
     FAILS.extend(test_cosmic_fast.FAILS)

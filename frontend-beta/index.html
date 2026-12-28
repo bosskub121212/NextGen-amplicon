@@ -3363,7 +3363,9 @@ svg.pm{overflow:visible}
     } else if(String(p.marker || "").toUpperCase() === "ONT-LPCR"){
       row("Variants against",    {consensus: "each sample's own consensus", reference: "the reference / wild type",
                                   both: "own consensus + reference"}[p.lpcr_variant_mode] || p.lpcr_variant_mode);
-      row("Reference",           p.lpcr_references);
+      var rfi = lpRefText(p.lpcr_references);
+      row("Reference",           rfi.seqs.length ? rfi.seqs.map(function(q){ return (q.name || "pasted sequence") + " (" + q.len + " bp)"; })
+                                   .concat(rfi.names).join(", ") : p.lpcr_references);
       if(p.lpcr_read_type && p.lpcr_read_type !== "auto") row("Reads", p.lpcr_read_type === "short" ? "Illumina / MGI short reads (R1 + R2)" : "Oxford Nanopore");
       row("Depth threshold",     (p.lpcr_depth || 100) + "x (mean depth)");
       row("Target reads",        "mean Q ≥ " + (p.lpcr_min_q == null ? 10 : p.lpcr_min_q) + " · medaka " + (p.lpcr_medaka || "auto")
@@ -8214,6 +8216,9 @@ svg.pm{overflow:visible}
         + 'placeholder="full path, e.g. /home/you/r16s-app/backend/databases/SILVA/silva_nr99_v144_toGenus_trainset.fa.gz"></div>'
         + '<div class="dbnote" id="dbNote"></div>';
       hint = "";
+    } else if(kind === "area"){               /* several lines: an <input> joins a pasted FASTA into one */
+      wide = true;
+      ctl = '<textarea id="' + id + '" data-k="' + esc(key) + '" rows="4" class="mono">' + esc(def) + '</textarea>';
     } else if(kind === "pgref"){
       wide = true;
       ctl = '<input type="text" class="mono" id="' + id + '" data-k="' + esc(key) + '" list="pgRefList" '
@@ -10874,6 +10879,8 @@ svg.pm{overflow:visible}
     return {n: "C", title: "CRISPR/Cas editing",
             why: "a guide gives the cut site; without one, a region of the wild type",
             fields: [
+              ["lpcr_references", "Reference / wild-type (WT) sequence", "area", "",
+               "Paste the unedited PCR product here (bases or FASTA), or give an NCBI accession. A FASTA uploaded with the reads is used without it."],
               ["lpcr_guide", "Guide (protospacer, 20 nt)", "mono", "",
                "Empty when no guide RNA was used. A guide, if given, wins over the region."],
               ["lpcr_region", "Region instead of a guide", "mono", "",
@@ -12180,9 +12187,9 @@ svg.pm{overflow:visible}
           + '<option value="ont">Oxford Nanopore (long reads)</option>'
           + '<option value="short">Illumina / MGI short reads (paired-end R1 + R2)</option></select>'
           + '<span class="note">Short reads: R1 and R2 of a sample become one sample; give the wild-type sequence as the reference.</span></div>'
-        + '<div class="f wide"><label for="lpRef">Reference (reference mode)</label>'
-          + '<textarea id="lpRef" rows="2" class="mono" placeholder="MN908947.3   — or per sample:  L55=MN908947.3; L75=AB000001.1"></textarea>'
-          + '<span class="note">NCBI accessions, and/or a FASTA in the input whose file name contains ref / wt. Each target consensus is aligned to the references and the best one is used; '
+        + '<div class="f wide"><label for="lpRef">Reference / wild-type (WT) sequence</label>'
+          + '<textarea id="lpRef" rows="5" class="mono" placeholder="Paste the WT sequence here (bases or FASTA)   — or an NCBI accession: MN908947.3   — or per sample:  L55=MN908947.3; L75=AB000001.1"></textarea>'
+          + '<span class="note">The unedited PCR product, pasted; or NCBI accessions; or a FASTA in the input whose file name contains ref / wt (then leave this empty). Each target consensus is aligned to the references and the best one is used; '
           + 'only the region the product covers is analysed.</span></div></div></div>'
       + '<div class="panel" style="margin-top:12px" data-wz="settings"><div class="sechdr"><h3>CRISPR/Cas editing</h3><span class="hint">% insertion / deletion / substitution at the cut site</span></div>'
         + '<div class="grid2"><div class="f wide"><label for="lpGuide">Guide (protospacer, 20 nt)</label>'
@@ -12227,6 +12234,7 @@ svg.pm{overflow:visible}
     document.getElementById("lpMode").addEventListener("change", lpPreflight);
     document.getElementById("lpRef").addEventListener("input", lpPreflight);
     document.getElementById("lpGuide").addEventListener("input", lpPreflight);
+    document.getElementById("lpRegion").addEventListener("input", lpPreflight);
     document.getElementById("runBtn").addEventListener("click", lpRun);
     lpPreflight();
     mountStepper("lpBody");
@@ -12263,6 +12271,26 @@ svg.pm{overflow:visible}
       .catch(function(e){ LP.err = "Upload failed — " + (e.message || e); st.textContent = "Upload failed"; })
       .then(function(){ LP.busy = false; lpPreflight(); });
   }
+  /* What is in the Reference box, for the chips and the settings list: the server reads it for good
+     (ref_text.py) and refuses the start when it cannot. */
+  function lpRefText(txt){
+    var out = {seqs: [], names: []}, t = String(txt || ""), at = t.indexOf(">"), head = at < 0 ? t : t.slice(0, at);
+    var bases = function(x){ return x.replace(/[53]\s*['\u2032\u2019]/g, "").replace(/[^A-Za-z]/g, ""); };
+    if(at >= 0) t.slice(at + 1).split(/\n\s*>/).forEach(function(r){
+      var L = r.split("\n"); out.seqs.push({name: L[0].trim().split(/\s+/)[0], len: bases(L.slice(1).join("")).length}); });
+    head.split(/[;,]/).forEach(function(c){
+      var i = c.indexOf("="), smp = i < 0 ? "" : c.slice(0, i).trim(), v = i < 0 ? c : c.slice(i + 1);
+      var sq = "";
+      v.split("\n").forEach(function(l){               /* a short line counts only inside a sequence: "HBB WT" is a title */
+        var b = bases(l);
+        if(b && (sq || b.length >= 10) && /^[\s\d\-'\u2032\u2019*]*[ACGTUNRYSWKMBDHV][\sACGTUNRYSWKMBDHV\d\-'\u2032\u2019*]*$/i.test(l)) sq += b;
+      });
+      if(sq.length >= 20) out.seqs.push({name: smp, len: sq.length});
+      else if(v.trim()) out.names.push((smp ? smp + "=" : "") + v.trim().slice(0, 60));
+    });
+    return out;
+  }
+
   function lpPreflight(){
     var fq = LP.files.filter(function(f){ return /\.(fastq|fq)(\.gz)?$/i.test(f); });
     var xl = LP.files.filter(function(f){ return /\.xlsx$/i.test(f); });
@@ -12270,13 +12298,18 @@ svg.pm{overflow:visible}
     var mode = (document.getElementById("lpMode") || {}).value || "consensus";
     var refTxt = ((document.getElementById("lpRef") || {}).value || "").trim();
     var guide = (((document.getElementById("lpGuide") || {}).value || "").replace(/[^ACGTUacgtu=;,\s]/g, "").trim());
-    var needRef = (mode !== "consensus" || !!guide) && !refTxt && !rf.length;
+    var region = ((document.getElementById("lpRegion") || {}).value || "").trim();
+    var needRef = (mode !== "consensus" || !!guide || !!region) && !refTxt && !rf.length;
+    var ri = lpRefText(refTxt), rd = [].concat(rf.length ? [rf.length + " reference FASTA"] : [],
+      ri.seqs.map(function(q){ return (q.name ? q.name + ": " : "WT sequence pasted: ") + q.len + " bp"; }),
+      ri.names.length ? ["accession " + ri.names.join(", ")] : []).join(" + ");
     var pre = document.getElementById("lpPre");
     if(pre) pre.innerHTML = pf(LP.jobId ? fq.length > 0 : null, fq.length + " FASTQ file(s)", "No FASTQ in the input", "No reads yet")
       + pf(LP.jobId ? xl.length > 0 : null, xl.length + " request form(s) — sample names and target sizes", "No request form: one target per sample, from the read lengths", "Request form — nothing yet")
-      + (guide ? pf(!needRef, "CRISPR: the guide is compared with the wild-type reference", "The CRISPR analysis needs the unedited sequence: an accession or a *ref*.fasta") : "")
-      + (mode !== "consensus" ? pf(!needRef, (rf.length ? rf.length + " reference FASTA" : "") + (rf.length && refTxt ? " + " : "") + (refTxt ? "accessions" : ""), "Reference mode needs an accession or a *ref*.fasta") : "");
-    var why = !LP.jobId ? "Choose the folder, or upload the reads." : !fq.length ? "No FASTQ file in the input." : needRef ? (guide ? "Give the unedited (wild-type) sequence: an accession or a *ref*.fasta." : "Give a reference (accession or FASTA) for reference mode.") : "";
+      + (guide || region || mode !== "consensus" || rd
+          ? pf(!needRef, rd, (guide || region ? "The CRISPR analysis" : "Reference mode") + " needs the wild-type sequence: paste it in Reference, or add a *ref*.fasta") : "")
+      + (guide || region ? pf(!needRef, "CRISPR: " + (guide ? "guide" : "region " + region) + " on the wild type", "CRISPR analysis cannot run yet") : "");
+    var why = !LP.jobId ? "Choose the folder, or upload the reads." : !fq.length ? "No FASTQ file in the input." : needRef ? (guide || region ? "Give the unedited (wild-type) sequence: paste it in Reference, or add a *ref*.fasta." : "Give a reference (accession or FASTA) for reference mode.") : "";
     var run = document.getElementById("runBtn"), msg = document.getElementById("runMsg");
     if(run) run.disabled = !!why || LP.busy;
     if(msg) msg.innerHTML = why ? esc(why) : "Ready — " + fq.length + " FASTQ into job <span class=\"mono\">" + esc(LP.jobId) + "</span>.";
@@ -14611,7 +14644,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.7";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.85.8";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

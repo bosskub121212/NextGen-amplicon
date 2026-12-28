@@ -47,13 +47,14 @@ from pathlib import Path
 
 VERSION = "LPCR-1.1"
 FASTQ_EXTS = (".fastq", ".fq", ".fastq.gz", ".fq.gz")
-FASTA_EXTS = (".fasta", ".fa", ".fna", ".fas", ".fasta.gz", ".fa.gz")
 COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 WARNINGS: list = []
 
 
 # ── logging / progress (main.py parses "PROGRESS:<pct>|<label>") ─────────────
 import longpcr_crispr as LC
+import ref_text as RT
+from ref_text import FASTA_EXTS
 
 
 def progress(pct: float, label: str):
@@ -844,7 +845,7 @@ def fetch_accession(acc: str, cache: Path) -> list:
 
 
 def load_references(spec: str, input_dir: Path, cache: Path) -> tuple:
-    """(references [(name, seq)], per-sample pins {sample: name}). spec: 'ACC, ACC' or 'Sample=ACC; …'
+    """(references [(name, seq)], per-sample pins {sample: name}). spec: a pasted sequence or FASTA, or 'ACC, ACC', or 'Sample=ACC; …'
     (accessions or names of records of a reference FASTA in the upload: a .fasta whose file name has
     'ref' in it)."""
     refs, pins = [], {}
@@ -853,18 +854,27 @@ def load_references(spec: str, input_dir: Path, cache: Path) -> tuple:
             for n, s in read_fasta(f):
                 refs.append((n, s))
             log(f"  reference FASTA {f.name}: {len(refs)} record(s)")
-    for tok in re.split(r"[;,\n]+", spec or ""):
-        tok = tok.strip()
-        if not tok:
-            continue
-        smp, _, acc = tok.partition("=") if "=" in tok else ("", "", tok)
-        acc = acc.strip()
+    pasted, given, names, bad = RT.split_references(spec)
+    for n, s in pasted:
+        old, k = n, 2                           # a file of the upload may hold it too, or another of the same name
+        n = next((m for m, t in refs if t.upper().replace("U", "T") == s), n)
+        while any(n == m and t.upper().replace("U", "T") != s for m, t in refs):
+            n, k = f"{old}_{k}", k + 1
+        for x, m in given.items():
+            if m == old:
+                pins[x] = n
+        if not any(n == m for m, _t in refs):
+            refs.append((n, s))
+        log(f"  reference pasted in the settings: {n}, {len(s)} bp")
+    for b in bad:
+        warn(f"reference: {b}")
+    for acc in names:
         have = {n for n, _s in refs}
         if acc not in have and not any(n.split(".")[0] == acc.split(".")[0] for n in have):
             for n, s in fetch_accession(acc, cache):
                 refs.append((n, s))
-        if smp.strip():
-            pins[smp.strip()] = acc
+    for smp, acc in given.items():
+        pins.setdefault(smp, acc)
     return refs, pins
 
 
@@ -1835,10 +1845,10 @@ def main(argv=None) -> int:
         refs, pins = load_references(a.references, inp, Path(a.ref_cache))
         log(f"  references: {', '.join(n for n, _s in refs) or 'none'}")
         if not refs:
-            warn("reference mode, but no reference sequence could be read — give accessions or a FASTA "
+            warn("reference mode, but no reference sequence could be read — paste the sequence, give accessions or a FASTA "
                  "whose file name contains 'ref'")
     if a.crispr == "on" and not refs:
-        warn("CRISPR analysis needs the unedited (wild-type) sequence: give an accession or a FASTA whose "
+        warn("CRISPR analysis needs the unedited (wild-type) sequence: paste it, give an accession or a FASTA whose "
              "file name contains 'ref', 'wt' or 'wild' — the analysis is skipped")
         a.crispr = "off"
     if a.crispr == "on" and (a.guide or "").strip():
