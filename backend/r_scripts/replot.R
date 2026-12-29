@@ -59,6 +59,23 @@ if (file.exists(tax_file)) {
   tax_df <- read.csv(tax_file, check.names=FALSE, stringsAsFactors=FALSE, row.names=1)
   tax    <- as.matrix(tax_df)
   cat("Loaded taxonomy:", nrow(tax), "ASVs,", ncol(tax), "ranks\n")
+  # the community only, as in the pipeline's own figures (tax_set_aside, plot_helpers.R)
+  tryCatch({
+    fa_ <- grep("^--file=", commandArgs(trailingOnly=FALSE), value=TRUE)
+    hp_ <- file.path(dirname(normalizePath(sub("^--file=", "", fa_[1]))), "plot_helpers.R")
+    if (file.exists(hp_)) source(hp_)
+    mk_  <- tryCatch(jsonlite::fromJSON(file.path(opt$output, "summary.json"))$marker, error=function(e) NULL)
+    off_ <- rownames(tax)[tax_set_aside(tax, if (is.null(mk_)) "16S" else mk_)]
+    if (length(off_)) {
+      st_ <- seqtab_nochim[, !(colnames(seqtab_nochim) %in% off_), drop=FALSE]
+      st_ <- st_[rowSums(st_) > 0, , drop=FALSE]
+      if (nrow(st_) > 0) {
+        seqtab_nochim <- st_; tax <- tax[!(rownames(tax) %in% off_), , drop=FALSE]
+        sample_names <- rownames(st_); n_samp <- nrow(st_)
+        cat("Set aside:", length(off_), "host organelle / off-target ASVs\n")
+      }
+    }
+  }, error=function(e) cat("  [skip] setting host reads aside:", conditionMessage(e), "\n"))
 }
 
 # ── Load custom colors ────────────────────────────────────────

@@ -95,7 +95,17 @@ rank <- opt$rank
 if (!rank %in% names(tax)) skip(paste("the taxonomy has no", rank, "column"))
 lab <- tax[[rank]][match(ids, key)]
 lab <- sub("^[a-z]__", "", lab)
+lab <- sub("--+(other|unclassified|uncultured|unknown)$", "", lab, ignore.case = TRUE)   # one genus, one feature
 lab[is.na(lab) | !nzchar(trimws(lab)) | lab %in% c("NA", "Unclassified", "unidentified")] <- NA
+# host organelle / off-target rows are not the community, whatever the rank tested calls them
+tryCatch({
+  fa_ <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+  source(file.path(dirname(normalizePath(sub("^--file=", "", fa_[1]))), "plot_helpers.R"))
+  mk_ <- tryCatch(jsonlite::fromJSON(file.path(od, "summary.json"))$marker, error = function(e) NULL)
+  off_ <- key[tax_set_aside(tax[, -1, drop = FALSE], if (is.null(mk_)) "16S" else mk_)]
+  if (length(off_)) say(sprintf("set aside: %d host organelle / off-target features", length(off_)))
+  lab[ids %in% off_] <- NA
+}, error = function(e) say("host reads not set aside:", conditionMessage(e)))
 keep <- !is.na(lab)
 if (sum(keep) < 2) skip(paste("fewer than two features named at", rank))
 agg <- rowsum(m[keep, , drop = FALSE], lab[keep])                 # rank x samples
@@ -136,6 +146,7 @@ usable <- function(v) {                     # a variable worth testing
   tb <- table(x); length(tb) >= 2 && sum(tb >= 2) >= 2 && length(tb) < length(x)
 }
 skipcols <- c("description", "desc", "notes", "control", "sample_type", "type")
+skipcols <- c(skipcols, names(md)[vapply(md, function(x) !any(!is.na(x) & nzchar(trimws(as.character(x)))), logical(1))])  # empty
 fixed <- if (nzchar(opt$fixed)) trimws(strsplit(opt$fixed, ",")[[1]]) else
          setdiff(names(md), skipcols)
 fixed <- fixed[fixed %in% names(md)]
@@ -146,6 +157,35 @@ fixed <- setdiff(fixed[vapply(fixed, usable, logical(1))], random)
 if (length(dropped)) say("not tested (no replicated levels):", paste(dropped, collapse = ", "))
 if (length(fixed) == 0) skip("no metadata variable has at least two levels with two or more samples each")
 for (v in fixed) if (!is.numeric(md[[v]])) md[[v]] <- factor(md[[v]])
+
+# Two variables that split the samples the same way (every pregnant sample is "Non inflam", every other one
+# "Inflam") cannot be told apart: the second one came back as NA in every test and the report counted it as
+# tested. A variable that adds nothing to those before it is left out, and the report says why.
+confounded <- list()
+if (length(fixed) > 1) {
+  kept <- character(0)
+  rk <- function(vs) {
+    d <- md[, vs, drop = FALSE]; d <- d[stats::complete.cases(d), , drop = FALSE]
+    for (v in vs) if (is.factor(d[[v]])) d[[v]] <- droplevels(d[[v]])
+    names(d) <- paste0("v", seq_along(d))
+    if (!nrow(d) || any(vapply(d, function(x) is.factor(x) && nlevels(x) < 2, logical(1)))) return(c(0, 1))
+    m <- stats::model.matrix(~ ., data = d); c(qr(m)$rank, ncol(m))
+  }
+  for (v in fixed) {
+    r <- if (length(kept)) rk(c(kept, v)) else c(1, 1)
+    if (r[1] == r[2]) { kept <- c(kept, v); next }
+    same <- Filter(function(k) { a <- rk(c(k, v)); a[1] < a[2] }, kept)
+    w <- if (length(same)) same[1] else paste(kept, collapse = " + ")
+    # the very same split: one level of the one for each level of the other
+    twin <- length(same) > 0 && !is.numeric(md[[v]]) && !is.numeric(md[[w]]) && {
+      tb <- table(as.character(md[[v]]), as.character(md[[w]])) > 0
+      sum(tb) > 0 && all(rowSums(tb) == 1) && all(colSums(tb) == 1)
+    }
+    confounded[[v]] <- list(with = w, same = twin)
+    say(sprintf("not tested: '%s' cannot be told apart from '%s' in these samples", v, w))
+  }
+  fixed <- kept
+}
 
 ref <- NULL
 if (nzchar(opt$reference)) ref <- trimws(strsplit(opt$reference, ";")[[1]])
@@ -180,9 +220,10 @@ if (file.exists(res)) {
   qcol <- intersect(c("qval_individual", "qval_joint"), names(r))[1]
   nsig <- if (!is.na(qcol)) sum(r[[qcol]] < opt$max_significance, na.rm = TRUE) else NA
   say(sprintf("%d tests, %s with q < %.2f", nrow(r), nsig, opt$max_significance))
-  writeLines(jsonlite::toJSON(list(fixed = fixed, random = random, reference = ref, rank = rank,
+  writeLines(jsonlite::toJSON(list(fixed = I(fixed), random = I(as.character(random)), reference = ref, rank = rank,
                                    n_samples = nrow(counts), n_features = ncol(counts),
-                                   not_tested = dropped, max_significance = opt$max_significance,
+                                   not_tested = I(as.character(dropped)), confounded = confounded,
+                                   max_significance = opt$max_significance,
                                    version = as.character(utils::packageVersion("maaslin3"))),
                               auto_unbox = TRUE, pretty = TRUE),
              file.path(out, "design.json"))

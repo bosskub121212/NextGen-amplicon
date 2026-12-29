@@ -841,6 +841,8 @@ def _sample_block(run, i, s, folder, img, qc, plots, alpha_r, job_label) -> list
         o.append('<p class="note">' + ("No read of this sample was assigned by Emu" if emu else
                                        "No reads of this sample passed filtering, merging and chimera removal")
                  + "; the profiles below are empty (No reads). Check the library or sequencing depth.</p>")
+    if run.set_aside_note(s):
+        o.append(f'<p class="note">{run.set_aside_note(s)}</p>')
     tax_t, _ = _tax_text(run)
     nt = run.non_target_share(s)
     nts = sorted({AD.label(a, "Species") for a in run.sample_asvs(s) if a.get("target") == "no"})

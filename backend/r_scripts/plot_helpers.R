@@ -61,7 +61,44 @@ tax_clean_labels <- function(x) {
     grepl("^(na|nan|null|unknown|unassigned|unclassified|uncultured|undetermined)$",
           x, ignore.case = TRUE)
   x[blank] <- TAXA_UNASSIGNED
-  x
+  # "Lactobacillus--other": the reference's own label for an unresolved part of the genus. The report counts it
+  # under the genus; two bars of one genus here made the chart and the report disagree.
+  y <- sub("--+(other|unclassified|uncultured|unknown)$", "", x, ignore.case = TRUE)
+  ifelse(nzchar(y), y, x)
+}
+
+
+# TRUE for the rows of a taxonomy table that are not the community of the marker: host organelles
+# (mitochondria, chloroplasts; they sit in the table as an ordinary family) and, for a bacterial marker,
+# eukaryotes. The same rule as report_builder.Run._classify, so that every chart is of the reads the
+# report counts. All FALSE when nothing else would be left. `tax`: matrix or data frame, ranks as columns.
+tax_set_aside <- function(tax, marker = "16S") {
+  n <- nrow(tax)
+  if (is.null(n) || n == 0) return(logical(0))
+  marker <- toupper(paste0(marker, ""))
+  if (grepl("SHOTGUN", marker)) return(rep(FALSE, n))
+  off <- rep(FALSE, n)
+  for (j in seq_len(ncol(tax))) {
+    v <- as.character(tax[, j])
+    off <- off | (!is.na(v) & grepl("Mitochondria|Chloroplast(?!ida)", v, perl = TRUE))   # not Chloroplastida (green plants)
+  }
+  if (!grepl("18S|12S|ITS|COX|COI|CYTB|NEMA|EUK", marker)) {
+    top <- intersect(c("Domain", "Kingdom"), colnames(tax))
+    if (length(top)) {
+      v <- sub("^[a-z]__", "", as.character(tax[, top[1]]))
+      off <- off | (!is.na(v) & v == "Eukaryota")
+    }
+  }
+  if (all(off)) off[] <- FALSE
+  off
+}
+
+
+# The mark that the tables and figures of a folder are of the community only: Download results leaves out the
+# R figures of a run made before this (amp_combined._r_figures_old).
+tax_set_aside_mark <- function(dir, n) {
+  tryCatch(writeLines(sprintf('{"community_only": true, "features_set_aside": %d}', as.integer(n)),
+                      file.path(dir, "set_aside.json")), error = function(e) invisible(NULL))
 }
 
 

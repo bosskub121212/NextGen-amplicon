@@ -383,6 +383,10 @@ def main():
     test_u2bio_fast.main()
     FAILS.extend(test_u2bio_fast.FAILS)
 
+    import test_set_aside_fast               # host organelle reads out of every chart, table and index (v2.86.4)
+    test_set_aside_fast.main()
+    FAILS.extend(test_set_aside_fast.FAILS)
+
     import test_wgs_remap_fast               # ONT-WGS: mapping to a chosen reference, assembly-only mapping (v2.70)
     test_wgs_remap_fast.main()
     FAILS.extend(test_wgs_remap_fast.FAILS)

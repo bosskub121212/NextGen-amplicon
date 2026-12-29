@@ -189,6 +189,7 @@ def _chunks(items, k=CHUNK):
 RANKS = ["Phylum", "Class", "Order", "Family", "Genus", "Species"]
 
 # Genus labels meaning "we could not resolve this", in every spelling seen so far.
+ORGANELLE_RE = re.compile(r"Mitochondria|Chloroplast(?!ida)")      # not SILVA's Chloroplastida (green plants)
 UNRESOLVED_RE = re.compile(r"--+(other|unclassified|uncultured|unknown)$", re.I)
 BLANK_RE = re.compile(
     r"^(na|nan|null|unknown|unassigned|unclassified|uncultured|undetermined)$", re.I
@@ -542,13 +543,17 @@ class Run:
         # Host organelle reads hide inside the taxonomy as an ordinary family.
         self.host_seqs = [
             s for s, r in self.tax.items()
-            if any(v and ("Mitochondria" in v or "Chloroplast" in v) for v in r.values())
+            if any(v and ORGANELLE_RE.search(v) for v in r.values())
         ]
         top = "Domain" if "Domain" in next(iter(self.tax.values()), {}) else "Kingdom"
         # Eukaryotic reads are off-target only for a bacterial marker; for 18S,
         # 12S, ITS or COI they ARE the community and must not be set aside.
         marker = str(self.summary.get("marker") or self.params.get("marker") or "16S").upper()
-        self.euk_target = any(k in marker for k in ("18S", "12S", "ITS", "COX", "COI", "NEMA", "EUK"))
+        # a metagenome's fungi and protozoa are its community (its host reads are taken out by the pipeline)
+        sg = marker == "SHOTGUN" or str(self.summary.get("pipeline") or "").lower() == "shotgun"
+        if sg:
+            self.host_seqs = []
+        self.euk_target = sg or any(k in marker for k in ("18S", "12S", "ITS", "COX", "COI", "CYTB", "NEMA", "EUK"))
         self.euk_seqs = [] if self.euk_target else [
             s for s, r in self.tax.items()
             if s not in self.host_seqs and (r.get(top) or "") == "Eukaryota"
@@ -1574,6 +1579,18 @@ class Analysis:
         self.comm = [q for q in run.bact_seqs if q in run.mat]   # host organelle / eukaryote reads set aside
         self.mat = run.mat
         self.comm_tot = {s: sum(self.mat[q][s] for q in self.comm) for s in self.samples}
+        # A sample that holds nothing but host / off-target reads has no community to draw or compare: it is left
+        # out of the figures (as R leaves it out) and named in the report.
+        self.no_comm = [s for s in self.samples if not self.comm_tot[s]
+                        and any(self.mat[q][s] > 0 for q in run.abund)] if self.comm else []
+        if len(self.no_comm) < len(self.samples):
+            self.samples = [s for s in self.samples if s not in self.no_comm]
+        else:
+            self.no_comm = []
+        # Diversity is of the community too. It was computed over every ASV, host mitochondria included, beside
+        # composition figures without them. ASVs the taxonomy table does not hold stay in.
+        off = set(run.tax) - set(run.bact_seqs) if self.comm else set()
+        self.feats = [q for q in run.abund if q not in off]
         self._rank = {}
         self.groups = self._groups()
 
@@ -1638,7 +1655,7 @@ class Analysis:
             return self._perm
         import random as _r
         S = self.samples
-        idx = [i for i, s_ in enumerate(S) if s_ in self.groups]
+        idx = [i for i, s_ in enumerate(S) if s_ in self.groups and any(self.mat[q][s_] > 0 for q in self.feats)]
         labs = [self.groups[S[i]] for i in idx]
         n, levels = len(idx), sorted(set(labs))
         k = len(levels)
@@ -1738,7 +1755,7 @@ class Analysis:
 
     def alpha(self):
         if not hasattr(self, "_alpha"):
-            self._alpha = {s: _alpha_of([self.mat[q][s] for q in self.run.abund])
+            self._alpha = {s: _alpha_of([self.mat[q][s] for q in self.feats])
                            for s in self.samples}
         return self._alpha
 
@@ -1746,7 +1763,7 @@ class Analysis:
         """{sample: [(depth, expected features), ...]} — Hurlbert expectation."""
         if hasattr(self, "_rare"):
             return self._rare
-        cnt = {s: [int(round(self.mat[q][s])) for q in self.run.abund] for s in self.samples}
+        cnt = {s: [int(round(self.mat[q][s])) for q in self.feats] for s in self.samples}
         mx = max((sum(c) for c in cnt.values()), default=0)
         out = {}
         for s, c in cnt.items():
@@ -1760,7 +1777,7 @@ class Analysis:
 
     def plateau(self, s):
         """Share of richness gained over the last 10% of the sample's depth."""
-        c = [int(round(self.mat[q][s])) for q in self.run.abund]
+        c = [int(round(self.mat[q][s])) for q in self.feats]
         N = sum(c)
         if N < 20:
             return None
@@ -1772,7 +1789,7 @@ class Analysis:
     def bray(self):
         if hasattr(self, "_bray"):
             return self._bray
-        feats = list(self.run.abund)
+        feats = self.feats
         tot = {s: sum(self.mat[q][s] for q in feats) for s in self.samples}
         vec = {s: [self.mat[q][s] / tot[s] if tot[s] else 0.0 for q in feats] for s in self.samples}
         n = len(self.samples)
@@ -3769,7 +3786,65 @@ def _controls_section(run, an, T):
     return out
 
 
-def _maaslin_section(run, T):
+def svg_maaslin(rows, title, thr=0.1, n=25) -> str:
+    """Coefficients (with their standard error) of one variable's tests: circle = abundance, triangle =
+    prevalence; filled when q < thr. The features with the smallest p-values, at most n."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["f"], {})[r["m"]] = r
+    names = sorted(by, key=lambda f: min(x["p"] for x in by[f].values()))[:n]
+    names.sort(key=lambda f: -(by[f].get("abundance") or by[f].get("prevalence"))["c"])
+    if not names:
+        return ""
+    # an error bar may run to a very large value (quasi-complete separation): the axis holds the coefficients,
+    # and a bar that leaves it is cut at the edge
+    lim = max(1.0, max(abs(x["c"]) for f in names for x in by[f].values()) * 1.25)
+    W, x0, y0, rh = 520, 168, 30, 15.0
+    pw = W - x0 - 12
+    H = int(y0 + rh * len(names) + 50)
+    X = lambda v: x0 + pw * (max(-lim, min(lim, v)) + lim) / (2 * lim)
+    p = _svg_open(W, H)
+    p.append(f'<text x="{x0}" y="11" font-size="9" fill="{MUT}">{esc(_short(title, 76))}</text>')
+    step = next(t * 10 ** e for e in range(-1, 400) for t in (1, 2, 5) if lim / (t * 10 ** e) <= 4)
+    k = -int(lim / step)
+    while k * step <= lim:
+        x = X(k * step)
+        p.append(f'<line x1="{x:.1f}" y1="{y0-6}" x2="{x:.1f}" y2="{y0+rh*len(names):.1f}" '
+                 f'stroke="{INK if k == 0 else RULE}" stroke-width="{0.9 if k == 0 else 0.6}"/>')
+        p.append(f'<text x="{x:.1f}" y="{y0+rh*len(names)+11:.1f}" font-size="8" fill="{FAINT}" '
+                 f'text-anchor="middle" {MONO}>{k*step:g}</text>')
+        k += 1
+    cols = {"abundance": "#1F6FB2", "prevalence": "#C2571A"}
+    for i, f in enumerate(names):
+        y = y0 + rh * (i + 0.5)
+        p.append(f'<text x="{x0-6}" y="{y+2.8:.1f}" font-size="8.2" fill="{INK}" font-style="italic" '
+                 f'text-anchor="end">{esc(_short(f, 32))}</text>')
+        for m, dy in (("abundance", -2.6), ("prevalence", 2.6)):
+            r = by[f].get(m)
+            if not r:
+                continue
+            c, yy = cols[m], y + dy
+            fill = c if r["q"] < thr else "#fff"
+            if math.isfinite(r["se"]):
+                p.append(f'<line x1="{X(r["c"]-r["se"]):.1f}" y1="{yy:.1f}" x2="{X(r["c"]+r["se"]):.1f}" '
+                         f'y2="{yy:.1f}" stroke="{c}" stroke-width=".9"/>')
+            x = X(r["c"])
+            if m == "abundance":
+                p.append(f'<circle cx="{x:.1f}" cy="{yy:.1f}" r="2.7" fill="{fill}" stroke="{c}" stroke-width="1"/>')
+            else:
+                p.append(f'<path d="M{x:.1f} {yy-3.1:.1f}L{x+3:.1f} {yy+2.2:.1f}L{x-3:.1f} {yy+2.2:.1f}Z" '
+                         f'fill="{fill}" stroke="{c}" stroke-width="1"/>')
+    y = H - 14
+    p.append(f'<circle cx="{x0+4}" cy="{y-3}" r="2.7" fill="#fff" stroke="{cols["abundance"]}"/>'
+             f'<text x="{x0+11}" y="{y}" font-size="8.2" fill="{INK}">abundance</text>'
+             f'<path d="M{x0+74} {y-6}L{x0+77} {y-0.8}L{x0+71} {y-0.8}Z" fill="#fff" stroke="{cols["prevalence"]}"/>'
+             f'<text x="{x0+81}" y="{y}" font-size="8.2" fill="{INK}">prevalence</text>'
+             f'<text x="{x0+140}" y="{y}" font-size="8.2" fill="{MUT}">filled: q &lt; {thr:g} &#183; coefficient '
+             f'&#177; standard error</text></svg>')
+    return "".join(p)
+
+
+def _maaslin_section(run, T, F=None, folder=None):
     """MaAsLin 3 results (r_tables/maaslin3_results.csv), or why it did not run."""
     if run.only and len(run.samples) < len(run.all_samples):
         return []                    # it compares every sample of the run: groups and taxa of the others
@@ -3786,7 +3861,8 @@ def _maaslin_section(run, T):
         design = json.loads((d / "design.json").read_text())
     except Exception:
         design = {}
-    fixed = design.get("fixed") or sorted({r.get("metadata", "") for r in res})
+    as_list = lambda v: [v] if isinstance(v, str) else list(v or [])      # R wrote a list of one as a plain string
+    fixed = as_list(design.get("fixed")) or sorted({r.get("metadata", "") for r in res})
     rank = design.get("rank") or (res[0].get("rank") if res else "Genus")
     thr = float(design.get("max_significance") or 0.1)
 
@@ -3795,19 +3871,57 @@ def _maaslin_section(run, T):
             return float(r.get("qval_individual") or "nan")
         except ValueError:
             return float("nan")
-    sig = sorted([r for r in res if q(r) == q(r) and q(r) < thr], key=q)
+
+    def num(r, k):
+        try:
+            return float(r.get(k) or "nan")
+        except ValueError:
+            return float("nan")
+    # A test MaAsLin could not fit has no p-value: it is not a test that found nothing. A variable with none at
+    # all repeats another one (the same split of the samples); runs before v2.86.4 passed both to the model.
+    done = [r for r in res if num(r, "pval_individual") == num(r, "pval_individual")]
+    conf = design.get("confounded") if isinstance(design.get("confounded"), dict) else {}
+    with_p = {r.get("metadata") for r in done}
+    blank = [v for v in fixed if done and v not in with_p and v not in conf]
+    fixed = [v for v in fixed if v not in blank and v not in conf]
+    nt = as_list(design.get("not_tested"))
+    md_rows = run._rows("metadata.csv")
+    nt = [v for v in nt if not md_rows or v not in md_rows[0] or any(str(r.get(v) or "").strip() for r in md_rows)]
+    sig = sorted([r for r in done if q(r) == q(r) and q(r) < thr], key=q)
+    if not done:
+        out.append("<p>MaAsLin 3 ran, but none of its tests could be fitted with these samples and variables.</p>")
+        return out
     out.append(
         f"<p>Each {esc(rank.lower())} was tested for an association with "
         + ", ".join(f"<b>{esc(v)}</b>" for v in fixed)
-        + (f" (random effect: {', '.join(esc(x) for x in design['random'])})" if design.get("random") else "")
+        + (f" (random effect: {', '.join(esc(x) for x in as_list(design['random']))})" if design.get("random") else "")
         + f", all variables in one model, in two ways: <i>abundance</i> (how much of it, where it is "
           f"present; log of total-sum-scaled counts) and <i>prevalence</i> (whether it is present at all). "
-          f"{len(res)} tests on {design.get('n_features', '?')} features and {design.get('n_samples', '?')} "
+          f"{len(done)} tests on {len({r.get('feature') for r in done})} features and {design.get('n_samples', '?')} "
           f"samples; p-values were corrected by Benjamini&ndash;Hochberg. "
         + (f"{len(sig)} association{'s' if len(sig) != 1 else ''} reached q &lt; {thr:g}." if sig else
            f"No association reached q &lt; {thr:g}.")
-        + (f" Not tested (no level with two or more samples): {', '.join(esc(x) for x in design['not_tested'])}."
-           if design.get("not_tested") else "") + "</p>")
+        + (f" Not tested (no level with two or more samples): {', '.join(esc(x) for x in nt)}." if nt else "")
+        + "</p>")
+
+    def twin(v):
+        """The tested variable that splits the samples exactly as v does (one level of it for each level of v)."""
+        for w in fixed:
+            pairs = {(str(r.get(v) or ""), str(r.get(w) or "")) for r in md_rows if r.get(v) and r.get(w)}
+            if pairs and len(pairs) == len({a for a, _b in pairs}) == len({b for _a, b in pairs}):
+                return w
+        return ""
+    for v, w in [(v, (c.get("with"), c.get("same")) if isinstance(c, dict) else (c, True)) for v, c in conf.items()] \
+            + [(v, (twin(v), bool(twin(v)))) for v in blank]:
+        w, same = str(w[0] or ""), w[1]
+        out.append(f'<div class="note"><p style="margin:0"><b>{esc(v)} could not be tested on its own.</b> '
+                   + (f"It divides these samples exactly as {esc(w)} does, so an effect of one cannot be told "
+                      f"apart from an effect of the other: what is reported for {esc(w)} applies equally to {esc(v)}. "
+                      "Samples in which the two differ would be needed to separate them." if w and same else
+                      "Its effect cannot be separated from that of " + (esc(w) if w else "the other variables")
+                      + " in these samples (one follows from the other, or no sample has a value for both), so it was "
+                      "left out of the model. It can be tested in a run of its own.")
+                   + "</p></div>")
     if sig:
         rows = []
         for r in sig[:40]:
@@ -3824,7 +3938,29 @@ def _maaslin_section(run, T):
                      + (f" (the first 40 of {len(sig)})" if len(sig) > 40 else "")
                      + ". A positive coefficient means more (abundance) or more often present (prevalence) "
                        "at the level shown than at the reference level, or with a higher value of a "
-                       "numeric variable. All results: r_tables/maaslin3_results.csv; figures in maaslin3/."))
+                       "numeric variable."
+                       + (f" All results: {folder('r_tables/maaslin3_results.csv')}."
+                          if folder and folder("r_tables/maaslin3_results.csv") else "")))
+    if F:
+        terms = OrderedDict()
+        for r in done:
+            c, se = num(r, "coef"), num(r, "stderr")
+            if math.isfinite(c) and r.get("model") in ("abundance", "prevalence"):
+                terms.setdefault((r.get("metadata", ""), r.get("value", "")), []).append(
+                    {"f": UNRESOLVED_RE.sub("", r.get("feature", "")) if len({UNRESOLVED_RE.sub("", x.get("feature", ""))
+                     for x in done}) == len({x.get("feature") for x in done}) else r.get("feature", ""),
+                     "m": r.get("model", ""), "c": c, "se": se, "p": num(r, "pval_individual"),
+                     "q": q(r) if q(r) == q(r) else 1.0})
+        for (v, lev), rows_ in list(terms.items())[:4]:
+            what = v if lev == v or not lev else f"{v}: {lev}"
+            out.append(F(svg_maaslin(rows_, f"{what} — MaAsLin 3 coefficients", thr),
+                         f"MaAsLin 3 coefficients for {esc(what)}"
+                         + (" against the reference level" if lev and lev != v else "")
+                         + f", the {min(25, len({x['f'] for x in rows_}))} features with the smallest p-values. Right of "
+                           "zero: more abundant, or present more often, there. "
+                         + ("Filled marks reached" if any(x["q"] < thr for x in rows_) else "No mark is filled: none reached")
+                         + f" q &lt; {thr:g}, so the open ones show the direction and the uncertainty, not a difference.",
+                         folder("r_tables/maaslin3_results.csv", "maaslin3/figures/summary_plot.png") if folder else None))
     out.append('<div class="note"><p style="margin:0"><b>Read with the design in mind.</b> MaAsLin 3 '
                "adjusts every association for the other variables listed. With few samples per group the "
                "test has little power, so the absence of significant features is not evidence that groups "
@@ -3910,6 +4046,7 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
     inp = sum(float(t.get("input") or 0) for t in run.tracking) if run.tracking else 0
     fin = sum(float(t.get(run.retained_key) or 0) for t in run.tracking) if run.tracking else run.total
     kreads = (run.qc or {}).get("kingdom_reads") or {}
+    _ot = (run.qc or {}).get("offtarget") or {}
     arch_rows = an.archaea()
     n_arch = sum(r[1] for r in arch_rows)
 
@@ -4017,6 +4154,8 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
                    + (f"{fmt(run.host + run.euk)} reads ({100*(run.host+run.euk)/run.total:.1f}%) were host "
                       f"organelle or eukaryotic and are excluded from the community figures. "
                       if run.total and (run.host + run.euk) > 0 else
+                      f"{fmt(float(_ot.get('reads') or 0))} reads ({_ot.get('pct', 0)}%) were host organelle or "
+                      f"off-target and were removed before the analysis. " if _ot.get("removed") and _ot.get("reads") else
                       "No mitochondrial, chloroplast or eukaryotic reads were detected. "
                       if run.bacterial else "")
                    + "</p>")
@@ -4150,7 +4289,8 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
                        "repeated with a wider window.</p></div>")
 
     out.append(T(["Sample", "Reads", f"n_{run.feat1}"],
-                 [[esc(s), fmt(sum(an.mat[q][s] for q in run.abund)), fmt(an.n_features(s))] for s in S],
+                 [[esc(s), fmt(sum(an.mat[q][s] for q in run.abund)), fmt(an.n_features(s))]
+                  for s in run.samples if s in S or s in an.no_comm],
                  f"Reads and number of {unit} per sample after processing."))
     out.append(F(svg_rare(an), f"Rarefaction curves: expected number of {unit} against sequencing depth "
                  "for each sample.", folder("r_tables/rarefaction.csv")))
@@ -4429,12 +4569,27 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
                "minimum abundance, so singletons are absent and Chao1 and ACE stay close to the "
                "observed count. ")
     out.append(at + "</p>")
-    out.append(T(["Sample", "Reads", f"Observed {unit}", "Chao1", "ACE", "Shannon", "Simpson"],
-                 [[esc(s), fmt(sum(an.mat[q][s] for q in run.abund)), fmt(alpha[s]["Observed"]),
+    out.append(T(["Sample", "Community reads" if len(an.feats) < len(run.abund) else "Reads", f"Observed {unit}",
+                  "Chao1", "ACE", "Shannon", "Simpson"],
+                 [[esc(s), fmt(sum(an.mat[q][s] for q in an.feats)), fmt(alpha[s]["Observed"]),
                    f'{alpha[s]["Chao1"]:.1f}', f'{alpha[s]["ACE"]:.1f}', f'{alpha[s]["Shannon"]:.3f}',
                    f'{alpha[s]["Simpson"]:.3f}'] for s in S],
                  "Alpha diversity indices per sample. Shannon uses the natural logarithm; Simpson is "
-                 "1 &minus; &Sigma;p&sup2;, approaching 1 when no single organism dominates."))
+                 "1 &minus; &Sigma;p&sup2;, approaching 1 when no single organism dominates."
+                 + (" Host organelle and off-target reads are set aside." if len(an.feats) < len(run.abund) else "")))
+    if an.no_comm:
+        out.append('<div class="note"><p style="margin:0"><b>Not in the figures: '
+                   + ", ".join(esc(s) for s in an.no_comm)
+                   + ".</b> Every read left there after processing is host or off-target DNA, so there is no "
+                   "community to describe or compare.</p></div>")
+    few = [(s, sum(an.mat[q][s] for q in an.feats)) for s in S]
+    few = [(s, n_) for s, n_ in few if n_ < 500]
+    if few and len(an.feats) < len(run.abund):
+        out.append('<div class="note"><p style="margin:0"><b>Few community reads are left in '
+                   + ", ".join(f"{esc(s)} ({fmt(n_)})" for s, n_ in few)
+                   + ".</b> Most of what was sequenced there is host or off-target DNA. Percentages, diversity and "
+                   "group comparisons rest on very few reads in these samples and should be read with care, or the "
+                   "samples left out.</p></div>")
     if not many:
         out.append(F(svg_alpha(an, alpha), "Alpha diversity indices per sample.",
                      folder("r_tables/alpha_diversity.csv", "alpha_diversity.csv")))
@@ -4478,7 +4633,7 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
             bt += ("No replicated groups were defined for this run, so the comparison is descriptive. ")
         out.append(bt + "</p>")
         if len(S) <= 8:
-            feats = list(run.abund)
+            feats = an.feats
             rows = []
             for i in range(len(S)):
                 for j in range(i + 1, len(S)):
@@ -4542,7 +4697,7 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
     out += _group_section(run, an, alpha, S, F, T)
 
     out += _controls_section(run, an, T)
-    out += _maaslin_section(run, T)
+    out += _maaslin_section(run, T, F, folder)
 
     if pic:
         out += _picrust_result(pic, F, T, run=run)

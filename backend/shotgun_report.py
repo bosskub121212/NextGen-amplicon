@@ -1005,7 +1005,7 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
     out += _func(run, sm, S, T, F)[1]
     out += _mags(run, sm, S, T)[1]
     out += RB._controls_section(run, an, T)
-    out += RB._maaslin_section(run, T)
+    out += RB._maaslin_section(run, T, F)
 
     # Close relatives around a dominant species: shared k-mers, not extra organisms
     spill = []

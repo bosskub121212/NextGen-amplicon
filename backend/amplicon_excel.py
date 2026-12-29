@@ -36,13 +36,23 @@ def _book(run: RunData, samples: list[str]):
     emu = run.kind == "emu"
     unit = "ppm" if not run.counts_are_reads else "reads"
     idcol, bcols = (["Emu tax_id"], []) if emu else (["sequence"], BLAST_COLS)
-    head = ["SV"] + idcol + RANKS + bcols + [f"{s} {unit}" for s in samples] + [f"{s} %" for s in samples]
+    # Host organelle / off-target reads: in the ASV sheet, not in the profiles (amp_data._mark_organelle)
+    aside = any(a.get("set_aside") for a in run.asvs)
+    of_all = " of all reads" if aside else ""
+    head = ["SV"] + idcol + RANKS + bcols + [f"{s} {unit}" for s in samples] + [f"{s} %" + of_all for s in samples]
     tot = {s: sum(a["counts"].get(s, 0) for a in run.asvs) or 1 for s in samples}
     _sheet(wb, "Taxa" if emu else "ASV_taxonomy", head,
            [[a["sv"], a["id"] if emu else a["sequence"]] + [a["tax"].get(r, "") for r in RANKS]
             + [a.get(k, "") for k in bcols]
             + [a["counts"].get(s, 0) for s in samples]
             + [round(100 * a["counts"].get(s, 0) / tot[s], 4) for s in samples] for a in asvs])
+    if aside:
+        _sheet(wb, "Host_offtarget", ["Sample_ID", f"All {unit}", f"Host or off-target {unit}", "Host or off-target %",
+                                      f"Community {unit}"],
+               [[s, sum(a["counts"].get(s, 0) for a in run.asvs), run.set_aside_reads(s),
+                 round(100 * run.set_aside_reads(s) / tot[s], 2),
+                 sum(a["counts"].get(s, 0) for a in run.asvs) - run.set_aside_reads(s)] for s in samples])
+        tot = {s: sum(a["counts"].get(s, 0) for a in run.asvs if not a.get("set_aside")) or 1 for s in samples}
     for r in RANKS:
         tabs = {s: run.rank_table(r, s) for s in samples}
         labs = sorted({k for t in tabs.values() for k in t}, key=lambda k: -sum(t.get(k, 0) for t in tabs.values()))

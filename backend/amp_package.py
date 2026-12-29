@@ -381,6 +381,8 @@ def build_html(run: AD.RunData, s: str, root: Path, qc: dict, plots: dict, a: di
                                        "No read of this sample was assigned by Emu" if emu else
                                        "No reads of this sample passed filtering, merging and chimera removal")
                  + "; the profiles below are empty. Check the library or sequencing depth.</p>")
+    if run.set_aside_note(s):
+        o.append(f'<p class="note">{run.set_aside_note(s)}</p>')
     if not emu and (run.dir / "blast" / "taxonomy_blast.csv").exists():
         nt = run.non_target_share(s)
         nts = sorted({AD.label(x, "Species") for x in run.sample_asvs(s) if x.get("target") == "no"})

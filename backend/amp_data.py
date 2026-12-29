@@ -27,8 +27,14 @@ EMU_TRACK_COLS = ["raw_data", "qc_filtered", "primer_trimmed", "final", "assigne
 EMU_NOT_TAXA = {"unassigned", "unmapped", "mapped_unclassified"}
 
 
+ORGANELLE_RE = re.compile(r"Mitochondria|Chloroplast(?!ida)")      # not SILVA's Chloroplastida (green plants)
+
+
 def _v(x) -> str:
     x = (x or "").strip()
+    # "Lactobacillus--other": the reference's label for an unresolved part of the genus, counted under it as in
+    # the run report (report_builder.UNRESOLVED_RE)
+    x = re.sub(r"--+(other|unclassified|uncultured|unknown)$", "", x, flags=re.I)
     return "" if x in NA else x
 
 
@@ -110,6 +116,7 @@ class RunData:
             self._read_emu()
         else:
             self._read_asvs()
+        self._mark_organelle(mk)
         self._add_dropped()
         if self.kind == "emu":
             self._read_emu_tracking()
@@ -128,8 +135,36 @@ class RunData:
                 if r:
                     a["ncbi_un"] = r
         self.peer_names = list(self.samples)          # every sample of the run (name lookups only)
-        self.alpha = {s: alpha([a["counts"].get(s, 0) for a in self.asvs if not a.get("not_taxon")])
+        self.alpha = {s: alpha([a["counts"].get(s, 0) for a in self.asvs
+                                if not a.get("not_taxon") and not a.get("set_aside")])
                       for s in self.samples}
+
+    def _mark_organelle(self, marker: str):
+        """a["set_aside"]: host mitochondria / chloroplasts and, for a bacterial marker, eukaryotes. They stay
+        in the ASV table; the profiles, charts and diversity are of the community, as in the run report
+        (report_builder.Run._classify). Nothing is set aside when nothing else would be left."""
+        if marker == "SHOTGUN":
+            return
+        euk = not any(k in (marker or "16S") for k in ("18S", "12S", "ITS", "COX", "COI", "CYTB", "NEMA", "EUK"))
+        hit = [a for a in self.asvs
+               if any(ORGANELLE_RE.search(v) for v in a["tax"].values())
+               or (euk and a.get("domain") == "Eukaryota")]
+        if hit and len(hit) < len(self.asvs):
+            for a in hit:
+                a["set_aside"] = True
+
+    def set_aside_reads(self, s: str) -> int:
+        return sum(a["counts"].get(s, 0) for a in self.asvs if a.get("set_aside"))
+
+    def set_aside_note(self, s: str) -> str:
+        """The sentence a sample's own report carries about them ('' when there are none)."""
+        n, tot = self.set_aside_reads(s), sum(a["counts"].get(s, 0) for a in self.asvs)
+        if not n:
+            return ""
+        return (f"{n:,} of the {tot:,} reads ({100 * n / tot:.1f}%) are host organelle (mitochondria, chloroplast) or "
+                "off-target DNA that the primers also amplified. They are set aside: "
+                + ("nothing else was found, so the profiles below are empty." if n == tot else
+                   f"the profiles, charts and diversity below are of the remaining {tot - n:,} reads."))
 
     def _kind(self) -> str:
         sm = self.summary
@@ -161,7 +196,7 @@ class RunData:
             head = next(rd)
             self.samples = [h for h in head[1:]]
             rows = [r for r in rd if r]
-        tax = {}
+        tax, dom = {}, {}
         tp = self.dir / "taxonomy.csv"
         if tp.exists():
             with open(tp, newline="") as fh:
@@ -176,13 +211,14 @@ class RunData:
                     if t["Species"].endswith(" sp.") or t["Species"] == "sp.":
                         t["Species"] = ""
                     tax[r.get(idc, "")] = t
+                    dom[r.get(idc, "")] = _v(r.get("Domain") or r.get("Kingdom") or "")
         asvs = []
         for r in rows:
             tid = r[0]
             counts = {s: int(round(float(v or 0))) for s, v in zip(self.samples, r[1:])}
             asvs.append({"id": tid, "sequence": "", "counts": counts, "total": sum(counts.values()),
                          "not_taxon": tid.strip().lower() in EMU_NOT_TAXA,
-                         "tax": tax.get(tid, {k: "" for k in RANKS}),
+                         "tax": tax.get(tid, {k: "" for k in RANKS}), "domain": dom.get(tid, ""),
                          **{k: "" for k in ("best_hit", "pident", "qcov", "source", "accession", "rank_reached",
                                             "target", "ncbi_best", "ncbi_pident", "ncbi_accession", "agreement",
                                             "check")}})
@@ -323,6 +359,7 @@ class RunData:
                     t["Phylum"] = f"{k_} (unclassified)"
             asvs.append({"sequence": "" if by_id else seq, **({"id": seq} if by_id else {}),
                          "counts": counts, "total": sum(counts.values()), "tax": t,
+                         "domain": _v(tax.get(seq, {}).get("Domain") or tax.get(seq, {}).get("Kingdom") or ""),
                          **{k: b.get(k, "") for k in ("best_hit", "pident", "qcov", "source", "accession",
                                                      "rank_reached", "target", "ncbi_best", "ncbi_pident",
                                                      "ncbi_accession", "agreement", "check")}})
@@ -410,12 +447,15 @@ class RunData:
         return n
 
     def sample_asvs(self, s: str) -> list[dict]:
-        return [a for a in self.asvs if a["counts"].get(s, 0) > 0]
+        """The sample's features of the community (host organelle / off-target ones are set aside)."""
+        return [a for a in self.asvs if a["counts"].get(s, 0) > 0 and not a.get("set_aside")]
 
     def rank_table(self, rank: str, s: str | None = None) -> dict:
-        """{label: reads} for one sample, or for all samples summed."""
+        """{label: reads} of the community, for one sample or for all samples summed."""
         out = {}
         for a in self.asvs:
+            if a.get("set_aside"):
+                continue
             n = a["counts"].get(s, 0) if s else a["total"]
             if n:
                 k = label(a, rank)

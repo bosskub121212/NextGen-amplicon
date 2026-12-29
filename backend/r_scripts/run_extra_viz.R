@@ -22,5 +22,6 @@ if (!file.exists(xscript)) {
   quit(status = 1)
 }
 
+if (file.exists(file.path(sdir, "plot_helpers.R"))) source(file.path(sdir, "plot_helpers.R"))
 source(xscript)
 dada2_extra_viz(out_dir)

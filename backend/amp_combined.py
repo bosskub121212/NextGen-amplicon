@@ -151,6 +151,8 @@ def _report_files(root: Path, D: dict, feat: str, rparts, rsfx) -> dict:
          "alpha_diversity.csv": [],
          "r_tables/pca_scores.csv": have(D["beta"] / "PCoA_Bray_scores.csv", D["beta"] / "PCoA_Bray.png"),
          "beta_stats.txt": have(*sorted(D["beta"].glob("PERMANOVA_*.csv"))) if D["beta"].is_dir() else [],
+         "r_tables/maaslin3_results.csv": have(D["beta"].parent / "MaAsLin3" / "maaslin3_results.csv"),
+         "maaslin3/figures/summary_plot.png": have(D["beta"].parent / "MaAsLin3" / "summary_plot.png"),
          "r_tables/beta_heatmap.csv": have(D["beta"] / "bray_curtis_distance_matrix.csv",
                                            D["beta"] / "Bray_Curtis_heatmap.png"),
          "asvs.fasta": have(D["feat"] / f"{feat}_sequences.fasta"),
@@ -167,14 +169,27 @@ def _report_files(root: Path, D: dict, feat: str, rparts, rsfx) -> dict:
     return m
 
 
+def _r_figures_old(run: AD.RunData, folder: Path) -> bool:
+    """The figures in this folder were drawn with the reads that are now set aside: the script that draws the
+    community only leaves its mark (set_aside.json) beside its tables."""
+    return any(a.get("set_aside") for a in run.asvs) and not (folder / "set_aside.json").exists()
+
+
 def _taxa_tables(run: AD.RunData, d: Path, group: dict):
     """Per rank: every taxon's relative abundance (%) and reads per sample, the Top 30 wide and long,
     and each taxon's total share — the BI team's Top_taxa_all_levels/csv."""
     S = list(run.samples)
     # share of every read of the sample, Emu's unassigned included (it is a row of the tables), as the report
     # and its charts count it: a rank sums to 100 (dividing by the assigned reads gave 100.4% with that row)
-    tot = {s: sum(a["counts"].get(s, 0) for a in run.asvs) or 1 for s in S}
+    # Host organelle / off-target reads are set aside, as in the figures these tables are the numbers of
+    tot = {s: sum(a["counts"].get(s, 0) for a in run.asvs if not a.get("set_aside")) or 1 for s in S}
     allt = sum(tot.values()) or 1
+    if any(a.get("set_aside") for a in run.asvs):
+        every = {s: sum(a["counts"].get(s, 0) for a in run.asvs) for s in S}
+        _csv(d / "Host_and_offtarget_reads_per_sample.csv",
+             ["Sample", "All_reads", "Host_or_offtarget_reads", "Host_or_offtarget_pct", "Community_reads"],
+             [[s, every[s], run.set_aside_reads(s), f"{100 * run.set_aside_reads(s) / (every[s] or 1):.2f}",
+               every[s] - run.set_aside_reads(s)] for s in S])
     for rank in RANK_ORDER:
         per = {s: run.rank_table(rank, s) for s in S}
         names = sorted({k for t in per.values() for k in t},     # ties by name: the same order every build
@@ -187,7 +202,7 @@ def _taxa_tables(run: AD.RunData, d: Path, group: dict):
         top = [k for k in names if not k.startswith("Unassigned")][:30]
         _csv(d / f"{rank}_Top30_relative_abundance_per_sample_wide.csv", [rank] + S,
              [[k] + [f"{pct(k, s):.4f}" for s in S] for k in top]
-             + [["Other"] + [f"{100 - sum(pct(k, s) for k in top):.4f}" for s in S]])
+             + [["Other"] + [f"{(100 if any(per[s].values()) else 0) - sum(pct(k, s) for k in top):.4f}" for s in S]])
         _csv(d / f"{rank}_Top30_relative_abundance_per_sample_long.csv",
              ["Sample"] + (["Group"] if group else []) + [rank, "Relative_abundance_pct", "Reads"],
              [[s] + ([group.get(s, "")] if group else []) + [k, f"{pct(k, s):.4f}", per[s].get(k, 0)]
@@ -673,7 +688,14 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
             for a in run.asvs:
                 if a.get("sequence"):
                     fh.write(f">{a['sv']} {AD.label(a, 'Species')}\n{a['sequence']}\n")
-    for p in (run_dir.glob("r_plots/18_*.pdf") if whole and not sg else []):
+    # R's figures of a run made before v2.86.4 are of every read, host mitochondria included; the tables and the
+    # report beside them are of the community. They are left out rather than shipped as a second answer.
+    old_r = _r_figures_old(run, run_dir / "r_tables")          # r_plots/ (viz_pipeline.R)
+    old_root = _r_figures_old(run, run_dir)                    # the run folder's own (dada2_pipeline.R)
+    if whole and ((old_r and any(run_dir.glob("r_plots/*.pdf"))) or (old_root and (run_dir / "beta_stats.txt").exists())):
+        notes.append("R's own diversity figures were made with host organelle reads in them and are left out; "
+                     "run the job again to have them")
+    for p in (run_dir.glob("r_plots/18_*.pdf") if whole and not sg and not old_r else []):
         _put(p, D["feat"] / p.name)
     if (run_dir / "taxonomy_table_dada2.csv").exists():    # BLAST runs: the DADA2 naming kept beside, these ASVs
         with open(run_dir / "taxonomy_table_dada2.csv", newline="", encoding="utf-8-sig") as fh:
@@ -707,13 +729,13 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     # out: same data, other colours and order — they read as a second, different result
     if whole:
         # the BI team's places: prevalence with the beta figures, the species summary in 5., no number prefix
-        for p in sorted(run_dir.glob("r_plots/22*.pdf")):
+        for p in sorted(run_dir.glob("r_plots/22*.pdf")) if not old_r else []:
             nm = _strip_num(p.name)
             if nm.startswith("prevalence"):
                 _put(p, D["beta"] / p.name)
             else:
                 _put(p, D["taxa"] / nm)
-        if not any(run_dir.glob("r_plots/22_*.pdf")):
+        if not old_root and not any(run_dir.glob("r_plots/22_*.pdf")):
             _put(run_dir / "prevalence_abundance.pdf", D["beta"] / "prevalence_abundance.pdf")
     ids = {str(a.get("id", "")).split(";")[0] for a in run.asvs}
     seqs = {a.get("sequence") for a in run.asvs if a.get("sequence")}
@@ -802,7 +824,8 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     except Exception as ex:
         notes.append(f"rarefaction data not written ({ex})")
     # R's alpha and rarefaction figures repeat the report's; its Shannon rarefaction and rank-abundance do not
-    for p in (list(run_dir.glob("r_plots/03b_*.pdf")) + list(run_dir.glob("r_plots/03c_*.pdf")) if whole else []):
+    for p in (list(run_dir.glob("r_plots/03b_*.pdf")) + list(run_dir.glob("r_plots/03c_*.pdf"))
+              if whole and not old_r else []):
         _put(p, D["alpha"] / _strip_num(p.name))
     try:
         if len(S) < 2:
@@ -832,14 +855,20 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     except Exception as ex:
         notes.append(f"beta diversity tables not made ({ex})")
     if whole:
-        for f in ("beta_stats.txt", "beta_nmds_jaccard.pdf", "pca_scores.csv", "nmds_bray.csv"):
+        for f in ("beta_stats.txt", "beta_nmds_jaccard.pdf", "pca_scores.csv", "nmds_bray.csv") if not old_root else ():
             _put(run_dir / f, D["beta"] / "figures" / f)
-        _put(run_dir / "UPGMA", D["beta"] / "figures" / "UPGMA")
+        if not old_root:
+            _put(run_dir / "UPGMA", D["beta"] / "figures" / "UPGMA")
         # one sample: nothing to compare; two: PCA, UPGMA and distance boxplots say nothing (the report: 'PCoA
         # and UPGMA need three samples or more'), the Bray-Curtis / Jaccard heatmaps stay
-        for pat in (("05b*", "05c*", "12*", "17*", "20*") if len(S) >= 3 else ("17*",) if len(S) == 2 else ()):
+        for pat in (() if old_r else ("05b*", "05c*", "12*", "17*", "20*") if len(S) >= 3 else ("17*",) if len(S) == 2 else ()):
             for p in run_dir.glob(f"r_plots/{pat}.pdf"):
                 _put(p, D["beta"] / "figures" / p.name)
+
+        # differential abundance: the report cites these, and the result had neither the table nor the figure
+        _put(run_dir / "r_tables" / "maaslin3_results.csv", D["beta"].parent / "MaAsLin3" / "maaslin3_results.csv")
+        for f in ("summary_plot.png", "summary_plot.pdf"):
+            _put(run_dir / "maaslin3" / "figures" / f, D["beta"].parent / "MaAsLin3" / f)
 
     # 7. PICRUSt2 (the BI layout has no Excel and no 8.Reads: the filtered reads are in 2.Filter/<sample>/)
     progress(3, N, "Functional prediction")

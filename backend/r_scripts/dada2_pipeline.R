@@ -1850,6 +1850,33 @@ summary_data <- list(
 )
 write(toJSON(summary_data, auto_unbox=TRUE), file.path(opt$output, "summary.json"))
 
+# ── The community only, from here on ─────────────────────────────────────────
+# asv_table.csv and taxonomy_table.csv above hold every ASV. The figures, diversity and tests below are of the
+# community, as in the report: host organelle and off-target ASVs are set aside (tax_set_aside, plot_helpers.R).
+seqtab_every <- seqtab_nochim
+names_every  <- sample_names
+if (!is.null(tax) && exists("tax_set_aside", mode="function")) {
+  tryCatch({
+    off_ <- tax_set_aside(tax, opt$marker)
+    tax_set_aside_mark(opt$output, sum(off_))
+    if (any(off_)) {
+      st_   <- seqtab_nochim[, !off_, drop=FALSE]
+      gone_ <- rownames(st_)[rowSums(st_) == 0]
+      cat(sprintf("Set aside from the figures: %d host organelle / off-target ASVs, %.0f reads (%.1f%%)\n",
+                  sum(off_), sum(seqtab_nochim) - sum(st_), 100 * (1 - sum(st_) / max(1, sum(seqtab_nochim)))))
+      if (length(gone_)) {
+        cat("  Left out of the figures, nothing but host / off-target reads:", paste(gone_, collapse=", "), "\n")
+        st_ <- st_[!(rownames(st_) %in% gone_), , drop=FALSE]
+      }
+      if (nrow(st_) > 0) {
+        tax           <- tax[!off_, , drop=FALSE]
+        seqtab_nochim <- st_
+        sample_names  <- rownames(st_)
+      }
+    }
+  }, error=function(e) cat("  [skip] setting host reads aside:", e$message, "\n"))
+}
+
 prog(92, "Step 7/8 — Generating taxonomy & report plots...")
 cat("Generating plots...\n")
 # (has_ggplot2/has_reshape2/has_vegan/has_ape/has_pheatmap/has_scales are
@@ -1875,7 +1902,8 @@ make_pal <- function(n) {
 }
 
 n_samp    <- nrow(seqtab_nochim)
-samp_cols <- setNames(make_pal(n_samp), sample_names)
+track_cols <- setNames(make_pal(length(names_every)), names_every)    # read tracking shows every sample
+samp_cols  <- track_cols[sample_names]
 
 # ── Load metadata (if provided) ────────────────────────────────
 meta_df   <- NULL
@@ -2054,7 +2082,7 @@ tryCatch({
     p <- ggplot2::ggplot(long, ggplot2::aes(x=Step, y=Reads, group=Sample, colour=Sample)) +
       ggplot2::geom_line(linewidth=1) +
       ggplot2::geom_point(size=3) +
-      ggplot2::scale_colour_manual(values=samp_cols) +
+      ggplot2::scale_colour_manual(values=track_cols) +
       ggplot2::labs(title="Read Counts Through Pipeline Steps",
                     x="Pipeline Step", y="Number of Reads") +
       ggplot2::theme_bw(base_size=11) +
@@ -2064,12 +2092,12 @@ tryCatch({
   } else {
     pdf(file.path(opt$output, "read_tracking_plot.pdf"), width=9, height=5)
     par(mar=c(7,5,3,2))
-    matplot(t(track_df), type="b", lty=1, pch=16, lwd=2, col=samp_cols, xaxt="n",
+    matplot(t(track_df), type="b", lty=1, pch=16, lwd=2, col=track_cols, xaxt="n",
             main="Read Counts Through Pipeline Steps",
             ylab="Number of Reads", xlab="")
     axis(1, at=seq_along(step_names), labels=step_names, las=2, cex.axis=0.85)
     if (n_samp > 1) legend("topright", legend=sample_names,
-                            col=samp_cols, lty=1, lwd=2, pch=16, bty="n", cex=0.8)
+                            col=track_cols, lty=1, lwd=2, pch=16, bty="n", cex=0.8)
     dev.off()
   }
   cat("  read_tracking_plot.pdf\n")
@@ -2085,11 +2113,11 @@ tryCatch({
       df <- track_df2; df$Sample <- rownames(df)
       long <- reshape2::melt(df, id.vars="Sample", variable.name="Step", value.name="Reads")
       long$Step <- factor(long$Step, levels=colnames(track_df2))
-      long$SampleCol <- samp_cols[long$Sample]
+      long$SampleCol <- track_cols[long$Sample]
       p <- ggplot2::ggplot(long, ggplot2::aes(x=Step, y=Reads)) +
         ggplot2::geom_boxplot(fill="#3b82f620", outlier.shape=NA) +
         ggplot2::geom_jitter(ggplot2::aes(colour=Sample), width=0.15, size=2.5) +
-        ggplot2::scale_colour_manual(values=samp_cols) +
+        ggplot2::scale_colour_manual(values=track_cols) +
         ggplot2::scale_y_continuous(
           labels = if (has_scales) scales::label_comma() else function(x) format(x, big.mark=",", scientific=FALSE)
         ) +
@@ -3373,7 +3401,7 @@ tryCatch({
     # so the mistake was never reached and never reported.
     for (col_name in names(meta_cols)) {
       tryCatch({
-        out_f <- file.path(plots_dir, paste0("ASV_richness_by_", col_name, ".pdf"))
+        out_f <- file.path(opt$output, paste0("ASV_richness_by_", col_name, ".pdf"))
         obs_df[[col_name]] <- factor(obs_df[[col_name]])
         p <- ggplot2::ggplot(obs_df, ggplot2::aes_string(x=col_name, y="ObservedASVs", fill=col_name)) +
           ggplot2::geom_boxplot(outlier.size=1.5, alpha=0.85) +
@@ -3504,6 +3532,7 @@ tryCatch({
 # =============================================================
 tryCatch({
   cat("\n── Phylogenetic Tree ────────────────────────────────────────────\n")
+  seqtab_nochim <- seqtab_every          # asvs.fasta names the ASVs of asv_table.csv, set aside or not
   asv_seqs <- colnames(seqtab_nochim)
   n_asvs   <- length(asv_seqs)
   cat("  ASVs to align:", n_asvs, "\n")

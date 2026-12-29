@@ -164,6 +164,29 @@ dada2_extra_viz <- function(out_dir) {
   load_asv_matrix <- function() {
     raw <- read.csv(asv_file, check.names=FALSE)
     seq_col <- which(colnames(raw) == "sequence")
+    # host organelle / off-target ASVs are not the community (tax_set_aside, plot_helpers.R)
+    tax_id_file <- file.path(out_dir, "taxonomy.csv")            # Emu, VSEARCH: an ID column instead of sequences
+    if (length(seq_col) == 0 && file.exists(tax_id_file) && exists("tax_set_aside", mode="function")) {
+      raw <- tryCatch({
+        tx  <- read.csv(tax_id_file, check.names=FALSE, stringsAsFactors=FALSE)
+        mk  <- tryCatch(jsonlite::fromJSON(file.path(out_dir, "summary.json"))$marker, error=function(e) NULL)
+        off <- as.character(tx[[1]])[tax_set_aside(tx[, -1, drop=FALSE], if (is.null(mk)) "16S" else mk)]
+        k   <- raw[!(as.character(raw[[1]]) %in% off), , drop=FALSE]
+        num <- which(vapply(k, is.numeric, logical(1)))
+        k[, setdiff(seq_along(k), num[colSums(k[, num, drop=FALSE]) == 0]), drop=FALSE]
+      }, error=function(e) raw)
+    }
+    if (length(seq_col) == 1 && file.exists(tax_file) && exists("tax_set_aside", mode="function")) {
+      raw <- tryCatch({
+        tx  <- read.csv(tax_file, row.names=1, check.names=FALSE, stringsAsFactors=FALSE)
+        mk  <- tryCatch(jsonlite::fromJSON(file.path(out_dir, "summary.json"))$marker, error=function(e) NULL)
+        off <- rownames(tx)[tax_set_aside(tx, if (is.null(mk)) "16S" else mk)]
+        k   <- raw[!(raw[[seq_col]] %in% off), , drop=FALSE]
+        num <- setdiff(seq_along(k), seq_col)
+        k[, c(num[colSums(k[, num, drop=FALSE]) > 0], seq_col), drop=FALSE]
+      }, error=function(e) raw)
+      seq_col <- which(colnames(raw) == "sequence")
+    }
     if (length(seq_col) > 0) raw <- raw[, -seq_col, drop=FALSE]
     # FIXED: drop a leading non-numeric ID/OTU column if present. DADA2's own
     # asv_table.csv has no such column (rows are unnamed), but the QIIME2/VSEARCH

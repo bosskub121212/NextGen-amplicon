@@ -263,6 +263,7 @@ seq_fasta  <- file.path(EXP_DIR, "rep-seqs",       "dna-sequences.fasta")
 
 ps      <- NULL
 tax_df  <- NULL
+SET_ASIDE_IDS <- character(0)     # host organelle / off-target features: not in any figure (see tax_set_aside)
 
 if (IS_EMU_MODE) {
   # ── Emu mode: load asv_table.csv + taxonomy.csv ────────────────────────────
@@ -283,6 +284,7 @@ if (IS_EMU_MODE) {
     # Taxonomy table: rows = tax_id, cols = Kingdom..Species
     tax_raw <- read.csv(emu_tax_file, row.names=1, check.names=FALSE,
                         stringsAsFactors=FALSE)
+    if (has_plot_helpers) SET_ASIDE_IDS <- rownames(tax_raw)[tax_set_aside(tax_raw, MARKER)]
     tax_cols <- intersect(c("Kingdom","Phylum","Class","Order","Family","Genus","Species"),
                           colnames(tax_raw))
     tax_mat <- as.matrix(tax_raw[, tax_cols, drop=FALSE])
@@ -339,6 +341,7 @@ if (IS_EMU_MODE) {
     tax_ids   <- seq_to_id[rownames(tax_raw)]
     tax_raw   <- tax_raw[!is.na(tax_ids), , drop=FALSE]
     rownames(tax_raw) <- tax_ids[!is.na(tax_ids)]
+    if (has_plot_helpers) SET_ASIDE_IDS <- rownames(tax_raw)[tax_set_aside(tax_raw, MARKER)]
     tax_mat   <- as.matrix(tax_raw[, tax_cols, drop=FALSE])
     # Blank, not NA, is what actually reaches the plots: writing "" here and then
     # replacing only NA downstream left the unassigned group with an empty label,
@@ -443,6 +446,36 @@ if (file.exists(tree_file) && has_phyloseq && !is.null(ps)) {
     cat(sprintf("  Loaded phylogenetic tree: %d of %d taxa\n",
                 ntaxa(ps_tree), ntaxa(ps)))
   }, error=function(e) cat(sprintf("[WARN] Tree load error: %s\n", e$message)))
+}
+
+# ── the community only ────────────────────────────────────────────────────────
+# Host mitochondria and chloroplasts are co-amplified by 16S primers. The report sets them aside, and the
+# charts did not: the same sample read 74.6 % Alphaproteobacteria on a chart and 0.6 % in the report
+# (Rickettsiales > Mitochondria). Everything below - composition, alpha, beta, tests - is now of the community.
+if (has_phyloseq && !is.null(ps)) {
+  tryCatch({
+    if (!length(SET_ASIDE_IDS) && has_plot_helpers && !IS_EMU_MODE && !IS_DADA2_MODE &&
+        !is.null(tax_table(ps, errorIfNULL=FALSE)))
+      SET_ASIDE_IDS <- taxa_names(ps)[tax_set_aside(as(tax_table(ps), "matrix"), MARKER)]
+    off <- intersect(taxa_names(ps), SET_ASIDE_IDS)
+    if (has_plot_helpers) tax_set_aside_mark(TABLES_DIR, length(off))
+    if (length(off) && length(off) < ntaxa(ps)) {
+      all_reads <- sum(sample_sums(ps)); had <- sample_names(ps)[sample_sums(ps) > 0]
+      ps <- prune_taxa(!(taxa_names(ps) %in% off), ps)
+      cat(sprintf("  Set aside: %d host organelle / off-target features, %.0f reads (%.1f%% of all)\n",
+                  length(off), all_reads - sum(sample_sums(ps)),
+                  100 * (all_reads - sum(sample_sums(ps))) / max(1, all_reads)))
+      gone <- had[sample_sums(ps)[had] == 0]
+      if (length(gone)) {
+        cat(sprintf("  Left out, nothing but host / off-target reads: %s\n", paste(gone, collapse=", ")))
+        ps <- prune_samples(!(sample_names(ps) %in% gone), ps)
+      }
+      if (exists("ps_tree") && !is.null(ps_tree)) {
+        ps_tree <- prune_taxa(!(taxa_names(ps_tree) %in% off), ps_tree)
+        ps_tree <- prune_samples(sample_names(ps_tree) %in% sample_names(ps), ps_tree)
+      }
+    }
+  }, error=function(e) cat(sprintf("[WARN] Setting host reads aside: %s\n", e$message)))
 }
 
 # Load metadata
@@ -1066,6 +1099,8 @@ tryCatch({
       ps_glom <- tax_glom(ps, taxrank=rank, NArm=FALSE)
       ps_rel   <- transform_sample_counts(ps_glom, function(x) x / sum(x) * 100)
       melt_df  <- psmelt(ps_rel)
+      # the run's own order (A2, A3 … A23), as in the report — not the alphabet's (A11 … A19, A2)
+      melt_df$Sample <- factor(as.character(melt_df$Sample), levels=sample_names(ps))
       melt_df[[rank]] <- if (has_plot_helpers) tax_clean_labels(melt_df[[rank]]) else {
         v <- melt_df[[rank]]; v[is.na(v) | trimws(v) == ""] <- "Unclassified"; v
       }
@@ -3542,6 +3577,10 @@ if (!exists("dada2_extra_viz", mode="function")) {
     load_asv_mat <- function() {
       raw <- read.csv(asv_file, check.names=FALSE)
       sc  <- which(colnames(raw) == "sequence")
+      if (length(sc) == 1 && exists("tax_set_aside", mode="function") && file.exists(tax_file)) {
+        tx  <- read.csv(tax_file, row.names=1, check.names=FALSE, stringsAsFactors=FALSE)
+        raw <- raw[!(raw[[sc]] %in% rownames(tx)[tax_set_aside(tx, MARKER)]), , drop=FALSE]
+      }
       if (length(sc) > 0) raw <- raw[, -sc, drop=FALSE]
       # FIXED: drop a leading non-numeric ID/OTU column if present (QIIME2/VSEARCH's
       # asv_table.csv has one, DADA2's doesn't) — see dada2_extra_viz.R for the
