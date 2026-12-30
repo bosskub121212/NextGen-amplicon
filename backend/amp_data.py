@@ -86,7 +86,7 @@ def alpha(counts: list[int]) -> dict:
                    + f1 ** 2 * f2 * (f1 - 1) ** 2 / (4 * (f2 + 1) ** 4)) if f1 else 0.0
     p = [x / n for x in c] if n else []
     return {"Observed": s, "Chao1": round(chao, 2), "se.chao1": round(se, 2),
-            "Shannon": round(-sum(q * math.log(q) for q in p), 2) if p else 0.0,
+            "Shannon": round(0.0 - sum(q * math.log(q) for q in p), 2) if p else 0.0,
             "Simpson": round(1 - sum(q * q for q in p), 2) if p else 0.0}
 
 

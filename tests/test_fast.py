@@ -386,6 +386,9 @@ def main():
     import test_set_aside_fast               # host organelle reads out of every chart, table and index (v2.86.4)
     test_set_aside_fast.main()
     FAILS.extend(test_set_aside_fast.FAILS)
+    import test_beta_fast                    # trees, PCoA, distances by group, PERMANOVA: one meaning (v2.86.7)
+    test_beta_fast.main()
+    FAILS.extend(test_beta_fast.FAILS)
 
     import test_wgs_remap_fast               # ONT-WGS: mapping to a chosen reference, assembly-only mapping (v2.70)
     test_wgs_remap_fast.main()

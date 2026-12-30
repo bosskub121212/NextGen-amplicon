@@ -31,7 +31,13 @@ dada2_extra_viz <- function(out_dir) {
     tryCatch({
       m <- read.csv(mf, stringsAsFactors=FALSE)
       sid_col <- grep("sampleid|sample_id|sample", colnames(m), ignore.case=TRUE, value=TRUE)[1]
-      grp_col <- grep("^group$", colnames(m), ignore.case=TRUE, value=TRUE)[1]
+      # the form's own "group" when it was filled in, else the first column that holds groups (viz_pipeline.R)
+      filled <- function(cn) { v <- trimws(as.character(m[[cn]])); v[!is.na(v) & nzchar(v)] }
+      grp_col <- Filter(function(cn) length(filled(cn)) > 0, grep("^group$", colnames(m), ignore.case=TRUE, value=TRUE))[1]
+      if (is.na(grp_col))
+        grp_col <- Filter(function(cn) length(unique(filled(cn))) >= 2 && length(unique(filled(cn))) <= 20 &&
+                            max(nchar(filled(cn))) <= 40 && length(unique(filled(cn))) < length(filled(cn)),
+                          colnames(m)[!tolower(colnames(m)) %in% c(tolower(sid_col), "sampleid", "sample_id", "sample", "description")])[1]
       if (is.na(sid_col) || is.na(grp_col)) return(NULL)
       setNames(m[[grp_col]], m[[sid_col]])
     }, error=function(e) NULL)

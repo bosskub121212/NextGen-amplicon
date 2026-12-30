@@ -1440,7 +1440,7 @@ def _alpha_of(counts) -> dict:
         ace = (S - s_rare) + s_rare / cace + f1 / cace * g2
     ps = [x / N for x in c]
     return {"Observed": S, "Chao1": chao1, "ACE": ace,
-            "Shannon": -sum(p * math.log(p) for p in ps),
+            "Shannon": 0.0 - sum(p * math.log(p) for p in ps),      # not "-0.0" for a single ASV
             "Simpson": 1 - sum(p * p for p in ps)}
 
 
@@ -1725,7 +1725,8 @@ class Analysis:
     def permanova_groups(self, perms=999, seed=1):
         """PERMANOVA (Anderson 2001) of Bray–Curtis on the current groups, computed here so that it
         follows metadata.csv as it is now (the run's beta_stats.txt used the groups of the run).
-        {"R2", "F", "p", "n", "k", "perms"} or None without two groups and a replicate."""
+        {"R2", "F", "p", "n", "k", "perms", "exact"} or None without two groups and a replicate. Every arrangement of
+        the groups is tried where there are at most 10,000 (perms_exact() of plot_helpers.R does the same)."""
         if getattr(self, "_perm", "x") != "x":
             return self._perm
         import random as _r
@@ -1760,12 +1761,31 @@ class Analysis:
             return (b / (k - 1)) / (w / (n - k)) if w > 0 else float("inf")
         w0 = ssw(lab)
         f0 = fstat(w0)
-        rnd, L, hits = _r.Random(seed), list(lab), 1
-        for _ in range(perms):
-            rnd.shuffle(L)
-            if fstat(ssw(L)) >= f0 - 1e-12:
-                hits += 1
-        self._perm = {"R2": (sst - w0) / sst, "F": f0, "p": hits / (perms + 1), "n": n, "k": k, "perms": perms}
+        lim = min(f0 * (1 - 1e-6), 1e9)          # as good as the observed one, whatever rounding does to F
+        total = math.factorial(n)
+        for c in range(k):
+            total //= math.factorial(lab.count(c))
+        if total <= 10000:
+            def arrangements(left, cnt):
+                if not left:
+                    yield []
+                    return
+                for c in range(k):
+                    if cnt[c]:
+                        cnt[c] -= 1
+                        for rest in arrangements(left - 1, cnt):
+                            yield [c] + rest
+                        cnt[c] += 1
+            hits = sum(fstat(ssw(L)) >= lim for L in arrangements(n, [lab.count(c) for c in range(k)]))
+            p, perms = hits / total, total
+        else:
+            rnd, L, hits = _r.Random(seed), list(lab), 1
+            for _ in range(perms):
+                rnd.shuffle(L)
+                if fstat(ssw(L)) >= lim:
+                    hits += 1
+            p = hits / (perms + 1)
+        self._perm = {"R2": (sst - w0) / sst, "F": f0, "p": p, "n": n, "k": k, "perms": perms, "exact": total <= 10000}
         return self._perm
 
     # ── taxonomy ──────────────────────────────────────────────────────────────
@@ -3160,7 +3180,9 @@ def _group_section(run, an, alpha, S, F, T) -> list:
         rows.append([esc(g), (f"{sum(wi)/len(wi):.3f}" if wi else "&mdash;"),
                      (f"{sum(bt)/len(bt):.3f}" if bt else "&mdash;")])
     out.append('<div style="break-inside: avoid">')
-    out.append("<p>" + (f"PERMANOVA on Bray&ndash;Curtis dissimilarity ({pg['perms']} permutations) gave "
+    out.append("<p>" + ("PERMANOVA on Bray&ndash;Curtis dissimilarity ("
+                        + (f"all {fmt(pg['perms'])} arrangements of the groups" if pg["exact"] else
+                           f"{pg['perms']} permutations") + ") gave "
                         f"R&sup2; = {pg['R2']:.3f}, pseudo-F = {pg['F']:.2f}, p = {pg['p']:.3g}: the grouping explains "
                         f"{100*pg['R2']:.1f}% of the variation in composition"
                         + (", a significant difference between the groups. " if pg["p"] < 0.05 else
@@ -3426,8 +3448,8 @@ def _diversity_methods(run, an) -> list:
                   else (" Where samples are grouped (metadata.csv, also set after the run under Customise charts), "
                         if getattr(run, "pkg_files", None) is None else
                         f" Where samples are grouped ({esc(_cite(run, 'metadata.csv') or 'the job metadata')}), ")
-                       + "groups are compared by PERMANOVA on Bray&ndash;Curtis (999 permutations, "
-                       "Anderson 2001) and their alpha diversity by the Kruskal&ndash;Wallis test."
+                       + "groups are compared by PERMANOVA on Bray&ndash;Curtis (every arrangement of the "
+                       "groups where there are at most 10,000, 999 random permutations otherwise; Anderson 2001) and their alpha diversity by the Kruskal&ndash;Wallis test."
                   if an.groups and len(set(an.groups.values())) < len(an.samples) else "")
                + "</p>")
     return out
@@ -4442,7 +4464,10 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
                 f"genera), indicating distinct community structures. ")
     out.append(txt + "</p>")
     gu = an.rank_pct("Genus").get("Unclassified", {})
-    if gu:
+    if gu and 0 < max(gu.values()) < 0.05:
+        out.append("<p>Fewer than 0.1% of the reads of any sample are without a genus assignment "
+                   "(&ldquo;Unclassified&rdquo;).</p>")
+    elif gu and max(gu.values()) > 0:
         out.append(f"<p>Reads without a genus assignment made up "
                    f"{min(gu.values()):.1f}&ndash;{max(gu.values()):.1f}% of each sample; they are shown "
                    f"as &ldquo;Unclassified&rdquo; and are part of every percentage below.</p>")

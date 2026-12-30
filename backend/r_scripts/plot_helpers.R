@@ -175,3 +175,41 @@ tax_colors <- function(levels) {
   }
   out
 }
+
+
+# The permutations for adonis2: every arrangement of the group labels where there are at most 10,000 (14 samples as
+# 5 + 9: 2,002), so that the p-value is exact and the same in every file; 999 random ones otherwise. The report's own
+# PERMANOVA does the same (report_builder.permanova_groups). One row per arrangement but the observed one.
+perms_exact <- function(grp, max_n = 10000) {
+  g <- as.integer(factor(grp)); n <- length(g)
+  if (anyNA(g) || n < 3 || !requireNamespace("permute", quietly = TRUE)) return(999)
+  cnt <- as.integer(table(g))
+  if (lfactorial(n) - sum(lfactorial(cnt)) > log(max_n) + 1e-9) return(999)
+  arr <- list(integer(n))
+  for (k in seq_along(cnt)) {
+    arr <- unlist(lapply(arr, function(a) {
+      free <- which(a == 0L)
+      pick <- utils::combn(length(free), cnt[k], simplify = FALSE)
+      lapply(pick, function(p) { a[free[p]] <- k; a })
+    }), recursive = FALSE)
+  }
+  arr <- Filter(function(a) !identical(as.integer(a), g), arr)
+  if (!length(arr)) return(999)
+  # adonis2 permutes the samples, not the labels: the inverse of the permutation that gives this arrangement
+  P <- t(vapply(arr, function(a) { q <- integer(n); for (k in seq_along(cnt)) q[a == k] <- which(g == k); order(q) }, integer(n)))
+  # what adonis2 prints about them; without it vegan gives the matrix a control that permute cannot read
+  attr(P, "control") <- permute::how(nperm = nrow(P))
+  P
+}
+
+
+# The p of a one-term adonis2 with arrangements as good as the observed one counted as such. Swapping the names of two
+# groups of one size gives the same F but for rounding, which near-identical replicates (F in the thousands) blow up:
+# vegan's own tolerance then loses them (3 + 3 identical samples: 0.05 for 0.10). As report_builder.permanova_groups.
+adonis_p <- function(pm) {
+  fp <- attr(pm, "F.perm")
+  if (is.null(fp) || !is.finite(pm$F[1])) return(pm)
+  fp <- as.numeric(fp); lim <- min(pm$F[1] * (1 - 1e-6), 1e9)
+  pm$`Pr(>F)`[1] <- (sum(is.na(fp) | fp >= lim) + 1) / (length(fp) + 1)
+  pm
+}

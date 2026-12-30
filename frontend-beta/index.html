@@ -4209,9 +4209,13 @@ svg.pm{overflow:visible}
         return isFinite(v) ? v : null;
       }
       var xp = pct(head[cx]), yp = pct(head[cy]);
-      CHART.shape = {pts:pts,
-        xLab:(head[cx] || "Axis 1") + (xp == null ? "" : " (" + xp.toFixed(2) + "%)"),
-        yLab:(head[cy] || "Axis 2") + (yp == null ? "" : " (" + yp.toFixed(2) + "%)")};
+      /* Up to v2.86.6 the R step wrote its PCA of CLR values over pca_scores.csv. A PCoA of Bray-Curtis distances
+         has no coordinate beyond 1, that PCA has: say what it is until the job is rendered again. */
+      var clr = CHART.tab && CHART.tab.f === "pca_scores.csv" && pts.some(function(p){
+        return Math.abs(p.x) > 1 || Math.abs(p.y) > 1; });
+      CHART.shape = {pts:pts, oldPca:clr,
+        xLab:(clr ? "PCA (CLR) " : "") + (head[cx] || "Axis 1") + (xp == null ? "" : " (" + xp.toFixed(2) + "%)"),
+        yLab:(clr ? "PCA (CLR) " : "") + (head[cy] || "Axis 2") + (yp == null ? "" : " (" + yp.toFixed(2) + "%)")};
 
     } else if(kind === "stepbox"){
       /* One box per pipeline step, over the samples. read_tracking.csv is
@@ -4264,6 +4268,12 @@ svg.pm{overflow:visible}
       var rowNames = rows.slice(1).map(function(r){ return (r[0]||"").trim(); });
       var useNames = rowNames.length === names.length ? rowNames : names;
       learnNames(useNames);
+      /* r_tables' beta_heatmap.csv and jaccard_heatmap.csv hold SIMILARITY (1 on the diagonal), the run folder's own
+         matrices distance (0 there). Read as distances, the similarities joined the most different samples first. One
+         meaning from here on, the report's: distance, 0 = identical. */
+      var diag = m.map(function(r, i){ return r[i]; }).filter(isFinite);
+      if(diag.length && diag.every(function(v){ return v > 0.5; }))
+        m = m.map(function(r){ return r.map(function(v){ return isFinite(v) ? Math.max(0, 1 - v) : v; }); });
       CHART.shape = {names:canonList(useNames), m:m};
       if(!CHART.order.length) CHART.order = CHART.shape.names.slice();
 
@@ -5155,7 +5165,7 @@ svg.pm{overflow:visible}
     out.push(groupStrip(P, SH.names, ord, function(k){ return {p: P.x + k*cw + 1, s: cw}; }, false));
     out.push(groupStrip(P, SH.names, ord, function(k){ return {p: P.y + k*ch + 1, s: ch}; }, true));
     out.push(groupLegend(P, P.y));
-    out.push(rampLegend(P, "", lo, hi));
+    out.push(rampLegend(P, "distance", lo, hi));
     return out.join("");
   }
 
@@ -6539,6 +6549,10 @@ svg.pm{overflow:visible}
               + ' hidden. The top taxa are re-ranked from the samples still shown, so the colours '
               + 'and the size of “Other” describe this chart and not the whole run. Nothing is '
               + 'removed from the data or from the saved metadata.</div>'
+            : "")
+        + (CHART.shape && CHART.shape.oldPca
+            ? '<div class="hidnote">This job was rendered by an older version: the chart is a PCA of CLR values, not '
+              + 'the Bray-Curtis PCoA of the report. Press Re-render in R to have the PCoA.</div>'
             : "")
         + '<div class="samps" id="samps">'
         + ord.map(function(si, pos){
@@ -14674,7 +14688,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.6";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.7";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

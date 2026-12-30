@@ -62,6 +62,8 @@ if (!has_tax_helpers)
 })
 if (file.exists(.plot_helper_path)) source(.plot_helper_path)
 has_plot_helpers <- exists("tax_clean_labels", mode = "function")
+if (!exists("perms_exact", mode = "function")) perms_exact <- function(...) 999
+if (!exists("adonis_p", mode = "function")) adonis_p <- function(pm) pm
 
 .qc_helper_path <- file.path(dirname(.plot_helper_path), "qc_helpers.R")
 if (file.exists(.qc_helper_path)) source(.qc_helper_path)
@@ -2675,9 +2677,14 @@ tryCatch({
           cat("The distance matrix above is descriptive and remains valid.\n")
           return(invisible(NULL))
         }
-        grp_factor <- factor(gv)
+        # samples without a group are not a group of their own
+        if (!is.null(names(gv)) && all(rownames(dist_mat) %in% names(gv))) gv <- gv[rownames(dist_mat)]
+        in_ <- !is.na(gv) & nchar(gv) > 0
+        bc_dist <- as.dist(dist_mat[in_, in_, drop=FALSE])
+        grp_factor <- factor(gv[in_])
+        if (any(!in_)) cat(sprintf("\n\n%s: %d sample(s) without a value left out.", label, sum(!in_)))
         cat(sprintf("\n\n=== PERMANOVA (vegan::adonis2) — %s ===\n", label))
-        print(vegan::adonis2(bc_dist ~ grp_factor, permutations=999))
+        print(adonis_p(vegan::adonis2(bc_dist ~ grp_factor, permutations=perms_exact(grp_factor))))
         if (v$disp) {
           cat(sprintf("\n=== Beta Dispersion (vegan::betadisper) — %s ===\n", label))
           print(vegan::permutest(vegan::betadisper(bc_dist, grp_factor), permutations=999))
@@ -2758,7 +2765,7 @@ tryCatch({
           sub_d <- as.dist(as.matrix(bc_dist_pw)[subs, subs])
           sub_g <- factor(gv_vals[subs])
           tryCatch({
-            pm <- vegan::adonis2(sub_d ~ sub_g, permutations=999)
+            pm <- adonis_p(vegan::adonis2(sub_d ~ sub_g, permutations=perms_exact(sub_g)))
             data.frame(group1=pair[1], group2=pair[2],
                        R2=round(pm$R2[1],4), F.stat=round(pm$F[1],4),
                        p=pm$`Pr(>F)`[1], p.adj=NA_real_,
@@ -2783,14 +2790,15 @@ tryCatch({
                  if (!is.null(group_vec)) setNames(group_vec, sample_names) else NULL
     if (!is.null(gv_anosim)) {
       gv_vals_a <- gv_anosim[sample_names]
-      grp_fac_a <- factor(gv_vals_a)
+      in_a      <- !is.na(gv_vals_a) & nchar(gv_vals_a) > 0          # samples without a group are not a group
+      grp_fac_a <- factor(gv_vals_a[in_a])
       if (nlevels(grp_fac_a) >= 2) {
         rel_ab_an  <- seqtab_nochim / rowSums(seqtab_nochim)
         bc_dist_an <- vegan::vegdist(rel_ab_an, method="bray")
         sink_path  <- file.path(opt$output, "beta_anosim.txt")
         sink(sink_path)
         cat("=== ANOSIM (Bray-Curtis) ===\n\n")
-        anosi_res <- vegan::anosim(bc_dist_an, grp_fac_a, permutations=999)
+        anosi_res <- vegan::anosim(as.dist(as.matrix(bc_dist_an)[in_a, in_a]), grp_fac_a, permutations=999)
         print(anosi_res)
         cat("\n=== Pairwise ANOSIM ===\n")
         grps_a <- unique(gv_vals_a[!is.na(gv_vals_a) & nchar(gv_vals_a) > 0])

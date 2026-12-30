@@ -211,6 +211,8 @@ make_palette <- function(n) {
 })
 if (file.exists(.plot_helper_path)) source(.plot_helper_path)
 has_plot_helpers <- exists("tax_clean_labels", mode = "function")
+if (!exists("perms_exact", mode = "function")) perms_exact <- function(...) 999
+if (!exists("adonis_p", mode = "function")) adonis_p <- function(pm) pm
 
 # Shadow tax_colors() the way tax_glom() is shadowed above. It is the single
 # place every taxonomy figure asks for its fill colours, so overriding it here
@@ -526,7 +528,7 @@ if (!is.null(METADATA_FILE) && file.exists(METADATA_FILE)) {
       cand <- Filter(function(cn) any(nchar(meta_df[[cn]]) > 0), cand)     # the form's own "group", left empty
       if (!length(cand)) {
         cand <- Filter(function(cn) {
-          if (cn == "SampleID") return(FALSE)
+          if (tolower(cn) %in% c("sampleid", "sample_id", "sample", "#sampleid", "description")) return(FALSE)   # as the report
           v <- meta_df[[cn]]; v <- v[nchar(v) > 0]
           length(v) > 0 && max(nchar(v)) <= 40 && length(unique(v)) <= 20
         }, names(meta_df))
@@ -1375,13 +1377,13 @@ tryCatch({
   ord_pcoa  <- ordinate(ps_rel, method="PCoA", distance=dist_bc)
 
   eig   <- ord_pcoa$values$Eigenvalues
-  var_e <- round(eig / sum(abs(eig)) * 100, 1)
+  var_e <- round(eig / sum(eig[eig > 0]) * 100, 1)      # of the positive eigenvalues, as in the report
   pcoa_df <- as.data.frame(ord_pcoa$vectors[, 1:2])
   colnames(pcoa_df) <- c("PC1","PC2")
   pcoa_df$Sample <- rownames(pcoa_df)
   if (has_meta) pcoa_df[[GROUP_COL]] <- meta_df[pcoa_df$Sample, GROUP_COL]
 
-  # Save PCoA scores CSV for Preview page
+  # Save PCoA scores CSV for the console's PCoA chart (section 5b's PCA of CLR values has a file of its own)
   pca_out <- pcoa_df[, c("Sample","PC1","PC2")]
   if (has_meta && GROUP_COL %in% colnames(pcoa_df)) pca_out$Group <- pcoa_df[[GROUP_COL]]
   pca_out$PC1_var <- round(var_e[1], 2)
@@ -1517,7 +1519,8 @@ tryCatch({
         cat(sprintf(paste0("  [skip] PERMANOVA: %d sample(s) across %d group(s) leaves 0 residual ",
                            "degrees of freedom — the test would report R2 = 1 with no p-value\n"), n, k))
       } else {
-        pm <- adonis2(dist_bc ~ group_vec_beta)
+        pm <- if (length(gvb) == length(group_vec_beta))
+          adonis_p(adonis2(dist_bc ~ group_vec_beta, permutations=perms_exact(group_vec_beta))) else adonis2(dist_bc ~ group_vec_beta)
         write.csv(as.data.frame(pm),
                   file.path(TABLES_DIR, "permanova_BrayCurtis.csv"))
         cat("  ✓ Saved: permanova_BrayCurtis.csv\n")
@@ -1528,7 +1531,7 @@ tryCatch({
   # ── Pairwise PERMANOVA ──
   if (has_meta && has_vegan) {
     tryCatch({
-      gv_pw <- meta_df[sample_names(ps), GROUP_COL]
+      gv_pw <- setNames(as.character(meta_df[sample_names(ps), GROUP_COL]), sample_names(ps))
       grps_pw <- unique(gv_pw[!is.na(gv_pw) & nchar(gv_pw) > 0])
       if (length(grps_pw) >= 2) {
         pw_rows <- do.call(rbind, lapply(combn(grps_pw, 2, simplify=FALSE), function(pair) {
@@ -1537,7 +1540,7 @@ tryCatch({
           sub_d <- as.dist(as.matrix(dist_bc)[subs, subs])
           sub_g <- factor(gv_pw[subs])
           tryCatch({
-            pm2 <- adonis2(sub_d ~ sub_g, permutations=999)
+            pm2 <- adonis_p(adonis2(sub_d ~ sub_g, permutations=perms_exact(sub_g)))
             data.frame(group1=pair[1], group2=pair[2],
                        R2=round(pm2$R2[1],4), F.stat=round(pm2$F[1],4),
                        p=pm2$`Pr(>F)`[1], p.adj=NA_real_, stringsAsFactors=FALSE)
@@ -1555,10 +1558,11 @@ tryCatch({
   # ── ANOSIM (global + pairwise) ──
   if (has_vegan) {
     tryCatch({
-      gv_an  <- if (has_meta) meta_df[sample_names(ps), GROUP_COL] else NULL
+      gv_an  <- if (has_meta) setNames(as.character(meta_df[sample_names(ps), GROUP_COL]), sample_names(ps)) else NULL
       if (!is.null(gv_an) && length(unique(gv_an)) >= 2) {
-        grp_fac_an <- factor(gv_an)
-        anosi_res  <- anosim(dist_bc, grp_fac_an, permutations=999)
+        in_an      <- !is.na(gv_an) & nchar(gv_an) > 0
+        grp_fac_an <- factor(gv_an[in_an])
+        anosi_res  <- anosim(as.dist(as.matrix(dist_bc)[in_an, in_an]), grp_fac_an, permutations=999)
         sink_path  <- file.path(TABLES_DIR, "beta_anosim.txt")
         sink(sink_path)
         cat("=== ANOSIM (Bray-Curtis) ===\n\n"); print(anosi_res)
@@ -1687,15 +1691,15 @@ if (has_ggplot2) {
       theme_bw()
     save_pdf(p_scree, "05b_PCA_scree.pdf", width=8, height=5)
 
-    # Save pca_scores.csv with PC3 + variance % columns for Edit Charts
+    # Not pca_scores.csv: that is the PCoA of section 5, and the console's PCoA chart showed this PCA in its place
     pca_out <- pca_sc[, c("Sample", "PC1", "PC2")]
     if (n_pc >= 3 && "PC3" %in% colnames(pca_sc)) pca_out$PC3 <- pca_sc$PC3
     if (has_meta && GROUP_COL %in% colnames(pca_sc)) pca_out$Group <- pca_sc[[GROUP_COL]]
     pca_out$PC1_var <- round(var_exp[1], 2)
     pca_out$PC2_var <- round(var_exp[2], 2)
     if (n_pc >= 3) pca_out$PC3_var <- round(var_exp[3], 2)
-    write.csv(pca_out, file.path(TABLES_DIR, "pca_scores.csv"), row.names=FALSE)
-    cat("  ✓ Saved: pca_scores.csv\n")
+    write.csv(pca_out, file.path(TABLES_DIR, "pca_clr_scores.csv"), row.names=FALSE)
+    cat("  ✓ Saved: pca_clr_scores.csv\n")
 
     # Save PCA scree CSV
     write.csv(scree_df, file.path(TABLES_DIR, "pca_scree.csv"), row.names=FALSE)
@@ -1712,13 +1716,16 @@ if (has_meta && has_ggplot2 && has_vegan) {
   tryCatch({
     ps_rel_bp  <- transform_sample_counts(ps, function(x) x/sum(x))
     dist_bc_bp <- phyloseq::distance(ps_rel_bp, method="bray")
-    gv_bp      <- meta_df[sample_names(ps), GROUP_COL]
+    # named: a data frame's column is not, and every look-up by sample below gave NA (one box, "NA")
+    gv_bp      <- setNames(as.character(meta_df[sample_names(ps), GROUP_COL]), sample_names(ps))
     dm_bp      <- as.matrix(dist_bc_bp)
     sn_bp      <- rownames(dm_bp)
 
     dist_pairs <- do.call(rbind, lapply(seq_len(nrow(dm_bp)-1), function(i) {
       do.call(rbind, lapply(seq(i+1, nrow(dm_bp)), function(j) {
-        gi <- gv_bp[sn_bp[i]]; gj <- gv_bp[sn_bp[j]]
+        gi <- gv_bp[[sn_bp[i]]]; gj <- gv_bp[[sn_bp[j]]]
+        if (is.na(gi) || is.na(gj) || gi == "" || gj == "") return(NULL)
+        if (gi > gj) { g_ <- gi; gi <- gj; gj <- g_ }               # "A vs B" and "B vs A" are one box
         data.frame(Distance=dm_bp[i,j],
                    Type=ifelse(gi==gj,"Within","Between"),
                    Group1=gi, Group2=gj, stringsAsFactors=FALSE)

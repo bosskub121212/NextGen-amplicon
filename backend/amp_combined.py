@@ -169,6 +169,22 @@ def _report_files(root: Path, D: dict, feat: str, rparts, rsfx) -> dict:
     return m
 
 
+def _drop_unknown_group(p: Path):
+    """R's score tables of runs before v2.86.7 say Group = Unknown for every sample when the form's own 'group' column
+    was empty although another one was filled in: the column says nothing and is left out."""
+    if not p.is_file():
+        return
+    with open(p, newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    if len(rows) < 2 or "Group" not in rows[0]:
+        return
+    k = rows[0].index("Group")
+    if all(len(r) > k and r[k] in ("Unknown", "") for r in rows[1:]):
+        p.unlink()                       # a hard link to the run's own file: that one must keep what it holds
+        with open(p, "w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows([r[:k] + r[k + 1:] for r in rows])
+
+
 def _r_figures_old(run: AD.RunData, folder: Path) -> bool:
     """The figures in this folder were drawn with the reads that are now set aside: the script that draws the
     community only leaves its mark (set_aside.json) beside its tables."""
@@ -863,6 +879,8 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     if whole:
         for f in ("beta_stats.txt", "beta_nmds_jaccard.pdf", "pca_scores.csv", "nmds_bray.csv") if not old_root else ():
             _put(run_dir / f, D["beta"] / "figures" / f)
+            if f.endswith(".csv"):
+                _drop_unknown_group(D["beta"] / "figures" / f)
         if not old_root:
             _put(run_dir / "UPGMA", D["beta"] / "figures" / "UPGMA")
         # one sample: nothing to compare; two: PCA, UPGMA and distance boxplots say nothing (the report: 'PCoA
