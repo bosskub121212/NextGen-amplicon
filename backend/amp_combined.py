@@ -172,7 +172,11 @@ def _report_files(root: Path, D: dict, feat: str, rparts, rsfx) -> dict:
 def _r_figures_old(run: AD.RunData, folder: Path) -> bool:
     """The figures in this folder were drawn with the reads that are now set aside: the script that draws the
     community only leaves its mark (set_aside.json) beside its tables."""
-    return any(a.get("set_aside") for a in run.asvs) and not (folder / "set_aside.json").exists()
+    try:
+        rule = int(json.loads((folder / "set_aside.json").read_text()).get("rule") or 1)
+    except (OSError, ValueError):
+        rule = 0
+    return any(a.get("set_aside") for a in run.asvs) and rule < 2
 
 
 def _taxa_tables(run: AD.RunData, d: Path, group: dict):

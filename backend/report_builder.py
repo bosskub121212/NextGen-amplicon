@@ -189,6 +189,7 @@ def _chunks(items, k=CHUNK):
 RANKS = ["Phylum", "Class", "Order", "Family", "Genus", "Species"]
 
 # Genus labels meaning "we could not resolve this", in every spelling seen so far.
+DNA_RE = re.compile(r"^[ACGTUN]{20,}$", re.I)
 ORGANELLE_RE = re.compile(r"Mitochondria|Chloroplast(?!ida)")      # not SILVA's Chloroplastida (green plants)
 UNRESOLVED_RE = re.compile(r"--+(other|unclassified|uncultured|unknown)$", re.I)
 BLANK_RE = re.compile(
@@ -559,10 +560,17 @@ class Run:
             if s not in self.host_seqs and (r.get(top) or "") == "Eukaryota"
         ]
         host_set = set(self.host_seqs) | set(self.euk_seqs)
+        self.odd_seqs, self.amplicon_len = [], 0
+        if not self.euk_target:
+            self.odd_seqs, self.amplicon_len = wrong_length(
+                {s: self._clean_genus(r.get("Genus")) or "" for s, r in self.tax.items() if s not in host_set})
+            host_set |= set(self.odd_seqs)
         self.bact_seqs = [s for s in self.tax if s not in host_set]
+        self.odd = sum(self.abund.get(s, 0) for s in self.odd_seqs)
 
         self.host = sum(self.abund.get(s, 0) for s in self.host_seqs)
         self.euk = sum(self.abund.get(s, 0) for s in self.euk_seqs)
+        self.aside = self.host + self.euk + self.odd
         self.bacteria = sum(self.abund.get(s, 0) for s in self.bact_seqs)
 
         self.genera = Counter()
@@ -942,7 +950,7 @@ def svg_composition(runs) -> str:
     for i, run in enumerate(runs):
         y = 18 + i * pitch
         tot = run.total or 1
-        vals = {"host": run.host + run.euk, "nogen": run.no_genus,
+        vals = {"host": run.aside, "nogen": run.no_genus,
                 "samp": max(run.bacteria - run.no_genus, 0)}
         p.append(f'<text x="{x0}" y="{y-5}" font-size="8.5" fill="{INK}" '
                  f'font-family="DejaVu Sans Mono">{esc(run.label)}</text>')
@@ -1337,7 +1345,7 @@ def build_html(runs, title=None, app="NextGen-Amplicon", company="", subtitle=No
         if any(v is not None for v in vals):
             srows.append([f"Reads placed to {rank.lower()}"] +
                          [f"{v}%" if v is not None else "—" for v in vals])
-    srows += [["Host / non-bacterial reads"] + [fmt(r.host + r.euk) for r in runs],
+    srows += [["Host / non-bacterial reads"] + [fmt(r.aside) for r in runs],
               ["Bacteria named to genus"] + [fmt(max(r.bacteria - r.no_genus, 0)) for r in runs]]
     out.append(_tbl([""] + [esc(n) for n in names], srows))
 
@@ -1347,9 +1355,9 @@ def build_html(runs, title=None, app="NextGen-Amplicon", company="", subtitle=No
                        "in the tables above follow from what was changed between them.")
     r = runs[-1]
     if r.total:
-        bullets.append(f"{100*(r.host+r.euk)/r.total:.0f}% of analysed reads are host or other "
+        bullets.append(f"{100*r.aside/r.total:.0f}% of analysed reads are host or other "
                        "non-bacterial material co-amplified by the primers.")
-    if r.total and (r.host + r.euk) / r.total >= 0.05:
+    if r.total and r.aside / r.total >= 0.05:
         bullets.append("A host-blocking primer would recover most of the reads currently spent on host DNA.")
     out.append("<ul>" + "".join(f"<li>{b}</li>" for b in bullets) + "</ul>")
 
@@ -1450,6 +1458,22 @@ def _hurlbert(counts, n) -> float:
             continue
         s += 1.0 - math.exp(lg(N - x + 1) - lg(n + 1) - lg(N - x - n + 1) - lc)
     return s
+
+
+def wrong_length(genus: dict) -> tuple[list, float]:
+    """({sequence: genus or ''}) -> (the sequences that are not the amplicon, its median length).
+
+    Products of non-specific priming: no genus, and more than 15 % off the median length of the ASVs that have one.
+    A sequence with a genus is never among them; under five named ASVs there is no length to judge by. The same rule as
+    tax_set_aside() of plot_helpers.R and amp_data."""
+    if not genus or not all(DNA_RE.match(s) for s in genus):
+        return [], 0
+    named = sorted(len(s) for s, g in genus.items() if g)
+    if len(named) < 5:
+        return [], 0
+    k = len(named) // 2
+    m = named[k] if len(named) % 2 else (named[k - 1] + named[k]) / 2
+    return [s for s, g in genus.items() if not g and (len(s) < 0.85 * m or len(s) > 1.15 * m)], m
 
 
 def _bray(a, b) -> float:
@@ -1615,7 +1639,10 @@ class Analysis:
             forced = getattr(self.run, "group_pick", "")
             if forced and forced in keys and forced != idk:
                 col = forced
-            col = col or next((k for k in keys if k in ("group", "Group")), "")
+            filled = lambda k: any(str(r.get(k) or "").strip() for r in rows)
+            if col and not filled(col):
+                col = ""                 # the form's own "group" column, left empty, hid the ones that were filled in
+            col = col or next((k for k in keys if k in ("group", "Group") and filled(k)), "")
             if not col:
                 col = next((k for k in keys if k.lower() not in skip
                             and len({(r.get(k) or "").strip() for r in rows} - {""}) >= 2), "")
@@ -2880,8 +2907,10 @@ def _methods(run, an):
             out.append("<p>No primer sequences were given, so primer trimming was skipped.</p>")
         out.append("<h3>Denoising and ASV inference</h3>")
         out.append(f"<p>Trimmed reads were processed with DADA2. Quality filtering used "
-                   f"<span class=\"mono\">filterAndTrim()</span> with truncation at {run.trunc} bases "
-                   f"(forward / reverse), maxEE = {p.get('maxEE_F')} / {p.get('maxEE_R')}, truncQ = 2, "
+                   f"<span class=\"mono\">filterAndTrim()</span> "
+                   + ("without truncation" if not (int(p.get("truncLen_F") or 0) or int(p.get("truncLen_R") or 0)) else
+                      f"with truncation at {run.trunc} bases (forward / reverse)")
+                   + f", maxEE = {p.get('maxEE_F')} / {p.get('maxEE_R')}, truncQ = 2, "
                    f"maxN = 0 and PhiX removal. Error models were learned separately for forward and "
                    f"reverse reads ({fmt(p.get('nbases') or 1e8)} bases), and exact amplicon sequence "
                    f"variants (ASVs) were inferred with <span class=\"mono\">dada()</span> "
@@ -2912,6 +2941,11 @@ def _methods(run, an):
                          if run.euk_target else
                          " and eukaryotic ASVs were identified from the assigned lineage and set aside from the "
                          "community figures.</p>")))
+        if run.odd:
+            out.append(f"<p>Primers can also amplify unrelated host DNA (non-specific priming). ASVs without a genus whose "
+                       f"length differs by more than 15% from the {run.amplicon_len:g} bp median of the ASVs with one were "
+                       f"taken for such products and set aside too: {fmt(len(run.odd_seqs))} ASVs, {fmt(run.odd)} reads. "
+                       f"Every ASV stays in the ASV table.</p>")
     return out + _diversity_methods(run, an)
 
 
@@ -4151,9 +4185,10 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
                       f"and resolved into {run.n_asvs} {run.feat}. ")
                    + (f"{fmt(kreads.get('Bacteria', 0))} reads were classified as Bacteria and "
                       f"{fmt(kreads.get('Archaea', 0))} as Archaea. " if kreads and run.bacterial else "")
-                   + (f"{fmt(run.host + run.euk)} reads ({100*(run.host+run.euk)/run.total:.1f}%) were host "
-                      f"organelle or eukaryotic and are excluded from the community figures. "
-                      if run.total and (run.host + run.euk) > 0 else
+                   + (f"{fmt(run.aside)} reads ({100*run.aside/run.total:.1f}%) were host organelle"
+                      + (", eukaryotic or non-specific products (unidentified, of the wrong length)" if run.odd else
+                         " or eukaryotic") + " and are excluded from the community figures. "
+                      if run.total and run.aside > 0 else
                       f"{fmt(float(_ot.get('reads') or 0))} reads ({_ot.get('pct', 0)}%) were host organelle or "
                       f"off-target and were removed before the analysis. " if _ot.get("removed") and _ot.get("reads") else
                       "No mitochondrial, chloroplast or eukaryotic reads were detected. "
@@ -4305,9 +4340,13 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
         _bact = run.bacterial
         out.append(T(["Category", "Reads", "Share"], [
             ["Host organelle (mitochondria / chloroplast)", fmt(_org), f'{qc.get("organelle_pct", 0)}%'],
+            *([["Non-specific products (no genus, wrong length)", fmt(run.odd),
+                f"{100 * run.odd / run.total:.2f}%" if run.total else "&mdash;"]] if run.odd else []),
             ["Outside the target domain (" + ("eukaryotes" if _bact else "bacteria and archaea") + ")",
              fmt(_dom), _dpct],
-            ["Total off-target", fmt(qc.get("reads", 0)), f'{qc.get("pct", 0)}%'],
+            ["Total off-target", fmt(float(qc.get("reads", 0) or 0) + run.odd),
+             f"{100 * (float(qc.get('reads', 0) or 0) + run.odd) / run.total:.2f}%" if run.odd and run.total
+             else f'{qc.get("pct", 0)}%'],
             ["Not assigned at domain level (not counted above)", fmt(qc.get("unassigned_reads", 0)),
              f'{qc.get("unassigned_pct", 0)}%']],
             "Off-target reads. &ldquo;Universal&rdquo; 16S primers co-amplify host mitochondrial DNA."
@@ -4376,7 +4415,7 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
         cap = (f"Relative abundance of the {len(keep)} most abundant "
                f"{PLURAL.get(rank, rank.lower()) if len(keep) != 1 else rank.lower()} per sample"
                + ". Percentages are of each sample&rsquo;s community reads"
-               + (" with host organelle reads set aside" if run.host + run.euk > 0 else "") + ".")
+               + (" with host organelle and off-target reads set aside" if run.aside > 0 else "") + ".")
         if not many:
             out.append(f'<h3 class="pbreak">Top 30 {rank} (Relative Abundance)</h3>')
             out.append(F(svg_stacked(an, rank, 30), cap, folder(f"r_tables/taxonomy_{rank.lower()}.csv")))
@@ -4705,8 +4744,8 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
     # ── notes / references ───────────────────────────────────────────────────
     out.append('<h2 class="pbreak">Notes on reading this report</h2>')
     notes = []
-    if run.total and run.host + run.euk > 0:
-        notes.append(f"{100*(run.host+run.euk)/run.total:.1f}% of analysed reads are host organelle or "
+    if run.total and run.aside > 0:
+        notes.append(f"{100*run.aside/run.total:.1f}% of analysed reads are host organelle or "
                      "other non-bacterial material and are excluded from the composition figures.")
     if run.unresolved:
         notes.append(f"{fmt(sum(run.unresolved.values()))} reads carry a genus label the reference marks "

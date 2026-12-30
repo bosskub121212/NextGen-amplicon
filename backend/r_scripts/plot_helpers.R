@@ -72,7 +72,12 @@ tax_clean_labels <- function(x) {
 # (mitochondria, chloroplasts; they sit in the table as an ordinary family) and, for a bacterial marker,
 # eukaryotes. The same rule as report_builder.Run._classify, so that every chart is of the reads the
 # report counts. All FALSE when nothing else would be left. `tax`: matrix or data frame, ranks as columns.
-tax_set_aside <- function(tax, marker = "16S") {
+# Third rule (v2.86.5), bacterial markers with sequences: 16S primers also pick up pieces of the host's nuclear DNA.
+# They have no name below "Bacteria" and any length but the amplicon's (job Inflam: 96 % of A18 was "Unclassified",
+# 40-340 bp human fragments beside 427 bp amplicons). An ASV without a genus whose length is more than 15 % off the
+# median length of the ASVs with one is set aside. An ASV with a genus never is. report_builder.wrong_length() and
+# amp_data use the same rule. `seqs`: the sequences, when the row names are not.
+tax_set_aside <- function(tax, marker = "16S", seqs = rownames(tax)) {
   n <- nrow(tax)
   if (is.null(n) || n == 0) return(logical(0))
   marker <- toupper(paste0(marker, ""))
@@ -88,6 +93,14 @@ tax_set_aside <- function(tax, marker = "16S") {
       v <- sub("^[a-z]__", "", as.character(tax[, top[1]]))
       off <- off | (!is.na(v) & v == "Eukaryota")
     }
+    if ("Genus" %in% colnames(tax) && length(seqs) == n && n > 0 &&
+        all(grepl("^[ACGTUNacgtun]{20,}$", seqs))) {
+      named <- !off & tax_clean_labels(tax[, "Genus"]) != TAXA_UNASSIGNED
+      if (sum(named) >= 5) {
+        len <- nchar(seqs); m <- stats::median(len[named])
+        off <- off | (!named & (len < 0.85 * m | len > 1.15 * m))
+      }
+    }
   }
   if (all(off)) off[] <- FALSE
   off
@@ -97,7 +110,7 @@ tax_set_aside <- function(tax, marker = "16S") {
 # The mark that the tables and figures of a folder are of the community only: Download results leaves out the
 # R figures of a run made before this (amp_combined._r_figures_old).
 tax_set_aside_mark <- function(dir, n) {
-  tryCatch(writeLines(sprintf('{"community_only": true, "features_set_aside": %d}', as.integer(n)),
+  tryCatch(writeLines(sprintf('{"rule": 2, "features_set_aside": %d}', as.integer(n)),
                       file.path(dir, "set_aside.json")), error = function(e) invisible(NULL))
 }
 

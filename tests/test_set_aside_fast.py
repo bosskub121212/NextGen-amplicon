@@ -86,7 +86,9 @@ def community():
           off["A2"]["Host_or_offtarget_reads"] == "153" and off["A2"]["Community_reads"] == "100", off)
     (t / "r" / "r_tables").mkdir()
     old = AC._r_figures_old(d, t / "r" / "r_tables")
-    (t / "r" / "r_tables" / "set_aside.json").write_text("{}")
+    (t / "r" / "r_tables" / "set_aside.json").write_text('{"community_only": true}')          # v2.86.4's mark
+    old = old and AC._r_figures_old(d, t / "r" / "r_tables")
+    (t / "r" / "r_tables" / "set_aside.json").write_text('{"rule": 2, "features_set_aside": 3}')
     check("R figures made with the host reads in them are not shipped beside the new tables; r_plots/ and the run "
           "folder's own are told apart", old and not AC._r_figures_old(d, t / "r" / "r_tables")
           and AC._r_figures_old(d, t / "r"))
@@ -133,6 +135,56 @@ def community():
     rs = RB.Analysis(RB.Run(t / "m", RB.KITOME, "M"))
     check("…and the report still computes its diversity", rs.alpha()["S1x"]["Observed"] == 2)
     return t
+
+
+def lengths(t: Path):
+    """v2.86.5 — products of non-specific priming: no genus, and not the amplicon's length."""
+    import amp_data as AD
+    import report_builder as RB
+    r = random.Random(5)
+    dna = lambda n: "".join(r.choice("ACGT") for _ in range(n))
+    named = [["Bacteria", "Bacillati", "Bacillota", "Bacilli", "Lactobacillales", "Lactobacillaceae", g, ""] for g in
+             ("Lactobacillus", "Limosilactobacillus--other", "Lacticaseibacillus", "Pediococcus", "Weissella", "Leuconostoc")]
+    none = ["Bacteria"] + [""] * 7
+    rows = [(dna(n), t_, c) for n, t_, c in zip((427, 427, 402, 428, 426, 210), named, (50, 10, 10, 10, 10, 10))]
+    rows += [(dna(168), none, 70), (dna(82), [""] * 8, 30), (dna(520), none, 20),            # host fragments
+             (dna(420), none, 5), (dna(365), none, 5)]                                          # unknown, right length
+    d = t / "len"
+    d.mkdir()
+    def write(marker):
+        with open(d / "asv_table.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["Smp1", "Smp2", "sequence"])
+            w.writerows([[c, c, q] for q, _t, c in rows])
+        with open(d / "taxonomy_table.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow([""] + RANKS)
+            w.writerows([[q] + x for q, x, _c in rows])
+        (d / "summary.json").write_text(json.dumps({"marker": marker, "status": "completed"}))
+        (d / "run_params.json").write_text(json.dumps({"marker": marker, "truncLen_F": 0, "truncLen_R": 0}))
+    write("16S")
+    run = RB.Run(d, RB.KITOME, "L")
+    a = AD.load_run(d)
+    check("16S: unnamed ASVs of the wrong length are set aside; a named one, and an unknown of the right length, stay",
+          sorted(len(q) for q in run.odd_seqs) == [82, 168, 520] and a.set_aside_reads("Smp1") == 120
+          and RB.Analysis(run).comm_tot["Smp1"] == 110, (run.odd_seqs, a.set_aside_reads("Smp1")))
+    h = RB.build_profile_html(run)
+    check("…the report says so, with the length it judged by", "non-specific priming" in h and
+          "426.5 bp median" in h and "without truncation" in h and "truncation at" not in h)
+    if shutil.which("Rscript"):
+        rd = (ROOT / "backend" / "r_scripts" / "plot_helpers.R").as_posix()
+        code = (f'source("{rd}"); x <- read.csv("{(d / "taxonomy_table.csv").as_posix()}", row.names=1); '
+                'cat(sort(nchar(rownames(x))[tax_set_aside(x, "16S")]), "|", sum(tax_set_aside(x, "ITS2")), "|"); s <- rownames(x); '
+                'rownames(x) <- paste0("ASV", 1:nrow(x)); cat(sum(tax_set_aside(x, "16S")), sum(tax_set_aside(x, "16S", seqs=s)))')
+        o = subprocess.run(["Rscript", "-e", code], capture_output=True, text=True, timeout=120)
+        check("…and R sets aside the same ones", o.stdout.split("|")[0].split() == ["82", "168", "520"]
+              and o.stdout.split("|")[1].strip() == "0" and o.stdout.split("|")[2].split() == ["0", "3"], o.stdout + o.stderr[-200:])
+    write("ITS2")
+    check("ITS: length says nothing there", not RB.Run(d, RB.KITOME, "L").odd_seqs and not AD.load_run(d).set_aside_reads("Smp1"))
+    write("16S")
+    (d / "metadata.csv").write_text("sampleId,group,description,Inflamation\nSmp1,,,Yes\nSmp2,,,No\n")
+    check("an empty 'group' column does not hide the one that was filled in",
+          RB.Analysis(RB.Run(d, RB.KITOME, "L")).groups == {"Smp1": "Yes", "Smp2": "No"})
 
 
 def r_side(t: Path):
@@ -207,6 +259,7 @@ def maaslin(t: Path):
 def main():
     print("One community behind every number; MaAsLin 3 section")
     t = community()
+    lengths(t)
     r_side(t)
     maaslin(t)
     shutil.rmtree(t, ignore_errors=True)

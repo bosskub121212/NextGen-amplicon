@@ -149,6 +149,12 @@ class RunData:
         hit = [a for a in self.asvs
                if any(ORGANELLE_RE.search(v) for v in a["tax"].values())
                or (euk and a.get("domain") == "Eukaryota")]
+        if euk:                      # products of non-specific priming: no genus and the wrong length
+            from report_builder import wrong_length
+            gone = {id(a) for a in hit}
+            odd, _m = wrong_length({a["sequence"]: a["tax"].get("Genus", "") for a in self.asvs if id(a) not in gone})
+            odd = set(odd)
+            hit += [a for a in self.asvs if id(a) not in gone and a["sequence"] in odd]
         if hit and len(hit) < len(self.asvs):
             for a in hit:
                 a["set_aside"] = True
@@ -161,7 +167,7 @@ class RunData:
         n, tot = self.set_aside_reads(s), sum(a["counts"].get(s, 0) for a in self.asvs)
         if not n:
             return ""
-        return (f"{n:,} of the {tot:,} reads ({100 * n / tot:.1f}%) are host organelle (mitochondria, chloroplast) or "
+        return (f"{n:,} of the {tot:,} reads ({100 * n / tot:.1f}%) are host organelle (mitochondria, chloroplast) or other "
                 "off-target DNA that the primers also amplified. They are set aside: "
                 + ("nothing else was found, so the profiles below are empty." if n == tot else
                    f"the profiles, charts and diversity below are of the remaining {tot - n:,} reads."))

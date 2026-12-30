@@ -341,7 +341,8 @@ if (IS_EMU_MODE) {
     tax_ids   <- seq_to_id[rownames(tax_raw)]
     tax_raw   <- tax_raw[!is.na(tax_ids), , drop=FALSE]
     rownames(tax_raw) <- tax_ids[!is.na(tax_ids)]
-    if (has_plot_helpers) SET_ASIDE_IDS <- rownames(tax_raw)[tax_set_aside(tax_raw, MARKER)]
+    if (has_plot_helpers)
+      SET_ASIDE_IDS <- rownames(tax_raw)[tax_set_aside(tax_raw, MARKER, seqs=unname(seqs[rownames(tax_raw)]))]
     tax_mat   <- as.matrix(tax_raw[, tax_cols, drop=FALSE])
     # Blank, not NA, is what actually reaches the plots: writing "" here and then
     # replacing only NA downstream left the unassigned group with an empty label,
@@ -522,12 +523,15 @@ if (!is.null(METADATA_FILE) && file.exists(METADATA_FILE)) {
       GROUP_COL <- gc_hit[1]
     } else {
       cand <- names(meta_df)[tolower(names(meta_df)) %in% c("group","treatment","grp")]
+      cand <- Filter(function(cn) any(nchar(meta_df[[cn]]) > 0), cand)     # the form's own "group", left empty
       if (!length(cand)) {
         cand <- Filter(function(cn) {
           if (cn == "SampleID") return(FALSE)
           v <- meta_df[[cn]]; v <- v[nchar(v) > 0]
           length(v) > 0 && max(nchar(v)) <= 40 && length(unique(v)) <= 20
         }, names(meta_df))
+        two  <- Filter(function(cn) length(unique(meta_df[[cn]][nchar(meta_df[[cn]]) > 0])) >= 2, cand)
+        if (length(two)) cand <- two
       }
       if (length(cand)) {
         cat(sprintf("  Grouping column '%s' not in metadata — using '%s'\n",

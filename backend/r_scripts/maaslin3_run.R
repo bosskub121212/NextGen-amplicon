@@ -102,7 +102,7 @@ tryCatch({
   fa_ <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
   source(file.path(dirname(normalizePath(sub("^--file=", "", fa_[1]))), "plot_helpers.R"))
   mk_ <- tryCatch(jsonlite::fromJSON(file.path(od, "summary.json"))$marker, error = function(e) NULL)
-  off_ <- key[tax_set_aside(tax[, -1, drop = FALSE], if (is.null(mk_)) "16S" else mk_)]
+  off_ <- key[tax_set_aside(tax[, -1, drop = FALSE], if (is.null(mk_)) "16S" else mk_, seqs = key)]
   if (length(off_)) say(sprintf("set aside: %d host organelle / off-target features", length(off_)))
   lab[ids %in% off_] <- NA
 }, error = function(e) say("host reads not set aside:", conditionMessage(e)))

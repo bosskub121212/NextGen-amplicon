@@ -470,6 +470,7 @@ input[readonly]{background:var(--surface-3);color:var(--fg-2)}
 .samp2.off .sfields,.samp2.off .raw,.samp2.off .ar{opacity:.42}
 .hidnote{padding:9px 14px;font-size:11.5px;color:var(--warn);background:var(--warn-soft);
   line-height:1.5;border-bottom:1px solid var(--line)}
+.hidnote.info{color:var(--fg-2);background:var(--accent-soft)}      /* news, not a warning: a finished render looked like an error */
 .samp2{align-items:flex-start}
 .samp2 .sfields{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .samp2 .sfields input{padding:5px 8px;font-size:12.5px}
@@ -6222,7 +6223,8 @@ svg.pm{overflow:visible}
             + '<button class="btn" id="pngBtn"' + (CHART.err ? " disabled" : "") + '>Download PNG</button>'
           + '</div>'
           + (CHART.rr.msg
-              ? '<div class="hidnote">' + esc(CHART.rr.msg)
+              ? '<div class="hidnote' + (CHART.rr.state === "failed" ? "" : " info") + '">'
+                + (CHART.rr.state === "done" ? "\u2713 Done. " : "") + esc(CHART.rr.msg)
                 + (CHART.rr.state === "failed" && CHART.rr.log
                     ? '<div class="mono" style="white-space:pre-wrap;max-height:160px;'
                       + 'overflow:auto;margin-top:6px;font-size:11px">'
@@ -14672,7 +14674,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.4";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.5";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){
