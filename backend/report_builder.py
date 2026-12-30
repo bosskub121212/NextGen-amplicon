@@ -44,6 +44,7 @@ and the path reported, so the report can be printed from a browser instead.
 
 from __future__ import annotations
 
+import functools
 import argparse
 import csv
 import json
@@ -560,10 +561,11 @@ class Run:
             if s not in self.host_seqs and (r.get(top) or "") == "Eukaryota"
         ]
         host_set = set(self.host_seqs) | set(self.euk_seqs)
-        self.odd_seqs, self.amplicon_len = [], 0
+        self.odd_seqs, self.amplicon_len, self.no_core_seqs = [], 0, []
         if not self.euk_target:
-            self.odd_seqs, self.amplicon_len = wrong_length(
-                {s: self._clean_genus(r.get("Genus")) or "" for s, r in self.tax.items() if s not in host_set})
+            self.odd_seqs, self.no_core_seqs, self.amplicon_len = nonspecific(
+                {s: (r.get("Genus"), r.get("Family")) for s, r in self.tax.items() if s not in host_set})
+            self.odd_seqs = self.odd_seqs + self.no_core_seqs
             host_set |= set(self.odd_seqs)
         self.bact_seqs = [s for s in self.tax if s not in host_set]
         self.odd = sum(self.abund.get(s, 0) for s in self.odd_seqs)
@@ -1460,20 +1462,66 @@ def _hurlbert(counts, n) -> float:
     return s
 
 
-def wrong_length(genus: dict) -> tuple[list, float]:
-    """({sequence: genus or ''}) -> (the sequences that are not the amplicon, its median length).
+CORE_16S = "GTGYCAGCMGCCGCGGTAA"          # the 515F site, inside V3-V4 and longer amplicons
+_CORE_SET = [{"Y": "CT", "M": "AC"}.get(c, c) for c in CORE_16S]
+_CORE_RE = re.compile("GTG[CT]CAGC[AC]GCCGCGGTAA")
+_COMP = str.maketrans("ACGTU", "TGCAA")
 
-    Products of non-specific priming: no genus, and more than 15 % off the median length of the ASVs that have one.
-    A sequence with a genus is never among them; under five named ASVs there is no length to judge by. The same rule as
-    tax_set_aside() of plot_helpers.R and amp_data."""
-    if not genus or not all(DNA_RE.match(s) for s in genus):
-        return [], 0
-    named = sorted(len(s) for s, g in genus.items() if g)
+
+@functools.lru_cache(maxsize=65536)
+def has_core_16s(seq: str) -> bool:
+    """The 515F site is in the sequence, on either strand, with up to 4 of its 19 bases different."""
+    seq = seq.upper().replace("U", "T")
+    for x in (seq, seq[::-1].translate(_COMP)):
+        if _CORE_RE.search(x):
+            return True
+        for i in range(len(x) - len(_CORE_SET) + 1):
+            d = 0
+            for j, ok in enumerate(_CORE_SET):
+                if x[i + j] not in ok:
+                    d += 1
+                    if d > 4:
+                        break
+            else:
+                return True
+    return False
+
+
+def _taxon(v) -> str:
+    """A rank's name, or '' for every spelling of "not assigned" (tax_clean_labels of plot_helpers.R)."""
+    v = re.sub(r"^[a-z]__", "", str(v or "")).strip()
+    return "" if not v or BLANK_RE.match(v) else UNRESOLVED_RE.sub("", v) or v
+
+
+def nonspecific(taxa: dict) -> tuple[list, list, float]:
+    """({sequence: (genus, family)}) -> (wrong length, right length but no 16S site, median length of the named ones).
+
+    Products of non-specific priming: no genus, and either more than 15 % off the median length of the ASVs that have
+    one, or without a family and without the conserved 515F site although at least 90 % of the named ASVs hold it
+    (V3-V4, full length; where the primers cut it off, V4 say, the named ones do not hold it and nothing is judged by
+    it). A bacterium known to its family stays: a base inserted in the site is enough to miss it. A sequence with a
+    genus is never among them; under five named ASVs there is nothing to judge by. The same rule as tax_set_aside() of
+    plot_helpers.R."""
+    if not taxa or not all(DNA_RE.match(s) for s in taxa):
+        return [], [], 0
+    named = [s for s, t in taxa.items() if _taxon(t[0])]
     if len(named) < 5:
-        return [], 0
-    k = len(named) // 2
-    m = named[k] if len(named) % 2 else (named[k - 1] + named[k]) / 2
-    return [s for s, g in genus.items() if not g and (len(s) < 0.85 * m or len(s) > 1.15 * m)], m
+        return [], [], 0
+    ln = sorted(len(s) for s in named)
+    k = len(ln) // 2
+    m = ln[k] if len(ln) % 2 else (ln[k - 1] + ln[k]) / 2
+    known = set(named)
+    odd = [s for s in taxa if s not in known and (len(s) < 0.85 * m or len(s) > 1.15 * m)]
+    gone = known | set(odd)
+    look = [s for s, t in taxa.items() if s not in gone and not _taxon(t[1])]
+    if look:
+        missing, limit = 0, len(named) - 0.9 * len(named) + 1e-9
+        for s in named:
+            missing += not has_core_16s(s)
+            if missing > limit:
+                look = []
+                break
+    return odd, [s for s in look if not has_core_16s(s)], m
 
 
 def _bray(a, b) -> float:
@@ -2943,8 +2991,10 @@ def _methods(run, an):
                          "community figures.</p>")))
         if run.odd:
             out.append(f"<p>Primers can also amplify unrelated host DNA (non-specific priming). ASVs without a genus whose "
-                       f"length differs by more than 15% from the {run.amplicon_len:g} bp median of the ASVs with one were "
-                       f"taken for such products and set aside too: {fmt(len(run.odd_seqs))} ASVs, {fmt(run.odd)} reads. "
+                       f"length differs by more than 15% from the {run.amplicon_len:g} bp median of the ASVs with one"
+                       + (", or that have no family either and lack the conserved 16S rRNA site at position 515 (GTGYCAGCMGCCGCGGTAA, up to 4 "
+                          "mismatches, either strand), which the identified ASVs hold," if run.no_core_seqs else "")
+                       + f" were taken for such products and set aside too: {fmt(len(run.odd_seqs))} ASVs, {fmt(run.odd)} reads. "
                        f"Every ASV stays in the ASV table.</p>")
     return out + _diversity_methods(run, an)
 
@@ -4186,7 +4236,7 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
                    + (f"{fmt(kreads.get('Bacteria', 0))} reads were classified as Bacteria and "
                       f"{fmt(kreads.get('Archaea', 0))} as Archaea. " if kreads and run.bacterial else "")
                    + (f"{fmt(run.aside)} reads ({100*run.aside/run.total:.1f}%) were host organelle"
-                      + (", eukaryotic or non-specific products (unidentified, of the wrong length)" if run.odd else
+                      + (", eukaryotic or non-specific products (unidentified, not a 16S amplicon)" if run.odd else
                          " or eukaryotic") + " and are excluded from the community figures. "
                       if run.total and run.aside > 0 else
                       f"{fmt(float(_ot.get('reads') or 0))} reads ({_ot.get('pct', 0)}%) were host organelle or "
@@ -4340,7 +4390,7 @@ def build_profile_html(run, title=None, app="NextGen-Amplicon", company="",
         _bact = run.bacterial
         out.append(T(["Category", "Reads", "Share"], [
             ["Host organelle (mitochondria / chloroplast)", fmt(_org), f'{qc.get("organelle_pct", 0)}%'],
-            *([["Non-specific products (no genus, wrong length)", fmt(run.odd),
+            *([["Non-specific products (no genus, not a 16S amplicon)", fmt(run.odd),
                 f"{100 * run.odd / run.total:.2f}%" if run.total else "&mdash;"]] if run.odd else []),
             ["Outside the target domain (" + ("eukaryotes" if _bact else "bacteria and archaea") + ")",
              fmt(_dom), _dpct],

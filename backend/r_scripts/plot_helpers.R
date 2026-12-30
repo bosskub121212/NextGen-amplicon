@@ -68,6 +68,27 @@ tax_clean_labels <- function(x) {
 }
 
 
+# The conserved 16S site at position 515 (GTGYCAGCMGCCGCGGTAA) is in the sequence, on either strand, with up to 4 of its
+# 19 bases different: report_builder.has_core_16s().
+tax_has_core_16s <- function(s) {
+  s <- chartr("U", "T", toupper(s))
+  if (grepl("GTG[CT]CAGC[AC]GCCGCGGTAA", s)) return(TRUE)
+  v <- utf8ToInt(s)
+  k <- 19L
+  if (length(v) < k) return(FALSE)
+  A <- 65L; C <- 67L; G <- 71L; T_ <- 84L
+  fwd <- list(G, T_, G, c(C, T_), C, A, G, C, c(A, C), G, C, C, G, C, G, G, T_, A, A)
+  comp <- function(b) c(`65` = T_, `67` = G, `71` = C, `84` = A)[as.character(b)]
+  at <- 0:(length(v) - k)
+  for (site in list(fwd, lapply(rev(fwd), comp))) {
+    d <- integer(length(at))
+    for (j in seq_len(k)) d <- d + !(v[at + j] %in% site[[j]])
+    if (any(d <= 4L)) return(TRUE)
+  }
+  FALSE
+}
+
+
 # TRUE for the rows of a taxonomy table that are not the community of the marker: host organelles
 # (mitochondria, chloroplasts; they sit in the table as an ordinary family) and, for a bacterial marker,
 # eukaryotes. The same rule as report_builder.Run._classify, so that every chart is of the reads the
@@ -75,8 +96,10 @@ tax_clean_labels <- function(x) {
 # Third rule (v2.86.5), bacterial markers with sequences: 16S primers also pick up pieces of the host's nuclear DNA.
 # They have no name below "Bacteria" and any length but the amplicon's (job Inflam: 96 % of A18 was "Unclassified",
 # 40-340 bp human fragments beside 427 bp amplicons). An ASV without a genus whose length is more than 15 % off the
-# median length of the ASVs with one is set aside. An ASV with a genus never is. report_builder.wrong_length() and
-# amp_data use the same rule. `seqs`: the sequences, when the row names are not.
+# median length of the ASVs with one is set aside. So is (v2.86.6) one of
+# the right length without a family and without the conserved 16S site at 515, when at least 90 % of the ASVs with a genus hold it. An ASV
+# with a genus never is.
+# report_builder.nonspecific() and amp_data use the same rule. `seqs`: the sequences, when the row names are not.
 tax_set_aside <- function(tax, marker = "16S", seqs = rownames(tax)) {
   n <- nrow(tax)
   if (is.null(n) || n == 0) return(logical(0))
@@ -98,7 +121,18 @@ tax_set_aside <- function(tax, marker = "16S", seqs = rownames(tax)) {
       named <- !off & tax_clean_labels(tax[, "Genus"]) != TAXA_UNASSIGNED
       if (sum(named) >= 5) {
         len <- nchar(seqs); m <- stats::median(len[named])
-        off <- off | (!named & (len < 0.85 * m | len > 1.15 * m))
+        odd <- !off & !named & (len < 0.85 * m | len > 1.15 * m)
+        q <- which(!off & !named & !odd &
+                   (if ("Family" %in% colnames(tax)) tax_clean_labels(tax[, "Family"]) == TAXA_UNASSIGNED else TRUE))
+        if (length(q)) {                       # the named ones are looked at only until more than 10 % lack the site
+          missing <- 0L; limit <- sum(named) - 0.9 * sum(named) + 1e-9
+          for (i in which(named)) {
+            missing <- missing + !tax_has_core_16s(seqs[i])
+            if (missing > limit) break
+          }
+          if (missing <= limit) odd[q] <- !vapply(seqs[q], tax_has_core_16s, logical(1))
+        }
+        off <- off | odd
       }
     }
   }
@@ -110,7 +144,7 @@ tax_set_aside <- function(tax, marker = "16S", seqs = rownames(tax)) {
 # The mark that the tables and figures of a folder are of the community only: Download results leaves out the
 # R figures of a run made before this (amp_combined._r_figures_old).
 tax_set_aside_mark <- function(dir, n) {
-  tryCatch(writeLines(sprintf('{"rule": 2, "features_set_aside": %d}', as.integer(n)),
+  tryCatch(writeLines(sprintf('{"rule": 3, "features_set_aside": %d}', as.integer(n)),
                       file.path(dir, "set_aside.json")), error = function(e) invisible(NULL))
 }
 

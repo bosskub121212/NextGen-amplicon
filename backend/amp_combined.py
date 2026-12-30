@@ -176,6 +176,8 @@ def _r_figures_old(run: AD.RunData, folder: Path) -> bool:
         rule = int(json.loads((folder / "set_aside.json").read_text()).get("rule") or 1)
     except (OSError, ValueError):
         rule = 0
+    if rule == 2:                    # it left out all but the ones without the 16S site
+        return any(a.get("set_aside") == "core" for a in run.asvs)
     return any(a.get("set_aside") for a in run.asvs) and rule < 2
 
 
@@ -697,7 +699,7 @@ def build_combined(run_dir: Path, upload_dir: Path | None, samples, out_dir: Pat
     old_r = _r_figures_old(run, run_dir / "r_tables")          # r_plots/ (viz_pipeline.R)
     old_root = _r_figures_old(run, run_dir)                    # the run folder's own (dada2_pipeline.R)
     if whole and ((old_r and any(run_dir.glob("r_plots/*.pdf"))) or (old_root and (run_dir / "beta_stats.txt").exists())):
-        notes.append("R's own diversity figures were made with host organelle reads in them and are left out; "
+        notes.append("R's own diversity figures were made with host or other off-target reads in them and are left out; "
                      "run the job again to have them")
     for p in (run_dir.glob("r_plots/18_*.pdf") if whole and not sg and not old_r else []):
         _put(p, D["feat"] / p.name)

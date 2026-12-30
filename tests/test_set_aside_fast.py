@@ -139,6 +139,7 @@ def community():
 
 def lengths(t: Path):
     """v2.86.5 — products of non-specific priming: no genus, and not the amplicon's length."""
+    import amp_combined as AC
     import amp_data as AD
     import report_builder as RB
     r = random.Random(5)
@@ -179,6 +180,45 @@ def lengths(t: Path):
         o = subprocess.run(["Rscript", "-e", code], capture_output=True, text=True, timeout=120)
         check("…and R sets aside the same ones", o.stdout.split("|")[0].split() == ["82", "168", "520"]
               and o.stdout.split("|")[1].strip() == "0" and o.stdout.split("|")[2].split() == ["0", "3"], o.stdout + o.stderr[-200:])
+    # v2.86.6 — human DNA of the right length: no 515F site, though the named ASVs hold it
+    core = lambda q, site="GTGCCAGCAGCCGCGGTAA": q[:150] + site + q[169:]
+    rc = lambda q: q[::-1].translate(str.maketrans("ACGT", "TGCA"))
+    plain = rows
+    div, far = "GTGCCAGCAGACGAGGAAC", "GTGCCAGAAGACGAGGAAC"                                     # 4 and 5 bases off
+    rows = [(core(q) if t_[6] else q, t_, c) for q, t_, c in plain]
+    rows += [(core(dna(425)), none, 7), (rc(core(dna(424))), none, 7), (core(dna(423), div), none, 7),
+             (core(dna(422), far), none, 9), (dna(421), none[:6] + ["uncultured", ""], 4),
+             (core(dna(419), "GTGCCAGCAGCCCGCGGTA"), named[0][:6] + ["", ""], 6)]                       # an extra C, family known
+    write("16S")
+    run, a = RB.Run(d, RB.KITOME, "L"), AD.load_run(d)
+    check("16S: right length but no 16S site is set aside; a site on the other strand or 4 bases off, or a known family, is kept",
+          sorted(len(q) for q in run.no_core_seqs) == [365, 420, 421, 422] and len(run.odd_seqs) == 7
+          and a.set_aside_reads("Smp1") == 143 and sum(x.get("set_aside") == "core" for x in a.asvs) == 4,
+          ([len(q) for q in run.no_core_seqs], a.set_aside_reads("Smp1")))
+    check("…and the methods name the site", "GTGYCAGCMGCCGCGGTAA" in RB.build_profile_html(run))
+    (d / "set_aside.json").write_text('{"rule": 2, "features_set_aside": 3}')
+    old2 = AC._r_figures_old(a, d)
+    (d / "set_aside.json").write_text('{"rule": 3, "features_set_aside": 6}')
+    check("figures of rule 2 are old only where the site found something", old2 and not AC._r_figures_old(a, d))
+    if shutil.which("Rscript"):
+        o = subprocess.run(["Rscript", "-e", code], capture_output=True, text=True, timeout=120)
+        check("…and R sets aside the same seven", o.stdout.split("|")[0].split() == ["82", "168", "365", "420", "421", "422", "520"],
+              o.stdout + o.stderr[-200:])
+        fz = [dna(60) for _ in range(150)]
+        for i in range(450):                                       # near-sites: random bases changed, cut, reversed
+            x = list("GTG" + r.choice("CT") + "CAGC" + r.choice("AC") + "GCCGCGGTAA")
+            for _ in range(r.randint(0, 7)):
+                x[r.randrange(len(x))] = r.choice("ACGTN")
+            x = dna(r.randint(0, 9)) + "".join(x)[r.choice((0, 0, 1)):] + dna(r.randint(0, 9))
+            fz.append(r.choice((x, rc(x.replace("N", "A")), x.lower(), x.replace("T", "U"))))
+        (d / "fz.txt").write_text("\n".join(fz) + "\n")
+        o = subprocess.run(["Rscript", "-e", f'source("{rd}"); cat(as.integer(vapply(readLines("{(d / "fz.txt").as_posix()}"), '
+                            'tax_has_core_16s, logical(1))))'], capture_output=True, text=True, timeout=120)
+        py = [str(int(RB.has_core_16s(q))) for q in fz]
+        check("the site is found in the same sequences by Python and R", o.stdout.split() == py and 100 < py.count("1") < 500,
+              (py.count("1"), sum(x != y for x, y in zip(o.stdout.split(), py)), o.stderr[-200:]))
+    rows = plain
+    (d / "set_aside.json").unlink()
     write("ITS2")
     check("ITS: length says nothing there", not RB.Run(d, RB.KITOME, "L").odd_seqs and not AD.load_run(d).set_aside_reads("Smp1"))
     write("16S")

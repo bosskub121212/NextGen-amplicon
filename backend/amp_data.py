@@ -149,15 +149,18 @@ class RunData:
         hit = [a for a in self.asvs
                if any(ORGANELLE_RE.search(v) for v in a["tax"].values())
                or (euk and a.get("domain") == "Eukaryota")]
-        if euk:                      # products of non-specific priming: no genus and the wrong length
-            from report_builder import wrong_length
+        core = set()
+        if euk:                      # products of non-specific priming: no genus, and not a 16S amplicon
+            from report_builder import nonspecific
             gone = {id(a) for a in hit}
-            odd, _m = wrong_length({a["sequence"]: a["tax"].get("Genus", "") for a in self.asvs if id(a) not in gone})
-            odd = set(odd)
+            odd, no_core, _m = nonspecific(
+                {a["sequence"]: (a["tax"].get("Genus"), a["tax"].get("Family")) for a in self.asvs if id(a) not in gone})
+            core = set(no_core)
+            odd = set(odd) | core
             hit += [a for a in self.asvs if id(a) not in gone and a["sequence"] in odd]
         if hit and len(hit) < len(self.asvs):
-            for a in hit:
-                a["set_aside"] = True
+            for a in hit:            # "core": found by the 16S site, which R figures of rule 2 do not know
+                a["set_aside"] = "core" if a["sequence"] in core else True
 
     def set_aside_reads(self, s: str) -> int:
         return sum(a["counts"].get(s, 0) for a in self.asvs if a.get("set_aside"))
