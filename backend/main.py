@@ -411,7 +411,7 @@ class RunParams(BaseModel):
     sg_min_len:         int   = 500         # ONT only: minimum read length
     sg_min_q:           float = 10          # ONT only: minimum mean read quality
     sg_min_abundance:   float = 0.01        # % of a sample below which a species is dropped
-    sg_memory_mapping:  bool  = False       # read the index from disk (slow; for a machine short of RAM)
+    sg_memory_mapping:  bool  = False       # index larger than the RAM: Kraken 2 on the part the reads need (kraken_big_index.py)
     sg_amr:             bool  = True        # read-based resistome (AMRFinderPlus reference genes)
     sg_amr_min_identity: float = 0          # 0 = AMRFinderPlus's own cut-off per gene
     sg_amr_min_breadth: float = 60          # % of the gene a read set must cover before it is reported
@@ -2605,7 +2605,9 @@ def _run_r_pipeline_body(job_id: str, params: RunParams):
                 jobs[job_id].setdefault("post_warnings", []).append(_msg)
 
         with jobs_lock:
-            if proc.returncode == 0:
+            if jobs[job_id].get("status") in ("cancelled", "queued"):
+                pass                    # stopped by the user, or already waiting to run again: not a failure
+            elif proc.returncode == 0:
                 jobs[job_id]["status"]   = "completed"
                 jobs[job_id]["progress"] = 100
             else:
@@ -2787,14 +2789,41 @@ def list_jobs():
     return {"jobs": summary, "max_workers": MAX_WORKERS}
 
 # ── 6. Cancel job ─────────────────────────────────────────────────────────────
+def _stop_job_processes(job_id: str, pid: int | None, grace: float = 10.0) -> int:
+    """End a job's pipeline and everything it started (R, Kraken 2, HUMAnN …): SIGTERM, then SIGKILL. The pid is
+    trusted only while its command line names the job: after a restart it may be another program's. -> how many."""
+    if not (pid and HAS_PSUTIL):
+        return 0
+    try:
+        p = psutil.Process(int(pid))
+        if not any(job_id in a for a in p.cmdline()):
+            return 0
+        procs = p.children(recursive=True) + [p]
+    except (psutil.Error, ValueError):
+        return 0
+    for q in procs:
+        try:
+            q.terminate()
+        except psutil.Error:
+            pass
+    for q in psutil.wait_procs(procs, timeout=grace)[1]:
+        try:
+            q.kill()
+        except psutil.Error:
+            pass
+    return len(procs)
+
 @app.delete("/jobs/{job_id}")
 def cancel_job(job_id: str):
     if job_id not in jobs:
         return JSONResponse(status_code=404, content={"error": "Job not found"})
     with jobs_lock:
+        pid = jobs[job_id].get("pid")
         jobs[job_id]["status"]     = "cancelled"
         jobs[job_id]["step_label"] = "Cancelled by user"
         save_jobs()
+    # the label alone left the program running, with its RAM and its place in the queue (until v2.86.7)
+    threading.Thread(target=_stop_job_processes, args=(job_id, pid), daemon=True).start()
     return {"job_id": job_id, "status": "cancelled"}
 
 # ── 6b. Checkpoint continue/abort ─────────────────────────────────────────────
@@ -6521,6 +6550,44 @@ def _r_warnings(text: str) -> list:
             out.append(t[:300])
     return out[:60]
 
+def _r_refresh_old(out_dir: Path, marker: str, meta: Path) -> bool:
+    """r_tables/ and r_plots/ of a job drawn before v2.86.7 (no pca_clr_scores.csv) are drawn again as the run draws
+    them, with no chart settings: their PCoA table was the PCA, their distances by group were "NA", and a render into
+    edit_charts/ does not touch them. If R fails, the old ones are put back."""
+    rt, rp = out_dir / "r_tables", out_dir / "r_plots"
+    if not (rt / "pca_scores.csv").is_file() or (rt / "pca_clr_scores.csv").exists():
+        return False
+    keep = out_dir / "edit_charts" / "_before_refresh"
+    shutil.rmtree(keep, ignore_errors=True)
+    for d in (rt, rp):
+        if d.is_dir():
+            shutil.copytree(d, keep / d.name)
+    cmd = [shutil.which("Rscript") or "Rscript", str(R_SCRIPTS_DIR / "viz_pipeline.R"),
+           "--output_dir", str(out_dir), "--marker", marker]
+    if meta.exists():
+        cmd += ["--metadata", str(meta)]
+    try:
+        # not the console's grouping: R leaves out samples without a value in it, and these are every sample's tables
+        sm = json.loads((out_dir / "run_params.json").read_text(encoding="utf-8"))
+        kind = str(json.loads((out_dir / "summary.json").read_text(encoding="utf-8")).get("pipeline") or "")
+        if ("emu" in kind.lower() or "vsearch" in kind.lower()) and int(sm.get("topN") or 0) > 0:
+            cmd += ["--topN", str(int(sm["topN"]))]
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    (rt / "pca_scores.csv").unlink()            # so that a PCoA R could not draw does not leave the PCA in its place
+    try:
+        ok = subprocess.run(cmd, capture_output=True, text=True, timeout=1800).returncode == 0 \
+            and (rt / "pca_clr_scores.csv").exists() and (rt / "pca_scores.csv").exists()
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if not ok:
+        for d in (rt, rp):
+            if (keep / d.name).is_dir():
+                shutil.rmtree(d, ignore_errors=True)
+                shutil.copytree(keep / d.name, d)
+    shutil.rmtree(keep, ignore_errors=True)
+    return ok
+
 def _run_r_render(job_id: str, group_col: str) -> None:
     out_dir = job_out(job_id)
     png_dir = _r_png_dir(job_id)
@@ -6556,6 +6623,7 @@ def _run_r_render(job_id: str, group_col: str) -> None:
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
         n = len(list(png_dir.glob("*.png")))
+        refreshed = _r_refresh_old(out_dir, marker, meta)
         # The whole log goes to disk. A render that "worked" can still have
         # skipped figures (a [WARN] line per figure), and those lines were only
         # ever in memory, so nobody could see which figure was missing or why.
@@ -6568,6 +6636,7 @@ def _run_r_render(job_id: str, group_col: str) -> None:
             R_RENDER[job_id] = {
                 "state": "done" if n else "failed",
                 "n": n,
+                "refreshed": refreshed,
                 "warnings": _r_warnings(full),
                 # The tail is what a failure actually looks like; without it the
                 # only thing the user could be told is "it did not work".

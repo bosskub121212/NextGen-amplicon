@@ -43,12 +43,11 @@
 #                 content with most of the k-mers thrown away)
 #    standard     full size, no fungi or protozoa                           ~91 GB download
 #
-#  A full index does not fit in the RAM of any of our servers (NGS2 has 78 GB),
-#  so a run that uses one has to tick "Read the index from disk" in the form —
-#  Kraken 2 then reads the index as it goes instead of loading it, which needs
-#  no RAM and a fast disk. The pipeline turns that on by itself when it sees
-#  the index is bigger than the memory available, so a run cannot be killed for
-#  picking the wrong one; it is only the speed that is yours to choose.
+#  A full index does not fit in the RAM of any of our servers (NGS2 has 78 GB).
+#  The pipeline then goes through it once per sample, writes the part the reads
+#  need as a small index and runs Kraken 2 on that from RAM (k2sub, v2.86.8).
+#  It turns this on by itself when the index is larger than the free memory
+#  ("Index larger than the RAM" in the form). Keep the index on an SSD.
 #  The capped (16 / 8 GB) indexes keep a subset of k-mers: slightly less sensitive
 #  for rare taxa, same species calls for abundant ones.
 # =============================================================================
@@ -287,11 +286,11 @@ except OSError:
     pass
 print(f"  index {idx:.0f} GB of .k2d files; this computer has {ram:.0f} GB of RAM")
 if ram and idx + 4 > ram:
-    print("  It will NOT fit in memory. Tick \"Read the index from disk\" in the form")
-    print("  (the pipeline also turns it on by itself) and keep the index on an SSD —")
-    print("  on a spinning disk this is slow enough to not be worth running.")
+    print("  It will NOT fit in memory. The pipeline then goes through it once per sample and runs")
+    print("  Kraken 2 on the part the reads need (\"Index larger than the RAM\" in the form; it turns")
+    print("  on by itself). Keep the index on an SSD.")
 else:
-    print("  It fits in memory — leave \"Read the index from disk\" off for full speed.")
+    print("  It fits in memory — leave \"Index larger than the RAM\" off for full speed.")
 PY
   ls "$DEST" | grep -c kmer_distrib | xargs -I{} echo "  Bracken read lengths available: {}"
 fi

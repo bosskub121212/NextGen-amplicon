@@ -1378,7 +1378,11 @@ tryCatch({
 
   eig   <- ord_pcoa$values$Eigenvalues
   var_e <- round(eig / sum(eig[eig > 0]) * 100, 1)      # of the positive eigenvalues, as in the report
-  pcoa_df <- as.data.frame(ord_pcoa$vectors[, 1:2])
+  vec_ <- as.matrix(ord_pcoa$vectors)
+  if (ncol(vec_) < 2) {                       # two samples: one axis holds everything
+    vec_ <- cbind(vec_, matrix(0, nrow(vec_), 2 - ncol(vec_))); var_e <- c(var_e, 0, 0)[1:2]
+  }
+  pcoa_df <- as.data.frame(vec_[, 1:2, drop=FALSE])
   colnames(pcoa_df) <- c("PC1","PC2")
   pcoa_df$Sample <- rownames(pcoa_df)
   if (has_meta) pcoa_df[[GROUP_COL]] <- meta_df[pcoa_df$Sample, GROUP_COL]

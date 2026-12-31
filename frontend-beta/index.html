@@ -3348,7 +3348,7 @@ svg.pm{overflow:visible}
           : p.sg_platform === "illumina" ? "Illumina / MGI paired-end" : (p.sequencerType || "auto"));
       row("Kraken 2 index", p.sg_kraken_db || "the index registered on this computer");
       row("Confidence", p.sg_confidence !== undefined ? String(p.sg_confidence)
-          + (p.sg_memory_mapping ? " · index read from disk" : "") : "");
+          + (p.sg_memory_mapping ? " · index larger than the RAM" : "") : "");
       row("Bracken", (p.sg_bracken_level === "G" ? "genus" : "species")
           + ", ≥ " + (p.sg_bracken_threshold !== undefined ? p.sg_bracken_threshold : 10) + " reads"
           + (p.sg_min_abundance !== undefined ? " · species under " + p.sg_min_abundance + " % dropped" : ""));
@@ -6242,8 +6242,10 @@ svg.pm{overflow:visible}
                     : "")
                 + (CHART.rr.state === "done"
                     ? ' These are R\u2019s own figures, drawn with the colours and Top-N saved '
-                      + 'here, written to edit_charts/r_png/ \u2014 the originals in r_plots/ '
-                      + 'are untouched.'
+                      + 'here, written to edit_charts/r_png/ \u2014 ' + (CHART.rr.refreshed
+                        ? 'this job was drawn by an older version, so its own tables and figures were drawn again too: '
+                          + 'open the chart again, and use Download results for the new files.'
+                        : 'the originals in r_plots/ are untouched.')
                     : "")
                 /* A finished render can still have skipped figures. Say which,
                    with R's own reason, instead of leaving the user to notice a
@@ -6552,7 +6554,7 @@ svg.pm{overflow:visible}
             : "")
         + (CHART.shape && CHART.shape.oldPca
             ? '<div class="hidnote">This job was rendered by an older version: the chart is a PCA of CLR values, not '
-              + 'the Bray-Curtis PCoA of the report. Press Re-render in R to have the PCoA.</div>'
+              + 'the Bray-Curtis PCoA of the report. Press Re-render in R to have the PCoA, then open this chart again.</div>'
             : "")
         + '<div class="samps" id="samps">'
         + ord.map(function(si, pos){
@@ -7301,6 +7303,7 @@ svg.pm{overflow:visible}
         CHART.rr.files = j.files || [];
         CHART.rr.log   = j.log || "";
         CHART.rr.warn  = j.warnings || [];
+        CHART.rr.refreshed = !!j.refreshed;
         if(j.state === "running"){
           CHART.rr.msg = "R is drawing the figures… this takes a few minutes.";
           paintCharts();
@@ -8067,8 +8070,8 @@ svg.pm{overflow:visible}
         ["sg_kraken_db", "Kraken 2 index", "k2", "", ""],
         ["sg_confidence", "Confidence", "num", "0.0",
          "0 = Kraken 2's default. 0.05–0.1 drops shaky hits (fewer false species, a little less sensitivity)."],
-        ["sg_memory_mapping", "Read the index from disk", "bool", "false",
-         "On when the machine has less RAM than the index needs — much slower, but it runs."]
+        ["sg_memory_mapping", "Index larger than the RAM", "bool", "false",
+         "On: the index is gone through once per sample and Kraken 2 runs on the part the reads need. An index that does not fit gets this by itself."]
        ]},
       {n:3, title:"Bracken",
        why:"Kraken 2 counts reads at the node it is sure of; Bracken redistributes them to species (or genus).",
@@ -8398,7 +8401,7 @@ svg.pm{overflow:visible}
       else if(x) k2Note("Needs about <b>" + x.ram_hint_gb + " GB of RAM</b> while it runs — Kraken 2 holds "
                         + "the whole index (" + x.size_gb + " GB) in memory"
                         + (MACHINE.ram_gb && MACHINE.ram_gb < x.ram_hint_gb
-                           ? ', and this computer reports ' + MACHINE.ram_gb + ' GB. Turn on "Read the index from disk" above (slower, no limit), or pick a smaller index.'
+                           ? ', and this computer reports ' + MACHINE.ram_gb + ' GB. It will be used in parts: gone through once per sample, a few minutes more each.'
                            : "") + ". <span class='mono'>" + esc(x.path) + "</span>");
       else if((sel._k2 || []).length) k2Note("");        /* an empty list keeps the install hint */
       if(FORM && FORM.pf) FORM.pf();                       /* the list arrives after the form is drawn: the
@@ -14688,7 +14691,7 @@ svg.pm{overflow:visible}
 
   /* ── 3D Home (frontend-beta/home3d.js, three.js inside): loaded for this page only; a PC without WebGL, or a
      failed load, keeps the 2D network below ── */
-  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.7";   /* = version.json (a test checks) */
+  var H3D = null, H3D_LOAD = null, H3D_FAILED = false, HOME3D_V = "2.86.8";   /* = version.json (a test checks) */
   function home3dLoad(){
     if(window.NGHome3D) return Promise.resolve(window.NGHome3D);
     if(!H3D_LOAD) H3D_LOAD = new Promise(function(res, rej){

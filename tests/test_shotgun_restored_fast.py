@@ -134,7 +134,7 @@ def _full_index():
         matched = [k for k, n in names.items() if re.fullmatch(pat, n)]
         check(f"--index {kind} matches its own archive and no other", matched == [kind], matched)
     check("the script says what to do when the index will not fit in memory",
-          "Read the index from disk" in s and "It will NOT fit in memory" in s and "SSD" in s)
+          "Index larger than the RAM" in s and "It will NOT fit in memory" in s and "SSD" in s)
 
 
 def _ram_hint():
@@ -150,7 +150,7 @@ def _ram_hint():
     h = (ROOT / "frontend-beta" / "index.html").read_text(encoding="utf-8")
     check("the form says the index size as well, since that is the number that must fit",
           "Kraken 2 holds " in h and '+ "the whole index (" + x.size_gb + " GB) in memory"' in h
-          and "Read the index from disk" in h)
+          and "Index larger than the RAM" in h)
 
 
 def _behaviour():

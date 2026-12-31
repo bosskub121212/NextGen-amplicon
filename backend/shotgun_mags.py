@@ -345,7 +345,7 @@ def one_sample(s: str, r1: Path, r2: Path | None, platform: str, wd: Path, md: P
 
     # 4. Kraken 2 on the binned contigs: each contig's genus / species, used to name
     #    the bins and to split bins that mix two organisms (step 6)
-    k2, kdb, mmap = kraken
+    k2, kdb, mmap, in_parts = (tuple(kraken) + (False,))[:4]
     ctax = {}                                      # contig -> (genus, species)
     if bins and k2:
         step("naming bins with Kraken 2")
@@ -355,6 +355,11 @@ def one_sample(s: str, r1: Path, r2: Path | None, platform: str, wd: Path, md: P
                 for n, q in read_fasta(f):
                     fh.write(f">{n}\n{q}\n")
         rep, kout = wd / "bins_kraken2.report", wd / "bins_kraken2.out"
+        small = wd / "kraken2_index"
+        if in_parts:
+            import kraken_big_index as BIG
+            if BIG.reduced(kdb, [allb], small, threads, logs / "k2sub.log", log):
+                kdb, mmap = small, False
         args = ["--db", kdb, "--threads", threads, "--report", rep, "--output", kout]
         if mmap:
             args.append("--memory-mapping")
@@ -369,6 +374,7 @@ def one_sample(s: str, r1: Path, r2: Path | None, platform: str, wd: Path, md: P
                     ctax[v[1]] = (g, AMR._up_to(tree, int(v[2]), "S") or "")
         allb.unlink(missing_ok=True)
         kout.unlink(missing_ok=True)
+        shutil.rmtree(small, ignore_errors=True)
 
     # 5. CheckM2
     ck = {}

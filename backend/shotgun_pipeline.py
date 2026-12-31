@@ -50,6 +50,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import kraken_big_index as BIG                    # noqa: E402
 import shotgun_amr as AMR                         # noqa: E402
 FQ_RE = re.compile(r"\.(fastq|fq)(\.gz)?$", re.I)
 PAIR_RE = re.compile(r"^(?P<name>.+?)[._-](?:R)?(?P<mate>[12])(?:_001)?\.(?:fastq|fq)(?:\.gz)?$", re.I)
@@ -334,7 +335,8 @@ def main(argv=None):
                     help="%% — species below this share in every sample are left out of the "
                          "tables (k-mer spill-over onto close relatives); 0 keeps everything")
     ap.add_argument("--memory_mapping", action="store_true",
-                    help="Kraken2 reads the index from disk instead of RAM (slower, less memory)")
+                    help="the index is larger than the RAM: Kraken 2 on the part of it the reads need "
+                         "(kraken_big_index.py). An index that does not fit in free memory gets this by itself")
     ap.add_argument("--db_paths", default=str(HERE / "databases" / "db_paths.json"))
     ap.add_argument("--no_amr", action="store_true", help="skip the read-based resistome")
     ap.add_argument("--amr_min_identity", type=float, default=0,
@@ -417,16 +419,17 @@ def main(argv=None):
         return 2
     log(f"{len(samples)} sample(s): " + ", ".join(samples))
     if not a.memory_mapping:
-        try:
-            mem_avail = next(int(ln.split()[1]) * 1024 for ln in open("/proc/meminfo")
-                             if ln.startswith("MemAvailable:"))
-            need = (db / "hash.k2d").stat().st_size
-            if need > 0.9 * mem_avail:
-                a.memory_mapping = True
-                log(f"[note] the index ({need / 1e9:.1f} GB) does not fit in free memory "
-                    f"({mem_avail / 1e9:.1f} GB) — reading it from disk (--memory-mapping, slower)")
-        except Exception:
-            pass
+        if not BIG.fits(db):
+            a.memory_mapping = True
+            log(f"[note] the index ({(db / 'hash.k2d').stat().st_size / 1e9:.1f} GB) does not fit in free memory "
+                f"({BIG.mem_available() / 1e9:.1f} GB)")
+    in_parts = a.memory_mapping and BIG.ready()
+    if in_parts:
+        log("[note] the index is gone through once per sample and Kraken 2 runs on the part the reads need")
+    elif a.memory_mapping:
+        log("[warn] k2sub does not run on this machine — Kraken 2 reads the index from disk (--memory-mapping), "
+            "which can take days when the index is larger than the RAM")
+    big_info = {}
     if a.confidence > 0:
         log(f"[note] Kraken 2 confidence {a.confidence}: fewer reads are classified; with a capped "
             "index or Nanopore reads this can drop species entirely (0 is recommended)")
@@ -555,9 +558,19 @@ def main(argv=None):
         # 3. Kraken2
         progress(base + step // 2, f"[{s}] Kraken2 classification")
         rep = sd / "kraken2.report"
-        args = ["--db", db, "--threads", a.threads, "--confidence", a.confidence,
+        small = sd / "kraken2_index"
+        if in_parts:
+            progress(base + step // 2, f"[{s}] Kraken2: the part of the index these reads need")
+            big_info[s] = BIG.reduced(db, [r1, r2] if paired else [r1], small, a.threads, logs / "k2sub.log", log)
+            if big_info[s]:
+                b_ = big_info[s]
+                log(f"[{s}] {b_['distinct']:,} distinct minimizers, {b_['found']:,} in the index: "
+                    f"{b_['bytes'] / 1e9:.1f} GB of it, in {b_['seconds']:,} s")
+            progress(base + step // 2, f"[{s}] Kraken2 classification")
+        use_small = bool(big_info.get(s))
+        args = ["--db", small if use_small else db, "--threads", a.threads, "--confidence", a.confidence,
                 "--report", rep, "--output", "-"]
-        if a.memory_mapping:
+        if a.memory_mapping and not use_small:
             args.append("--memory-mapping")
         args += (["--paired", r1, r2] if paired else [r1])
         read_tax = {}
@@ -575,6 +588,7 @@ def main(argv=None):
                 k2rc = p.wait()
         else:
             k2rc = run(k2, args, logs / "kraken2.log", stdout_to=Path(os.devnull))
+        shutil.rmtree(small, ignore_errors=True)
         if k2rc != 0 or not rep.exists():
             log(f"[ERROR] [{s}] Kraken2 failed — see logs/kraken2.log")
             return 1
@@ -701,7 +715,7 @@ def main(argv=None):
         progress(94, "MAGs: assembly and binning")
         try:
             mag_info = MAG.run_all(samples=names, qc=qc_reads, platform=a.platform, out=out,
-                                   threads=a.threads, dbp=dbp, kraken=(k2, db, a.memory_mapping),
+                                   threads=a.threads, dbp=dbp, kraken=(k2, db, a.memory_mapping, in_parts),
                                    amr_db=amr_db, amr_bin=amr_bin, min_contig=a.mag_min_contig, polish=a.mag_polish,
                                    tool=tool, run=run,
                                    log=log, progress=progress, conda_bases=conda_bases())
@@ -713,6 +727,7 @@ def main(argv=None):
     (out / "summary.json").write_text(json.dumps({
         "pipeline": "shotgun", "platform": a.platform, "beta": True,
         "kraken_db": str(db), "kraken_db_name": db.name, "confidence": a.confidence,
+        "kraken_in_parts": {k: v for k, v in big_info.items() if v},      # {} = the whole index in memory
         "bracken_level": a.bracken_level, "bracken_read_length": used_len,
         "bracken_threshold": a.bracken_threshold, "host": a.host, "tools": vers,
         "bracken_inflated": inflated, "min_abundance_pct": a.min_abundance, "species_below_min_abundance": dropped,

@@ -389,6 +389,9 @@ def main():
     import test_beta_fast                    # trees, PCoA, distances by group, PERMANOVA: one meaning (v2.86.7)
     test_beta_fast.main()
     FAILS.extend(test_beta_fast.FAILS)
+    import test_big_index_fast               # an index larger than the RAM; Re-render of older jobs (v2.86.8)
+    test_big_index_fast.main()
+    FAILS.extend(test_big_index_fast.FAILS)
 
     import test_wgs_remap_fast               # ONT-WGS: mapping to a chosen reference, assembly-only mapping (v2.70)
     test_wgs_remap_fast.main()

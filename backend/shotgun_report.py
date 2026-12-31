@@ -908,7 +908,10 @@ def build(run, title=None, app="NextGen-Amplicon", company="", subtitle=None) ->
     blen = sm.get("bracken_read_length") or {}
     out.append(f"<p>{qc_txt}. {host_txt}. Every remaining read was classified with Kraken 2{v('kraken2')} "
                f"(k-mer matching, confidence threshold {sm.get('confidence', p.get('sg_confidence', 0.1))}) "
-               f"against the index <b>{esc(sm.get('kraken_db_name') or '')}</b>. Species abundances were "
+               f"against the index <b>{esc(sm.get('kraken_db_name') or '')}</b>. "
+               + ("To use this large index within the memory of the computer, the minimizers of each sample's reads were looked "
+                  "up in the whole index first, and Kraken 2 ran on the entries they found. "
+                  if sm.get("kraken_in_parts") else "") + "Species abundances were "
                f"re-estimated with Bracken{v('bracken')} at the "
                f"{'species' if sm.get('bracken_level', 'S') == 'S' else 'genus'} level (minimum "
                f"{sm.get('bracken_threshold', 10)} reads"
